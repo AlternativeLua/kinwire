@@ -20,12 +20,13 @@ const MAX_REQUEST: u64 = 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
+    // Fields added later have a default: sessions opened before an update go on with the old program.
     Register(Caller),
     Unregister { session: String },
     Who(Caller),
-    Send { caller: Caller, to: Option<String>, text: String, reply_to: Option<String>, urgent: bool },
-    Say { to: Option<String>, text: String, reply_to: Option<String>, urgent: bool },
-    Inbox { caller: Caller, limit: u32, sent: bool },
+    Send { caller: Caller, to: Option<String>, text: String, reply_to: Option<String>, #[serde(default)] urgent: bool },
+    Say { to: Option<String>, text: String, reply_to: Option<String>, #[serde(default)] urgent: bool },
+    Inbox { caller: Caller, limit: u32, #[serde(default)] sent: bool },
     MarkRead { caller: Caller, ids: Vec<String> },
     Unread { caller: Caller },
     Quiet { session: Option<String>, minutes: Option<u64> },
@@ -44,7 +45,7 @@ pub enum Request {
     Ping { name: String, count: usize },
     Log { limit: u32 },
     Letter { seq: i64 },
-    Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64>, take_over: bool },
+    Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64>, #[serde(default)] take_over: bool },
     Unlock { caller: Caller, files: Option<Vec<String>> },
     BeforeEdit { caller: Caller, file: String },
     Locks,

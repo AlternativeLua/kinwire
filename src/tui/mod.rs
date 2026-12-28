@@ -6,6 +6,7 @@ use crate::home::Home;
 use crate::ipc::{self, Request};
 use crate::net::{Paired, PeerChange};
 use crate::node::{Letter, Overview};
+use crate::store::Forget;
 use crate::wire::{Credit, Invite, Level, now};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -22,6 +23,8 @@ const TOAST: Duration = Duration::from_secs(6);
 const LOCK_MINUTES: [u64; 7] = [5, 10, 20, 30, 60, 120, 240];
 const CREDIT_HOURS: [u64; 6] = [1, 2, 4, 8, 24, 72];
 const INVITE_MINUTES: i64 = 15;
+const QUIET_MINUTES: [u64; 7] = [0, 30, 60, 120, 240, 480, 1440];
+const KEEP_DAYS: [u64; 7] = [1, 3, 7, 14, 30, 90, 365];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -63,6 +66,11 @@ pub enum Set {
     Level,
     Locks,
     LockMinutes,
+    LockScope,
+    Quiet,
+    Receipts,
+    KeepDays,
+    Forget,
     Coauthor,
     CoauthorHours,
     Me,
@@ -85,6 +93,8 @@ pub enum Act {
     SetTrust(String, Option<Level>),
     Name { device: String, person: String },
     Copy(String),
+    Say { to: Option<String>, reply: Option<String>, text: String, urgent: bool },
+    Forget(Forget),
     Start,
 }
 
@@ -96,7 +106,7 @@ pub enum Event {
     Linked { room: String, invite: Option<Vec<String>> },
     Joined(Paired),
     Github(Credit),
-    Letter(Letter),
+    Letter(Box<Letter>),
     /// An answer to work the person waits for, with the number it was started under.
     Answer(u64, Box<Event>),
 }
@@ -119,7 +129,11 @@ impl Field {
     }
 
     fn insert(&mut self, text: &str) {
-        for c in text.chars().filter(|c| !c.is_control()) {
+        self.insert_kept(text, |c| !c.is_control());
+    }
+
+    fn insert_kept(&mut self, text: &str, keep: impl Fn(char) -> bool) {
+        for c in text.chars().filter(|c| keep(*c)) {
             self.text.insert(self.at, c);
             self.at += 1;
         }
@@ -163,6 +177,7 @@ pub enum Form {
 #[derive(Debug, Clone)]
 pub enum Choice {
     Close,
+    Write(String),
     Do(Act),
     Open(Box<Layer>),
 }
@@ -177,7 +192,8 @@ pub enum Layer {
     Rooms { items: Vec<(String, bool)>, at: usize, peer: Option<String> },
     Code { code: String, mine: bool, rooms: Vec<String>, expires: i64, before: Vec<String>, copied: bool },
     Paired { name: String, person: String },
-    Reading { letter: Letter, scroll: u16 },
+    Write { to: String, shown: String, reply: Option<String>, text: Field, urgent: bool, on_tick: bool, problem: String, sent: Option<u64> },
+    Reading { letter: Box<Letter>, scroll: u16 },
 }
 
 pub struct App {
@@ -196,6 +212,8 @@ pub struct App {
     welcomed: bool,
     /// What was typed in forms that were left with escape.
     begun: Vec<(Form, Vec<Field>, Vec<Field>)>,
+    /// Messages that were left with escape, by who they are for.
+    drafts: Vec<(String, Field)>,
 }
 
 impl App {
@@ -214,6 +232,7 @@ impl App {
             color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
             welcomed: false,
             begun: Vec::new(),
+            drafts: Vec::new(),
         }
     }
 
@@ -240,6 +259,8 @@ impl App {
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
                 rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
+                rows.extend((d.settings.locks != "off" || !d.room_settings.is_empty()).then_some(Set::LockScope));
+                rows.extend([Set::Quiet, Set::Receipts, Set::KeepDays, Set::Forget]);
                 rows.push(Set::Coauthor);
                 rows.extend((d.settings.coauthor == "helped").then_some(Set::CoauthorHours));
                 rows.push(Set::Me);
@@ -279,6 +300,40 @@ impl App {
         self.row[tab] = Some(rows[to].clone());
     }
 
+    /// Whether something waits for the person here.
+    pub fn news(&self) -> bool {
+        self.data.iter().flat_map(|d| &d.letters).any(|l| l.to_human && l.read_at == 0)
+    }
+
+    fn write_to(&mut self, to: &str, shown: &str, reply: Option<String>) {
+        let known = self.drafts.iter().position(|(who, _)| who == shown);
+        let text = known.map(|at| self.drafts.remove(at).1).unwrap_or_default();
+        let (to, shown) = (to.into(), shown.into());
+        self.layers.push(Layer::Write { to, shown, reply, text, urgent: false, on_tick: false, problem: String::new(), sent: None });
+    }
+
+    /// Answers what was written to the person, and else writes to whoever is at the other end.
+    fn answer(&mut self, seq: i64) {
+        let Some(d) = &self.data else { return };
+        let Some(l) = d.letters.iter().find(|l| l.seq == seq) else { return };
+        let other = if l.incoming { l.from.clone() } else { l.to.clone() };
+        let (shown, reply) = (view::name_of(d, &other), l.to_human.then(|| l.id.clone()));
+        self.write_to(&other, &shown, reply);
+    }
+
+    /// Everyone the person here can write to.
+    fn write_menu(&self) -> Option<Layer> {
+        let d = self.data.as_ref()?;
+        let mut whom: Vec<(String, String)> = d.rooms.iter().map(|(room, _)| (format!("#{room}"), format!("Everyone in #{room}"))).collect();
+        whom.extend(d.peers.iter().filter(|p| !p.paused && !p.mine).map(|p| (format!("human@{}", p.name), format!("{} on {}", p.person, p.name))));
+        whom.extend(d.agents.iter().map(|a| (a.address.clone(), a.address.clone())));
+        if whom.is_empty() {
+            return Some(Layer::Note { title: "Write a message".into(), text: "There is nobody to write to yet. Link a project folder, or open a session in one.".into() });
+        }
+        let items = whom.into_iter().take(16).map(|(to, label)| (label, Choice::Write(to))).collect();
+        Some(Layer::Menu { title: "Write a message to".into(), text: String::new(), items, at: 0, chosen: None })
+    }
+
     fn say(&mut self, good: bool, text: impl Into<String>) {
         self.toast = Some((good, text.into(), Instant::now()));
     }
@@ -304,10 +359,10 @@ impl App {
 
     fn answered(&mut self, number: u64, event: Event) -> Vec<Act> {
         self.waiting.retain(|(waiting, _)| *waiting != number);
-        let form = self.layers.iter().position(|l| matches!(l, Layer::Ask { sent: Some(sent), .. } if *sent == number));
+        let form = self.layers.iter().position(|l| matches!(l, Layer::Ask { sent: Some(sent), .. } | Layer::Write { sent: Some(sent), .. } if *sent == number));
         match (event, form) {
             (Event::Done(Err(error)), Some(at)) => {
-                if let Layer::Ask { problem, sent, .. } = &mut self.layers[at] {
+                if let Layer::Ask { problem, sent, .. } | Layer::Write { problem, sent, .. } = &mut self.layers[at] {
                     (*problem, *sent) = (format!("{error:#}"), None);
                 }
                 Vec::new()
@@ -337,6 +392,9 @@ impl App {
                         fields[*at] = Field::new("Code", "");
                     }
                     fields[*at].insert(&text);
+                } else if let Some(Layer::Write { text: field, problem, .. }) = self.layers.last_mut() {
+                    problem.clear();
+                    field.insert_kept(&text.replace("\r\n", "\n").replace('\r', "\n"), |c| c == '\n' || !c.is_control());
                 }
             }
             Event::Input(_) => {}
@@ -453,6 +511,20 @@ impl App {
             KeyCode::Home => self.step(isize::MIN + 1),
             KeyCode::End => self.step(isize::MAX),
             KeyCode::Char('a') if self.data.is_some() => self.layers.push(self.add_computer()),
+            KeyCode::Char('m') => match self.selected().cloned() {
+                Some(Row::Agent(address)) => self.write_to(&address, &address, None),
+                _ => self.layers.extend(self.write_menu()),
+            },
+            KeyCode::Char('r') => {
+                if let Some(Row::Letter(seq)) = self.selected() {
+                    self.answer(*seq);
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some(Row::Letter(seq)) = self.selected() {
+                    self.layers.push(delete_one(*seq));
+                }
+            }
             KeyCode::Left | KeyCode::Char('h') => return self.change(-1),
             KeyCode::Right | KeyCode::Char('l') => return self.change(1),
             KeyCode::Enter | KeyCode::Char(' ') => return self.open(),
@@ -496,11 +568,16 @@ impl App {
             }
             Some(Row::Computer(name)) => {
                 let Some(p) = d.peers.iter().find(|p| p.name == *name) else { return Vec::new() };
+                let mut write: Vec<(String, Choice)> = Vec::new();
+                if !p.paused && !p.mine {
+                    write.push((format!("Write to {}", p.person), Choice::Write(format!("human@{name}"))));
+                }
                 let call = |change: PeerChange, done: String| Choice::Do(Act::Call(Request::ChangePeer { name: name.clone(), change }, done));
-                let mut items = vec![match p.paused {
+                let mut items = write;
+                items.push(match p.paused {
                     true => ("Resume contact".into(), call(PeerChange::Resume, format!("{name} is connected again"))),
                     false => ("Pause contact".into(), call(PeerChange::Pause, format!("{name} is paused"))),
-                }];
+                });
                 if !p.mine {
                     let mut rooms: Vec<(String, bool)> = d.rooms.iter().map(|(r, _)| (r.clone(), p.rooms.contains(r))).collect();
                     rooms.extend(p.rooms.iter().filter(|r| !d.rooms.iter().any(|(n, _)| n == *r)).map(|r| (r.clone(), true)));
@@ -527,14 +604,21 @@ impl App {
                 if !a.agent.files.is_empty() {
                     text.push_str(&format!("\n\nFiles: {}", a.agent.files.join(", ")));
                 }
-                let here = address.ends_with(&format!("@{}", d.device));
-                match here {
-                    true => level_menu(address, text, a.agent.level),
-                    false => {
-                        text.push_str(&format!("\n\nIts say here: {}. That is set on its own computer, up to what you allow the computer.", a.agent.level.name()));
-                        Layer::Note { title: address.clone(), text }
-                    }
+                let mut items = vec![("Write to it".to_string(), Choice::Write(address.clone()))];
+                if address.ends_with(&format!("@{}", d.device)) {
+                    items.push(("Choose how much say it has".into(), Choice::Open(Box::new(level_menu(address, String::new(), a.agent.level)))));
+                    let session = address.split('@').next().unwrap_or_default().to_string();
+                    items.push(match a.agent.quiet {
+                        true => ("End its quiet time".into(), Choice::Do(quiet_for(Some(session), 0))),
+                        false => ("Hold its messages for a while".into(), Choice::Open(Box::new(quiet_menu(address, session)))),
+                    });
+                } else {
+                    text.push_str(&format!("\n\nIts say here: {}. That is set on its own computer, up to what you allow the computer.", a.agent.level.name()));
                 }
+                if a.agent.quiet {
+                    text.push_str("\n\nIt wants quiet for now, so messages wait. Urgent ones from people and leads get through.");
+                }
+                Layer::Menu { title: address.clone(), text, items, at: 0, chosen: None }
             }
             Some(Row::Lock(id)) => {
                 let Some(l) = d.locks.iter().find(|l| l.id == *id) else { return Vec::new() };
@@ -591,6 +675,38 @@ impl App {
                 let value = number(&CREDIT_HOURS, s.coauthor_hours);
                 return set_to("coauthor-hours", value.clone(), format!("Help in the last {value} hours counts"));
             }
+            Set::LockScope => {
+                let value = next(&["project", "branch"], &s.lock_scope);
+                return set_to("lock-scope", value.clone(), format!("Locks count {}", view::scope_name(&value).to_lowercase()));
+            }
+            Set::Quiet => {
+                let left = view::minutes_left(s.quiet_until);
+                // From a running time, the next step is counted from the choice it came from.
+                let at = QUIET_MINUTES.iter().position(|m| *m >= left).unwrap_or(QUIET_MINUTES.len() - 1);
+                let to = (at as isize + by).rem_euclid(QUIET_MINUTES.len() as isize) as usize;
+                return vec![quiet_for(None, QUIET_MINUTES[to])];
+            }
+            Set::Receipts => {
+                let value = if s.receipts { "off" } else { "on" };
+                let done = if s.receipts { "Senders no longer see when a message was read here" } else { "Senders see when a message was read here" };
+                return set_to("receipts", value.into(), done.into());
+            }
+            Set::KeepDays => {
+                let value = number(&KEEP_DAYS, s.keep_days);
+                let shorter = value.parse::<u64>().is_ok_and(|v| v < s.keep_days);
+                let act = Act::Call(Request::Configure { key: "keep-days".into(), value: value.clone() }, format!("Messages are kept for {}", view::days(&value)));
+                if !shorter {
+                    return vec![act];
+                }
+                Layer::Menu {
+                    title: format!("Keep messages for {} only?", view::days(&value)),
+                    text: "Older ones are deleted from this computer now. That cannot be undone.".into(),
+                    items: vec![("No".into(), Choice::Close), ("Delete the older ones".into(), Choice::Do(act))],
+                    at: 0,
+                    chosen: None,
+                }
+            }
+            Set::Forget => forget_menu(d),
             Set::Coauthor => return vec![Act::Coauthor(next(&["off", "helped", "everyone"], &s.coauthor))],
             Set::Credit(computer) => {
                 let Some(c) = d.credits.iter().find(|c| c.computer == computer) else { return Vec::new() };
@@ -600,16 +716,7 @@ impl App {
             Set::Device => ask(Form::Device, "Name this computer", "Others see it in addresses such as api@laptop. Computers that know it already keep the old name.", vec![Field::new("Name", &d.device)]),
             Set::Person => ask(Form::Person, "Your name", "Shown to people you pair with.", vec![Field::new("Name", &d.person)]),
             Set::AddRoom => room_form(None),
-            Set::Room(name) => {
-                let folder = d.rooms.iter().find(|(n, _)| *n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
-                Layer::Menu {
-                    chosen: None,
-                    title: format!("#{name}"),
-                    text: folder,
-                    items: vec![("Unlink the folder".into(), Choice::Do(Act::RemoveRoom(name)))],
-                    at: 0,
-                }
-            }
+            Set::Room(name) => room_menu(d, &name),
             Set::Me => {
                 let mut items = vec![("Use my GitHub account".into(), Choice::Open(Box::new(ask(Form::Github, "Your GitHub username", "Kinwire asks GitHub for the private commit address of that account.", vec![Field::new("Username", "")]))))];
                 if s.credit.is_some() {
@@ -639,10 +746,18 @@ impl App {
 
     fn layer_key(&mut self, key: KeyEvent) -> Vec<Act> {
         if key.code == KeyCode::Esc {
-            if let Some(Layer::Ask { form, fields, first, sent, .. }) = self.layers.pop() {
-                self.waiting.retain(|(number, _)| Some(*number) != sent);
-                self.begun.retain(|(known, ..)| *known != form);
-                self.begun.push((form, first, fields));
+            match self.layers.pop() {
+                Some(Layer::Ask { form, fields, first, sent, .. }) => {
+                    self.waiting.retain(|(number, _)| Some(*number) != sent);
+                    self.begun.retain(|(known, ..)| *known != form);
+                    self.begun.push((form, first, fields));
+                }
+                // What is on its way already is no draft any more.
+                Some(Layer::Write { shown, text, sent: None, .. }) if !text.text.is_empty() => {
+                    self.drafts.retain(|(who, _)| *who != shown);
+                    self.drafts.push((shown, text));
+                }
+                _ => {}
             }
             return Vec::new();
         }
@@ -653,12 +768,20 @@ impl App {
                     self.layers.pop();
                 }
             }
-            Layer::Reading { scroll, .. } => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
-                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
-                KeyCode::PageDown | KeyCode::Char(' ') => *scroll = scroll.saturating_add(10),
-                KeyCode::Enter | KeyCode::Char('q') => drop(self.layers.pop()),
+            Layer::Reading { scroll, letter } => match (key.code, letter.seq) {
+                (KeyCode::Up | KeyCode::Char('k'), _) => *scroll = scroll.saturating_sub(1),
+                (KeyCode::Down | KeyCode::Char('j'), _) => *scroll = scroll.saturating_add(1),
+                (KeyCode::PageUp, _) => *scroll = scroll.saturating_sub(10),
+                (KeyCode::PageDown | KeyCode::Char(' '), _) => *scroll = scroll.saturating_add(10),
+                (KeyCode::Enter | KeyCode::Char('q'), _) => drop(self.layers.pop()),
+                (KeyCode::Char('r'), seq) => {
+                    self.layers.pop();
+                    self.answer(seq);
+                }
+                (KeyCode::Char('d') | KeyCode::Delete, seq) => {
+                    self.layers.pop();
+                    self.layers.push(delete_one(seq));
+                }
                 _ => {}
             },
             Layer::Menu { items, at, .. } => match key.code {
@@ -667,6 +790,11 @@ impl App {
                 KeyCode::Char('q') => drop(self.layers.pop()),
                 KeyCode::Enter | KeyCode::Char(' ') => match items[*at].1.clone() {
                     Choice::Close => drop(self.layers.pop()),
+                    Choice::Write(to) => {
+                        self.layers.clear();
+                        let shown = self.data.as_ref().map_or(to.clone(), |d| view::name_of(d, &to));
+                        self.write_to(&to, &shown, None);
+                    }
                     Choice::Open(layer) => self.layers.push(*layer),
                     Choice::Do(act) => {
                         self.layers.clear();
@@ -706,6 +834,26 @@ impl App {
                     return vec![act];
                 }
                 _ => {}
+            },
+            Layer::Write { to, reply, text, urgent, on_tick, problem, sent, .. } => match key.code {
+                KeyCode::Tab | KeyCode::BackTab => *on_tick = !*on_tick,
+                KeyCode::Down if !*on_tick => *on_tick = true,
+                KeyCode::Up => *on_tick = false,
+                KeyCode::Char(' ') if *on_tick => *urgent = !*urgent,
+                KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => text.insert_kept("\n", |_| true),
+                KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => text.insert_kept("\n", |_| true),
+                KeyCode::Enter if sent.is_some() => {}
+                KeyCode::Enter if text.value().is_empty() => *problem = "Write something first".into(),
+                KeyCode::Enter => {
+                    *sent = Some(self.started + 1);
+                    let to = reply.is_none().then(|| to.clone());
+                    return vec![Act::Say { to, reply: reply.clone(), text: text.value(), urgent: *urgent }];
+                }
+                _ => {
+                    problem.clear();
+                    *on_tick = false;
+                    text.key(key);
+                }
             },
             Layer::Ask { fields, at, problem, sent, .. } => match key.code {
                 KeyCode::Up | KeyCode::BackTab => *at = at.saturating_sub(1),
@@ -795,6 +943,7 @@ fn waiting_for(act: &Act) -> Option<&'static str> {
         Act::Network(_) => Some("Restarting"),
         Act::LinkRoom { .. } => Some("Linking the folder"),
         Act::Read(_) => Some("Opening"),
+        Act::Say { .. } => Some("Sending"),
         Act::Start => Some("Starting"),
         _ => None,
     }
@@ -833,6 +982,80 @@ fn room_form(invite: Option<Vec<String>>) -> Layer {
 fn folder_for(room: String) -> Layer {
     let hint = format!("Where is your copy of #{room}? Sessions opened there join the room.");
     ask(Form::FolderFor(room), "Link your folder", &hint, vec![Field::new("Folder", &here().display().to_string())])
+}
+
+fn delete_one(seq: i64) -> Layer {
+    Layer::Menu {
+        title: "Delete this message?".into(),
+        text: "It is deleted from this computer for good. If it was not sent yet, it will not be. The other side keeps its own copy.".into(),
+        items: vec![("No".into(), Choice::Close), ("Delete".into(), Choice::Do(Act::Forget(Forget::One { seq })))],
+        at: 0,
+        chosen: None,
+    }
+}
+
+fn forget_menu(d: &Overview) -> Layer {
+    let sure = |label: String, what: Forget| {
+        let layer = Layer::Menu {
+            title: format!("Delete {}?", label.to_lowercase()),
+            text: "They are deleted from this computer for good. What is still on its way stays, and the other side keeps its own copies.".into(),
+            items: vec![("No".into(), Choice::Close), ("Delete".into(), Choice::Do(Act::Forget(what)))],
+            at: 0,
+            chosen: None,
+        };
+        (label, Choice::Open(Box::new(layer)))
+    };
+    let mut items = vec![sure("Messages older than a day".into(), Forget::OlderThan { days: 1 }), sure("Messages older than a week".into(), Forget::OlderThan { days: 7 })];
+    items.extend(d.peers.iter().map(|p| sure(format!("Messages with {}", p.name), Forget::With { computer: p.name.clone() })));
+    items.push(sure("All messages".into(), Forget::All));
+    Layer::Menu { title: "Delete messages".into(), text: String::new(), items, at: 0, chosen: None }
+}
+
+fn quiet_for(session: Option<String>, minutes: u64) -> Act {
+    let done = match minutes {
+        0 => "Messages come in again".to_string(),
+        m => format!("Messages wait for {}. Urgent ones from people and leads get through", view::span(m)),
+    };
+    Act::Call(Request::Quiet { session, minutes: (minutes > 0).then_some(minutes) }, done)
+}
+
+fn quiet_menu(address: &str, session: String) -> Layer {
+    let items = QUIET_MINUTES[1..].iter().map(|m| (view::span(*m), Choice::Do(quiet_for(Some(session.clone()), *m)))).collect();
+    Layer::Menu {
+        title: address.into(),
+        text: "Its messages wait and then come together. Urgent ones from people and leads get through.".into(),
+        items,
+        at: 0,
+        chosen: None,
+    }
+}
+
+/// What counts in this room, where it differs from everywhere else.
+fn room_menu(d: &Overview, room: &str) -> Layer {
+    let own = |key: &str| d.room_settings.iter().find(|(r, k, _)| r == room && k == key).map(|(.., v)| v.clone());
+    let choose = |title: &str, key: &str, options: Vec<(String, String)>| {
+        let own = own(key);
+        let set = |value: Option<String>, shown: &str| {
+            let request = Request::ConfigureRoom { room: room.into(), key: key.into(), value };
+            Choice::Do(Act::Call(request, format!("{title} in #{room}: {}", shown.to_lowercase())))
+        };
+        let at = own.as_ref().and_then(|v| options.iter().position(|(value, _)| value == v)).map_or(0, |at| at + 1);
+        let mut items = vec![("As in the other rooms".to_string(), set(None, "as in the other rooms"))];
+        items.extend(options.into_iter().map(|(value, label)| (label.clone(), set(Some(value), &label))));
+        let now = items[at].0.clone();
+        let layer = Layer::Menu { title: format!("{title} in #{room}"), text: String::new(), items, at, chosen: Some(at) };
+        (format!("{title}: {}", now.to_lowercase()), Choice::Open(Box::new(layer)))
+    };
+    let named = |values: &[&str], name: fn(&str) -> &'static str| values.iter().map(|v| (v.to_string(), name(v).to_string())).collect();
+    let folder = d.rooms.iter().find(|(n, _)| n == room).map(|(_, p)| p.display().to_string()).unwrap_or_default();
+    let items = vec![
+        (format!("Write to everyone in #{room}"), Choice::Write(format!("#{room}"))),
+        choose("File locks", "locks", named(&["auto", "manual", "off"], view::locks_name)),
+        choose("Locks count", "lock-scope", named(&["project", "branch"], view::scope_name)),
+        choose("Locked after an edit", "lock-minutes", LOCK_MINUTES.iter().map(|m| (m.to_string(), view::span(*m))).collect()),
+        ("Unlink the folder".into(), Choice::Do(Act::RemoveRoom(room.into()))),
+    ];
+    Layer::Menu { title: format!("#{room}"), text: folder, items, at: 0, chosen: None }
 }
 
 fn level_menu(address: &str, text: String, current: Level) -> Layer {
@@ -982,7 +1205,7 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
         }
         Act::Read(seq) => {
             let letter: Option<Letter> = ipc::call(home, &Request::Letter { seq }).await?;
-            Ok(Event::Letter(letter.context("that message is gone")?))
+            Ok(Event::Letter(Box::new(letter.context("that message is gone")?)))
         }
         Act::SetLevel(who, level) => {
             done(sentence(ipc::call(home, &Request::SetLevel { session: who, level }).await?))
@@ -992,6 +1215,16 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             configure("device", &device).await?;
             configure("person", &person).await?;
             done(format!("This computer is now called {device}. Press a to add another one"))
+        }
+        Act::Say { to, reply, text, urgent } => {
+            let receipts: ipc::Receipts = ipc::call(home, &Request::Say { to, text, reply_to: reply, urgent }).await?;
+            let lines: Vec<String> = receipts.iter().map(|r| format!("{}: {}", r.to, r.result)).collect();
+            anyhow::ensure!(receipts.iter().any(|r| r.ok), "{}", lines.join(", "));
+            done(lines.join(", "))
+        }
+        Act::Forget(what) => {
+            let count: usize = ipc::call(home, &Request::Forget { what }).await?;
+            done(if count == 1 { "1 message deleted".into() } else { format!("{count} messages deleted") })
         }
         Act::Copy(text) => {
             tokio::task::spawn_blocking(move || copy(&text)).await?;

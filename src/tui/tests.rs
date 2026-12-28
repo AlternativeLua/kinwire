@@ -273,7 +273,7 @@ fn risky_choices_start_on_the_safe_answer() {
     let mut app = app(full());
     press(&mut app, &[Down, Down, Down, Enter]);
     assert!(screen(&app, 90, 30).contains("Ben, shares #game"));
-    press(&mut app, &[Down, Down, Down, Down, Enter]);
+    press(&mut app, &[Down, Down, Down, Down, Down, Enter]);
     assert!(screen(&app, 90, 30).contains("› Keep it"));
     assert!(press(&mut app, &[Enter]).is_empty());
     press(&mut app, &[KeyCode::Up, KeyCode::Up, Enter]);
@@ -296,7 +296,7 @@ fn risky_choices_start_on_the_safe_answer() {
 fn settings_change_in_place() {
     let mut app = app(full());
     press(&mut app, &[Char('3')]);
-    let text = screen(&app, 100, 34);
+    let text = screen(&app, 100, 46);
     for part in ["Your name", "#game", "File locks", "Automatic", "Others name me as", "Not shared", "Ben on arch", "not named, as 7+ben@"] {
         assert!(text.contains(part), "no {part}:\n{text}");
     }
@@ -315,10 +315,10 @@ fn settings_change_in_place() {
     write(&mut app, "ben");
     assert!(matches!(&press(&mut app, &[Enter])[..], [Act::FindGithub(name)] if name == "ben"));
     app.on(answer(&app, Event::Done(Err(anyhow::anyhow!("GitHub has no account called ben")))));
-    assert!(screen(&app, 100, 34).contains("no account called ben"));
+    assert!(screen(&app, 100, 46).contains("no account called ben"));
     press(&mut app, &[Enter]);
     app.on(answer(&app, Event::Github(Credit { name: "Ann".into(), email: "1+ann@users.noreply.github.com".into() })));
-    assert!(screen(&app, 100, 34).contains("Share this name?"));
+    assert!(screen(&app, 100, 46).contains("Share this name?"));
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn trouble_is_said_and_can_be_fixed() {
     assert!(screen(&app, 100, 30).contains("Not done: no room"));
     press(&mut app, &[Char('2'), Enter]);
     assert!(screen(&app, 130, 30).contains("● waits for that computer  Run the benchmark"));
-    app.on(Event::Letter(letter(1, "net@arch", "api", &"word ".repeat(2000), "handed")));
+    app.on(Event::Letter(Box::new(letter(1, "net@arch", "api", &"word ".repeat(2000), "handed"))));
     press(&mut app, &[KeyCode::PageDown; 60]);
     assert!(screen(&app, 100, 30).contains("word"));
     press(&mut app, &[Esc, Char('q')]);
@@ -435,12 +435,12 @@ fn rows_that_look_the_same_do_not_hold_the_cursor() {
 #[test]
 fn messages_open_and_codes_show_whatever_else_was_done() {
     let mut app = app(full());
-    press(&mut app, &[Down, Down, Down, Enter, Enter]);
+    press(&mut app, &[Down, Down, Down, Enter, Down, Enter]);
     press(&mut app, &[Char('2')]);
     assert!(matches!(press(&mut app, &[Enter])[..], [Act::Read(58)]));
     let number = app.ticket(&Act::Read(58));
     assert!(number > 0);
-    app.on(Event::Answer(number, Box::new(Event::Letter(letter(58, "api", "tools@desk", "the whole text", "queued")))));
+    app.on(Event::Answer(number, Box::new(Event::Letter(Box::new(letter(58, "api", "tools@desk", "the whole text", "queued"))))));
     assert!(screen(&app, 90, 30).contains("the whole text"));
 
     // A code arrives although help was opened and closed, and a message was read meanwhile.
@@ -450,7 +450,7 @@ fn messages_open_and_codes_show_whatever_else_was_done() {
     press(&mut app, &[Char('?'), Esc]);
     assert_eq!(press(&mut app, &[Enter]).len(), 1);
     let read = app.waiting.last().unwrap().0;
-    app.on(Event::Answer(read, Box::new(Event::Letter(letter(58, "api", "x", "read", "sent")))));
+    app.on(Event::Answer(read, Box::new(Event::Letter(Box::new(letter(58, "api", "x", "read", "sent"))))));
     press(&mut app, &[Esc]);
     assert_eq!(app.busy(), Some("Making a code"));
     app.on(Event::Answer(invite, Box::new(Event::Invited { code: "kinwire-abc".into(), mine: true, rooms: vec![] })));
@@ -487,9 +487,127 @@ fn an_old_draft_does_not_hide_a_new_value() {
 fn a_hostile_message_does_not_stall_the_screen() {
     let mut app = app(full());
     for text in ["e\u{301}".repeat(100) + &"\u{301}".repeat(32_000), "\n".repeat(65_500), "a ".repeat(32_000)] {
-        app.layers = vec![Layer::Reading { letter: letter(1, "net@arch", "api", &text, "handed"), scroll: 0 }];
+        app.layers = vec![Layer::Reading { letter: Box::new(letter(1, "net@arch", "api", &text, "handed")), scroll: 0 }];
         let start = Instant::now();
         screen(&app, 120, 40);
         assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
     }
+}
+
+fn select(app: &mut App, row: Row) {
+    app.row[app.tab as usize] = Some(row);
+    app.settle();
+}
+
+fn with_news() -> Overview {
+    let mut d = full();
+    let mut news = letter(59, "net@arch", "human", "Shall I merge it?", "handed");
+    (news.to_human, news.person) = (true, Some("Ben".into()));
+    let mut mine = letter(57, "human", "net@arch", "please add tests", "sent");
+    (mine.incoming, mine.human, mine.read_at, mine.readers) = (false, Some("Ann".into()), now() - 120_000, "net".into());
+    d.letters.extend([mine, news]);
+    d
+}
+
+#[test]
+fn a_person_writes_answers_and_deletes() {
+    let mut app = app(with_news());
+    let text = screen(&app, 130, 32);
+    assert!(text.contains("Messages ●") && text.contains("net@arch → you  ● new") && text.contains("you → net@arch  ✓ read"), "{text}");
+    app.go(Tab::Messages);
+    select(&mut app, Row::Letter(59));
+    press(&mut app, &[Char('r')]);
+    assert!(screen(&app, 90, 30).contains("To net@arch"));
+    write(&mut app, "Yes,\nplease");
+    app.on(Event::Input(Input::Key(KeyEvent::new(Enter, KeyModifiers::ALT))));
+    press(&mut app, &[Char('!'), TabKey, Char(' ')]);
+    assert!(screen(&app, 90, 30).contains("[x] Urgent"));
+    let acts = press(&mut app, &[Enter]);
+    assert!(matches!(&acts[..], [Act::Say { to: None, reply: Some(id), text, urgent: true }] if id == "m-59" && text == "Yes,\nplease\n!"), "{acts:?}");
+    assert!(press(&mut app, &[Enter]).is_empty(), "sent twice");
+    app.on(answer(&app, Event::Done(Err(anyhow::anyhow!("too many messages")))));
+    assert!(screen(&app, 90, 30).contains("too many messages") && app.layers.len() == 1);
+    press(&mut app, &[Enter]);
+    app.on(answer(&app, Event::Done(Ok("net@arch: delivered".into()))));
+    assert!(app.layers.is_empty() && screen(&app, 90, 30).contains("✓ net@arch: delivered"));
+
+    // What was typed for someone waits for them, and only for them.
+    app.go(Tab::Overview);
+    select(&mut app, Row::Agent("net@arch".into()));
+    press(&mut app, &[Char('m'), Char('h'), Char('i'), Esc]);
+    select(&mut app, Row::Agent("api@mac".into()));
+    press(&mut app, &[Char('m')]);
+    assert!(!screen(&app, 90, 30).contains("hi  "));
+    press(&mut app, &[Esc]);
+    select(&mut app, Row::Agent("net@arch".into()));
+    press(&mut app, &[Char('m'), Char('!')]);
+    assert!(matches!(&press(&mut app, &[Enter])[..], [Act::Say { to: Some(to), text, urgent: false, .. }] if to == "net@arch" && text == "hi!"));
+    app.on(answer(&app, Event::Done(Ok("ok".into()))));
+
+    select(&mut app, Row::Here);
+    press(&mut app, &[Char('m')]);
+    let text = screen(&app, 90, 30);
+    assert!(text.contains("Everyone in #game") && text.contains("Ben on arch") && text.contains("api@mac"), "{text}");
+    press(&mut app, &[Down, Down, Enter]);
+    assert!(screen(&app, 90, 30).contains("To Ben"));
+    press(&mut app, &[Esc]);
+
+    app.go(Tab::Messages);
+    select(&mut app, Row::Letter(59));
+    press(&mut app, &[Char('d')]);
+    assert!(screen(&app, 90, 30).contains("› No"));
+    assert!(matches!(press(&mut app, &[Down, Enter])[..], [Act::Forget(Forget::One { seq: 59 })]));
+}
+
+#[test]
+fn quiet_history_and_rooms_are_set_in_place() {
+    let mut d = full();
+    d.settings.quiet_until = now() + 45 * 60_000 - 500;
+    d.agents[1].agent.quiet = true;
+    d.room_settings = vec![("game".into(), "locks".into(), "off".into())];
+    let mut app = app(d);
+    let text = screen(&app, 130, 32);
+    assert!(text.contains("quiet, 45 min") && text.lines().any(|l| l.contains("web ") && l.contains("quiet")), "{text}");
+    app.go(Tab::Settings);
+    let text = screen(&app, 110, 44);
+    for part in ["Quiet mode                45 min left", "Say when I read them      Yes", "Keep them for             30 days", "Delete messages", "Locks count               On every branch", "own lock settings"] {
+        assert!(text.contains(part), "no {part}:\n{text}");
+    }
+    let mut change = |row: Set, keys: &[KeyCode]| {
+        select(&mut app, Row::Set(row));
+        format!("{:?}", press(&mut app, keys))
+    };
+    assert!(change(Set::Quiet, &[Right]).contains("minutes: Some(120)"));
+    assert!(change(Set::Quiet, &[KeyCode::Left]).contains("minutes: Some(30)"));
+    assert!(change(Set::Receipts, &[Enter]).contains(r#"key: "receipts", value: "off""#));
+    assert!(change(Set::LockScope, &[Enter]).contains(r#"key: "lock-scope", value: "branch""#));
+    assert!(change(Set::KeepDays, &[Right]).contains(r#"value: "90""#));
+    assert_eq!(change(Set::KeepDays, &[KeyCode::Left]), "[]", "older messages are deleted without a question");
+    assert!(screen(&app, 90, 30).contains("Keep messages for 14 days only?") && screen(&app, 90, 30).contains("› No"));
+    assert!(format!("{:?}", press(&mut app, &[Down, Enter])).contains(r#"value: "14""#));
+    select(&mut app, Row::Set(Set::Forget));
+    press(&mut app, &[Enter, Down, Down, Enter]);
+    assert!(screen(&app, 90, 30).contains("Delete messages with arch?"));
+    assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::Forget(Forget::With { computer })] if computer == "arch"));
+    select(&mut app, Row::Set(Set::Room("game".into())));
+    press(&mut app, &[Enter]);
+    assert!(screen(&app, 90, 30).contains("File locks: off"));
+    press(&mut app, &[Down, Enter]);
+    let text = screen(&app, 90, 30);
+    assert!(text.lines().any(|l| l.contains("› Off") && l.contains("✓")), "{text}");
+    assert!(format!("{:?}", press(&mut app, &[Char('k'), Char('k'), Char('k'), Enter])).contains(r#"ConfigureRoom { room: "game", key: "locks", value: None }"#));
+}
+
+#[test]
+fn long_messages_wrap_while_typing_and_draw_at_any_size() {
+    let mut app = app(with_news());
+    select(&mut app, Row::Agent("net@arch".into()));
+    press(&mut app, &[Char('m')]);
+    write(&mut app, &format!("{}\n\n日本語 {}", "word ".repeat(60), "x".repeat(300)));
+    for (width, height) in [(1, 1), (12, 6), (40, 12), (80, 24), (130, 40)] {
+        screen(&app, width, height);
+    }
+    let text = screen(&app, 80, 40);
+    assert!(text.lines().filter(|l| l.contains('│')).all(|l| !l.contains("wor │") && !l.contains("wo │")), "{text}");
+    press(&mut app, &[KeyCode::Home, KeyCode::Left, KeyCode::End, KeyCode::Backspace]);
 }
