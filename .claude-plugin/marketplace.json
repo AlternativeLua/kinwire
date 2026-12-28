@@ -1,0 +1,11 @@
+{
+  "name": "kinwire",
+  "owner": { "name": "AlternativeLua" },
+  "plugins": [
+    {
+      "name": "kinwire",
+      "source": "./plugin",
+      "description": "Message agents on other computers and accounts, encrypted and without a server"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+use anyhow::{Context, Result, bail};
+use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
+use iroh::EndpointAddr;
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MAIN: &[u8] = b"kinwire/1";
+pub const PAIR: &[u8] = b"kinwire/pair/1";
+pub const MAX_TEXT: usize = 64 * 1024;
+pub const MAX_FRAME: usize = 512 * 1024;
+const CODE_PREFIX: &str = "kinwire-";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Frame {
+    Hello { agents: Vec<Agent>, addr: Option<EndpointAddr> },
+    Message(Envelope),
+    Ping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum Answer {
+    Ok,
+    Delivered,
+    Stored,
+    Refused { reason: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Agent {
+    pub name: String,
+    pub room: Option<String>,
+    pub working_on: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Envelope {
+    pub id: String,
+    pub thread: String,
+    pub reply_to: Option<String>,
+    pub hop: u32,
+    pub from: String,
+    /// `None` is everyone in the room.
+    pub to: Option<String>,
+    pub room: Option<String>,
+    pub text: String,
+    pub sent_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub secret: [u8; 16],
+    pub device: String,
+    pub person: String,
+    pub addr: EndpointAddr,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairAnswer {
+    Paired { device: String, person: String },
+    Refused { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Invite {
+    pub addr: EndpointAddr,
+    pub secret: [u8; 16],
+    pub device: String,
+    pub person: String,
+    pub mine: bool,
+    pub rooms: Vec<String>,
+    pub expires: i64,
+}
+
+impl Invite {
+    pub fn encode(&self) -> Result<String> {
+        Ok(format!("{CODE_PREFIX}{}", BASE64URL_NOPAD.encode(&postcard::to_stdvec(self)?)))
+    }
+
+    pub fn decode(code: &str) -> Result<Self> {
+        let code: String = code.split_whitespace().collect();
+        let Some(body) = code.strip_prefix(CODE_PREFIX) else {
+            bail!("that is not a kinwire invite code");
+        };
+        let bytes = BASE64URL_NOPAD.decode(body.as_bytes()).ok().context("the code is incomplete or damaged")?;
+        postcard::from_bytes(&bytes).ok().context("the code is incomplete, or from another version")
+    }
+}
+
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("the system has no randomness");
+    bytes
+}
+
+pub fn new_id(prefix: &str) -> String {
+    format!("{prefix}-{}", BASE32_NOPAD.encode(&random::<10>()).to_lowercase())
+}
+
+pub fn valid_id(id: &str) -> bool {
+    (3..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}

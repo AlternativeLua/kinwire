@@ -1,0 +1,11 @@
+{
+  "name": "kinwire",
+  "version": "0.1.0",
+  "description": "Message agents on other computers and accounts, encrypted and without a server",
+  "author": { "name": "AlternativeLua" },
+  "repository": "https://github.com/AlternativeLua/kinwire",
+  "license": "MIT",
+  "mcpServers": {
+    "kinwire": { "command": "kinwire", "args": ["mcp"] }
+  }
+}

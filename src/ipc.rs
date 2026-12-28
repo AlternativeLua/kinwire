@@ -1,0 +1,187 @@
+use crate::home::{Home, private};
+use crate::net::{Paired, PeerChange, PeerStatus};
+use crate::node::{Caller, Letter, Me, Node, Receipt, Who};
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
+
+const MAX_REQUEST: u64 = 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Request {
+    Register(Caller),
+    Unregister { session: String },
+    Who(Caller),
+    Send { caller: Caller, to: Option<String>, text: String, reply_to: Option<String> },
+    Inbox { caller: Caller, limit: u32 },
+    Announce { caller: Caller, working_on: Option<String>, files: Option<Vec<String>>, name: Option<String> },
+    Status,
+    Configure { key: String, value: String },
+    Invite { mine: bool, rooms: Vec<String>, minutes: i64 },
+    Join { code: String },
+    Peers,
+    ChangePeer { name: String, change: PeerChange },
+    Rooms,
+    SaveRoom { name: String, path: PathBuf },
+    RemoveRoom { name: String },
+    Ping { name: String, count: usize },
+    Log { limit: u32 },
+    Stop,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    pub device: String,
+    pub person: String,
+    pub fingerprint: String,
+}
+
+pub type Registered = Me;
+pub type Seen = Who;
+pub type Receipts = Vec<Receipt>;
+pub type Letters = Vec<Letter>;
+pub type Overlaps = Vec<(String, String)>;
+pub type Peers = Vec<PeerStatus>;
+pub type Joined = Paired;
+pub type Rooms = Vec<(String, PathBuf)>;
+/// The kind of path, then round trips in microseconds.
+pub type Pings = (String, Vec<u64>);
+
+async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
+    fn json(value: impl Serialize) -> Result<Value> {
+        Ok(serde_json::to_value(value)?)
+    }
+    match request {
+        Request::Register(caller) => json(node.register(caller)?),
+        Request::Unregister { session } => json(node.unregister(&session)?),
+        Request::Who(caller) => json(node.who(&caller)?),
+        Request::Send { caller, to, text, reply_to } => json(node.send(&caller, to, text, reply_to).await?),
+        Request::Inbox { caller, limit } => json(node.inbox(&caller, limit)?),
+        Request::Announce { caller, working_on, files, name } => json(node.announce(&caller, working_on, files, name)?),
+        Request::Status => json(Status {
+            version: env!("CARGO_PKG_VERSION").into(),
+            device: node.device()?,
+            person: node.person()?,
+            fingerprint: node.id().fmt_short().to_string(),
+        }),
+        Request::Configure { key, value } => json(node.configure(&key, &value)?),
+        Request::Invite { mine, rooms, minutes } => json(node.invite(mine, rooms, minutes).await?.encode()?),
+        Request::Join { code } => json(node.join(&code).await?),
+        Request::Peers => json(node.peers()?),
+        Request::ChangePeer { name, change } => json(node.change_peer(&name, change)?),
+        Request::Rooms => json(node.rooms()?),
+        Request::SaveRoom { name, path } => json(node.save_room(&name, &path)?),
+        Request::RemoveRoom { name } => json(node.remove_room(&name)?),
+        Request::Ping { name, count } => {
+            let (path, times) = node.ping(&name, count).await?;
+            json((path, times.iter().map(|t| t.as_micros() as u64).collect::<Vec<_>>()))
+        }
+        Request::Log { limit } => json(node.log(limit)?),
+        Request::Stop => {
+            stop.notify_one();
+            json(())
+        }
+    }
+}
+
+pub async fn serve(node: Node, home: &Home) -> Result<()> {
+    let path = home.socket();
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).with_context(|| format!("could not open {}", path.display()))?;
+    let me = rustix::process::getuid().as_raw();
+    let stop = Arc::new(Notify::new());
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    loop {
+        let stream = tokio::select! {
+            stream = listener.accept() => stream?.0,
+            _ = stop.notified() => break,
+            _ = term.recv() => break,
+            _ = tokio::signal::ctrl_c() => break,
+        };
+        if stream.peer_cred().map(|c| c.uid()).ok() != Some(me) {
+            continue;
+        }
+        let (node, stop) = (node.clone(), stop.clone());
+        tokio::spawn(async move {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read.take(MAX_REQUEST)).read_line(&mut line).await?;
+            let answer: Result<Value, String> = match serde_json::from_str(&line) {
+                Ok(request) => run(&node, request, &stop).await.map_err(|e| format!("{e:#}")),
+                Err(_) => Err("kinwire was updated; run: kinwire restart".into()),
+            };
+            let mut out = serde_json::to_vec(&answer)?;
+            out.push(b'\n');
+            write.write_all(&out).await?;
+            anyhow::Ok(())
+        });
+    }
+    // Lets the answer to `stop` leave before the process ends.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = std::fs::remove_file(&path);
+    node.stop().await;
+    Ok(())
+}
+
+pub async fn call<T: DeserializeOwned>(home: &Home, request: &Request) -> Result<T> {
+    let stream = UnixStream::connect(home.socket()).await.context("kinwire is not running")?;
+    let (read, mut write) = stream.into_split();
+    let mut line = serde_json::to_vec(request)?;
+    line.push(b'\n');
+    write.write_all(&line).await?;
+    let mut answer = String::new();
+    BufReader::new(read).read_line(&mut answer).await?;
+    let answer: Result<Value, String> = serde_json::from_str(&answer).context("kinwire stopped before it answered")?;
+    Ok(serde_json::from_value(answer.map_err(|e| anyhow!(e))?)?)
+}
+
+pub async fn running(home: &Home) -> bool {
+    UnixStream::connect(home.socket()).await.is_ok()
+}
+
+/// Starts the background program if needed, with a bare environment so it keeps nothing of the session that started it.
+pub async fn ensure_running(home: &Home) -> Result<()> {
+    if running(home).await {
+        return Ok(());
+    }
+    let log = private().create(true).append(true).open(home.log())?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("daemon").current_dir("/").env_clear().env("KINWIRE_HOME", home.path());
+    for key in ["HOME", "PATH", "LANG", "KINWIRE_LOG"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).process_group(0).spawn()?;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if running(home).await {
+            return Ok(());
+        }
+    }
+    bail!("kinwire did not start; see {}", home.log().display())
+}
+
+pub async fn stop(home: &Home) -> Result<()> {
+    if running(home).await {
+        let _: Value = call(home, &Request::Stop).await?;
+        for _ in 0..100 {
+            if home.lock().is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        bail!("kinwire did not stop in time");
+    }
+    Ok(())
+}
