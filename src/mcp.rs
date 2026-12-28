@@ -19,6 +19,7 @@ and do not send thanks or confirmations, because every message costs its reader 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SendInput {
     /// The message. Its first line is what the other person sees as a preview, so make it say what this is about.
+    #[serde(alias = "message")]
     text: String,
     /// `agent@computer` from `who`, or `#room` for everyone in this session's room. Leave out when replying.
     to: Option<String>,
