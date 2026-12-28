@@ -14,7 +14,7 @@ use std::time::Duration;
 const MAX_PATHS: usize = 20;
 const MAX_HELD: usize = 100;
 const MAX_THEIRS: usize = 300;
-const MAX_WAITING: usize = 40;
+const MAX_WAITING: usize = 200;
 const MAX_MINUTES: u64 = 480;
 const CLAIM_WAIT: Duration = Duration::from_secs(2);
 /// Longer than a claim can take, so a promise outlives the gap until the lock itself is announced.
@@ -112,6 +112,8 @@ struct Waiting {
     tree: Option<String>,
     path: String,
     since: i64,
+    /// The computer that has it, and until when it said so. After a restart nothing is known until that computer is heard again.
+    holder: Option<(String, i64)>,
 }
 
 struct Recent {
@@ -153,6 +155,8 @@ pub(crate) struct Table {
     warned: HashSet<(EndpointId, String)>,
     /// What was last saved of `waiting`.
     saved: String,
+    /// Computers whose list of locks came since the start.
+    heard: HashSet<EndpointId>,
 }
 
 enum Clash {
@@ -270,13 +274,36 @@ impl Table {
         found
     }
 
-    fn wait_for(&mut self, session: &str, at: &Spot, path: &str) {
+    fn wait_for(&mut self, session: &str, at: &Spot, path: &str, holder: Option<(EndpointId, i64)>) {
         let (room, branch) = (at.room, at.branch);
-        let known = |w: &Waiting| w.session == session && w.room == room && w.path == path && w.branch == *branch && w.tree == *at.tree;
-        if !self.waiting.iter().any(known) && self.waiting.iter().filter(|w| w.session == session).count() < MAX_WAITING {
-            self.waiting.push(Waiting { session: session.into(), room: room.into(), branch: branch.clone(), tree: at.tree.clone(), path: path.into(), since: now() });
+        let holder = holder.map(|(peer, until)| (peer.to_string(), until));
+        let known = |w: &&mut Waiting| w.session == session && w.room == room && w.path == path && w.branch == *branch && w.tree == *at.tree;
+        if let Some(w) = self.waiting.iter_mut().find(known) {
+            w.holder = holder.or(w.holder.take());
+        } else if !self.waits_full(session) {
+            let (session, room, branch, tree) = (session.into(), room.into(), branch.clone(), at.tree.clone());
+            self.waiting.push(Waiting { session, room, branch, tree, path: path.into(), since: now(), holder });
         }
     }
+
+    fn waits_full(&self, session: &str) -> bool {
+        self.waiting.iter().filter(|w| w.session == session).count() >= MAX_WAITING
+    }
+
+    /// Whether the computer that had the file could still have it, for all that is known here.
+    fn unsure(&self, w: &Waiting, peers: &[Peer]) -> bool {
+        let Some((id, until)) = &w.holder else { return false };
+        let peer = peers.iter().find(|p| p.id.to_string() == *id && !p.paused && p.may_use(Some(&w.room)));
+        *until > now() && peer.is_some_and(|p| !self.heard.contains(&p.id) && !self.ignores(p.id, &w.room, &w.path))
+    }
+}
+
+fn holder_of(clashes: &[Clash]) -> Option<(EndpointId, i64)> {
+    let held = clashes.iter().filter_map(|c| match c {
+        Clash::There { peer, left, .. } | Clash::Promised { peer, left, .. } => Some((*peer, now() + left)),
+        _ => None,
+    });
+    held.max_by_key(|(_, until)| *until)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -341,7 +368,7 @@ impl Node {
         })
     }
 
-    /// Ends locks that a changed setting has no place for any more.
+    /// Brings the locks here in line with changed settings, and tells whoever loses one.
     pub(crate) fn apply_lock_settings(&self) -> Result<()> {
         let (mut off, mut whole) = (Vec::new(), Vec::new());
         for (room, _) in self.rooms()? {
@@ -351,7 +378,21 @@ impl Node {
                 whole.push(room);
             }
         }
-        self.drop_locks(|h| off.contains(&h.room) || (h.branch.is_some() && whole.contains(&h.room))).map(drop)
+        {
+            let mut table = lock(&self.0.locks);
+            for h in table.held.iter_mut().filter(|h| whole.contains(&h.room)) {
+                (h.branch, h.tree) = (None, None);
+            }
+            for w in table.waiting.iter_mut().filter(|w| whole.contains(&w.room)) {
+                (w.branch, w.tree) = (None, None);
+            }
+            lock(&self.0.store).save_locks(&table.held)?;
+        }
+        for h in self.drop_locks(|h| off.contains(&h.room))?.into_iter().filter(|h| !h.auto) {
+            self.tell(&h.session, format!("Your user switched file locks off in #{}, so your lock on {} has ended.", h.room, h.path));
+        }
+        self.presence_changed();
+        Ok(())
     }
 
     fn per_branch(&self, room: &str) -> Result<bool> {
@@ -424,7 +465,7 @@ impl Node {
             table.expire();
             let clashes = table.against(&place.spot(), &path, &place.session, None, &peers);
             if !clashes.is_empty() {
-                table.wait_for(&place.session, &place.spot(), &path);
+                table.wait_for(&place.session, &place.spot(), &path, holder_of(&clashes));
             }
             let own = table.held.iter().any(|h| place.has(h) && covers(&h.path, &path));
             (clashes, own)
@@ -514,7 +555,7 @@ impl Node {
                 });
             } else {
                 for (path, clashes) in &found {
-                    table.wait_for(session, &place.spot(), path);
+                    table.wait_for(session, &place.spot(), path, holder_of(clashes));
                     for clash in clashes {
                         if let Clash::Promised { peer, path, agent, why, left } = clash
                             && let Some(p) = peers.iter().find(|p| p.id == *peer)
@@ -570,22 +611,22 @@ impl Node {
                     until,
                 };
                 table.promised.push(promise);
-                table.wait_for(session, &place.spot(), &path);
+                table.wait_for(session, &place.spot(), &path, Some((peer.id, now() + lock.left_seconds as i64 * 1000)));
             }
             taken.blocked.push(Block {
                 holder,
                 person: (!peer.mine).then(|| peer.person.clone()),
                 why: lock.why,
                 minutes_left: lock.left_seconds.div_ceil(60),
-                told: place.wakes && !lock.elsewhere,
+                told: place.wakes && !lock.elsewhere && !table.waits_full(session),
                 outranked: !over && !lock.elsewhere && self.level_here(&peer, &lock.agent) < *level,
                 path,
             });
         }
         if lost && taken.blocked.is_empty() && silent.is_empty() {
             let clashes: Vec<_> = paths.iter().map(|p| (p.clone(), table.against(&place.spot(), p, session, None, &peers))).collect();
-            for (path, _) in clashes.iter().filter(|(_, c)| !c.is_empty()) {
-                table.wait_for(session, &place.spot(), path);
+            for (path, clashes) in clashes.iter().filter(|(_, c)| !c.is_empty()) {
+                table.wait_for(session, &place.spot(), path, holder_of(clashes));
             }
             drop(table);
             for (path, clashes) in clashes {
@@ -597,8 +638,8 @@ impl Node {
             return Ok(taken);
         }
         if !silent.is_empty() {
-            for (path, _) in &silent {
-                table.wait_for(session, &place.spot(), path);
+            for (path, clash) in &silent {
+                table.wait_for(session, &place.spot(), path, holder_of(std::slice::from_ref(clash)));
             }
             drop(table);
             for (path, clash) in silent {
@@ -853,7 +894,7 @@ impl Node {
                 for h in hit {
                     if given(&h, &table) {
                         table.held.retain(|other| other.id != h.id);
-                        table.wait_for(&h.session, &Spot { room: &h.room, branch: &h.branch, tree: &h.tree }, &h.path);
+                        table.wait_for(&h.session, &Spot { room: &h.room, branch: &h.branch, tree: &h.tree }, &h.path, Some((peer.id, new.until)));
                         yielded.push((new.holder.clone(), h));
                         continue;
                     }
@@ -872,6 +913,7 @@ impl Node {
                 }
             }
             table.theirs.insert(peer.id, fresh);
+            table.heard.insert(peer.id);
             if !yielded.is_empty()
                 && let Err(error) = lock(&self.0.store).save_locks(&table.held)
             {
@@ -904,7 +946,7 @@ impl Node {
             let waiting = std::mem::take(&mut table.waiting);
             for w in waiting {
                 // Looked at again when quiet mode ends, so that nobody hears of a file that was free hours ago.
-                if self.is_quiet(&w.session) {
+                if self.is_quiet(&w.session) || table.unsure(&w, &peers) {
                     table.waiting.push(w);
                     continue;
                 }
@@ -1134,6 +1176,7 @@ impl Node {
 
     fn blocks(&self, place: &Place, path: &str, clashes: Vec<Clash>, peers: &[Peer]) -> Result<Vec<Block>> {
         let (names, levels, here) = (self.session_names(), self.session_levels(), self.device()?);
+        let told = place.wakes && !lock(&self.0.locks).waits_full(&place.session);
         let name = |session: &str| format!("{}@{here}", names.get(session).map_or("agent", String::as_str));
         let peer = |id: EndpointId| peers.iter().find(|p| p.id == id);
         let there = |id: EndpointId, agent: &str| format!("{agent}@{}", peer(id).map_or("removed", |p| p.name.as_str()));
@@ -1153,7 +1196,7 @@ impl Node {
                     Clash::There { peer, lock, left } => (there(peer, &lock.agent), person(peer), lock.why, minutes(left)),
                     Clash::Promised { peer, agent, why, left, .. } => (there(peer, &agent), person(peer), why, minutes(left)),
                 };
-                Block { path: path.into(), holder, person, why, minutes_left, told: place.wakes, outranked }
+                Block { path: path.into(), holder, person, why, minutes_left, told, outranked }
             })
             .collect())
     }
@@ -1189,7 +1232,7 @@ impl Place {
 
     /// Its own from before another branch was checked out in the same copy. It is asked for anew, as others may hold it there.
     fn had(&self, h: &Held) -> bool {
-        h.session == self.session && h.room == self.room && h.tree == self.tree
+        h.session == self.session && h.room == self.room && (h.tree == self.tree || h.tree.is_none())
     }
 }
 

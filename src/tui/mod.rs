@@ -196,6 +196,13 @@ pub enum Layer {
     Reading { letter: Box<Letter>, scroll: u16 },
 }
 
+struct Draft {
+    to: String,
+    reply: Option<String>,
+    text: Field,
+    sent: Option<u64>,
+}
+
 pub struct App {
     pub data: Option<Overview>,
     pub problem: Option<String>,
@@ -213,7 +220,7 @@ pub struct App {
     /// What was typed in forms that were left with escape.
     begun: Vec<(Form, Vec<Field>, Vec<Field>)>,
     /// Messages that were left with escape, by the address they are for. One that is on its way stays until it has arrived.
-    drafts: Vec<(String, Field, Option<u64>)>,
+    drafts: Vec<Draft>,
 }
 
 impl App {
@@ -306,10 +313,13 @@ impl App {
     }
 
     fn write_to(&mut self, to: &str, shown: &str, reply: Option<String>) {
-        let known = self.drafts.iter().position(|(address, ..)| address == to);
-        let text = known.map(|at| self.drafts.remove(at).1).unwrap_or_default();
+        let draft = self.drafts.iter().position(|d| d.to == to).map(|at| self.drafts.remove(at));
+        let (text, before, sent) = draft.map(|d| (d.text, d.reply, d.sent)).unwrap_or_default();
+        // One that is on its way is shown as that, or it could be sent twice.
+        let sent = sent.filter(|number| self.waiting.iter().any(|(waiting, _)| waiting == number));
+        let reply = if sent.is_some() { before } else { reply };
         let (to, shown) = (to.into(), shown.into());
-        self.layers.push(Layer::Write { to, shown, reply, text, urgent: false, on_tick: false, problem: String::new(), sent: None });
+        self.layers.push(Layer::Write { to, shown, reply, text, urgent: false, on_tick: false, problem: String::new(), sent });
     }
 
     /// Answers what was written to the person, and else writes to whoever is at the other end.
@@ -364,7 +374,7 @@ impl App {
     fn answered(&mut self, number: u64, event: Event) -> Vec<Act> {
         self.waiting.retain(|(waiting, _)| *waiting != number);
         if matches!(event, Event::Done(Ok(_))) {
-            self.drafts.retain(|(.., sent)| *sent != Some(number));
+            self.drafts.retain(|d| d.sent != Some(number));
         }
         let form = self.layers.iter().position(|l| matches!(l, Layer::Ask { sent: Some(sent), .. } | Layer::Write { sent: Some(sent), .. } if *sent == number));
         match (event, form) {
@@ -399,7 +409,7 @@ impl App {
                         fields[*at] = Field::new("Code", "");
                     }
                     fields[*at].insert(&text);
-                } else if let Some(Layer::Write { text: field, problem, .. }) = self.layers.last_mut() {
+                } else if let Some(Layer::Write { text: field, problem, sent: None, .. }) = self.layers.last_mut() {
                     problem.clear();
                     field.insert_kept(&text.replace("\r\n", "\n").replace('\r', "\n"), |c| c == '\n' || !c.is_control());
                 }
@@ -759,9 +769,9 @@ impl App {
                     self.begun.retain(|(known, ..)| *known != form);
                     self.begun.push((form, first, fields));
                 }
-                Some(Layer::Write { to, text, sent, .. }) if !text.text.is_empty() => {
-                    self.drafts.retain(|(address, ..)| *address != to);
-                    self.drafts.push((to, text, sent));
+                Some(Layer::Write { to, reply, text, sent, .. }) if !text.text.is_empty() => {
+                    self.drafts.retain(|d| d.to != to);
+                    self.drafts.push(Draft { to, reply, text, sent });
                 }
                 _ => {}
             }
@@ -842,13 +852,14 @@ impl App {
                 _ => {}
             },
             Layer::Write { to, reply, text, urgent, on_tick, problem, sent, .. } => match key.code {
+                // Nothing changes in it while it is being sent.
+                _ if sent.is_some() => {}
                 KeyCode::Tab | KeyCode::BackTab => *on_tick = !*on_tick,
                 KeyCode::Down if !*on_tick => *on_tick = true,
                 KeyCode::Up => *on_tick = false,
                 KeyCode::Char(' ') if *on_tick => *urgent = !*urgent,
                 KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => text.insert_kept("\n", |_| true),
                 KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => text.insert_kept("\n", |_| true),
-                KeyCode::Enter if sent.is_some() => {}
                 KeyCode::Enter if text.value().is_empty() => *problem = "Write something first".into(),
                 KeyCode::Enter => {
                     *sent = Some(self.started + 1);
@@ -1229,8 +1240,9 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             done(lines.join(", "))
         }
         Act::Forget(what) => {
-            let count: usize = ipc::call(home, &Request::Forget { what }).await?;
-            done(if count == 1 { "1 message deleted".into() } else { format!("{count} messages deleted") })
+            let (count, wiped): (usize, bool) = ipc::call(home, &Request::Forget { what }).await?;
+            let later = if wiped { "" } else { ". The text is wiped from the files once the other program that reads them closes" };
+            done(if count == 1 { format!("1 message deleted{later}") } else { format!("{count} messages deleted{later}") })
         }
         Act::Copy(text) => {
             tokio::task::spawn_blocking(move || copy(&text)).await?;

@@ -4,7 +4,9 @@ use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
 pub const KEEP_DAYS: i64 = 30;
@@ -15,7 +17,8 @@ const DONE: &str = "state NOT IN ('queued', 'waiting', 'handing')";
 const VERSION: i64 = 3;
 pub const LOCAL: &str = "local";
 
-pub struct Store(Connection);
+/// The flag says that deleted text still has to be wiped from the journal.
+pub struct Store(Connection, Cell<bool>);
 
 #[derive(Debug, Clone)]
 pub struct Peer {
@@ -147,7 +150,7 @@ impl Store {
             db.execute_batch("VACUUM;")?;
         }
         db.pragma_update(None, "user_version", VERSION)?;
-        let store = Self(db);
+        let store = Self(db, Cell::new((1..3).contains(&version)));
         store.0.execute("UPDATE mail SET state = 'waiting' WHERE state = 'handing'", [])?;
         store.prune()?;
         Ok(store)
@@ -160,8 +163,8 @@ impl Store {
             &format!("DELETE FROM mail WHERE sent_at < ?2 OR (sent_at < ?1 AND {DONE})"),
             [now() - days * DAY_MS, now() - days.max(UNDELIVERED_DAYS) * DAY_MS],
         )?;
-        if gone > 0 {
-            self.scrub()?;
+        if gone > 0 || self.1.get() {
+            self.scrub();
         }
         self.0.execute("DELETE FROM sessions WHERE live = 0 AND seen < ?1", [now() - KEEP_DAYS * DAY_MS])?;
         self.0.execute("DELETE FROM quiets WHERE until < ?1", [now()])?;
@@ -236,7 +239,7 @@ impl Store {
     }
 
     /// Deletes for good: the text is wiped from the database and its journal.
-    pub fn forget(&self, what: &Forget) -> Result<usize> {
+    pub fn forget(&self, what: &Forget) -> Result<(usize, bool)> {
         let count = match what {
             Forget::All => self.0.execute(&format!("DELETE FROM mail WHERE {DONE}"), [])?,
             Forget::OlderThan { days } => {
@@ -253,20 +256,17 @@ impl Store {
                 [seq],
             )?,
         };
-        self.scrub()?;
-        Ok(count)
+        self.scrub();
+        Ok((count, !self.1.get()))
     }
 
-    /// Empties the journal, which still holds what was deleted from the database itself.
-    fn scrub(&self) -> Result<()> {
-        for _ in 0..10 {
-            let busy: i64 = self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            if busy == 0 {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        anyhow::bail!("deleted, but the text may still be in the journal; delete once more in a moment")
+    /// Empties the journal, which still holds what was deleted from the database itself. While another program reads the
+    /// database that cannot be done; then it is tried again later, without keeping anyone waiting.
+    fn scrub(&self) {
+        let _ = self.0.busy_timeout(Duration::from_millis(100));
+        let busy = self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)).unwrap_or(1);
+        let _ = self.0.busy_timeout(Duration::from_secs(2));
+        self.1.set(busy != 0);
     }
 
     /// Marks what this session was handed as read. The sender hears of it if `tell`.
@@ -629,10 +629,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether a message came before, and if so whether anyone here has it by now.
-    pub fn already_received(&self, peer: &str, id: &str) -> Result<Option<bool>> {
-        let query = "SELECT MAX(state NOT IN ('waiting', 'handing')) FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1";
-        Ok(self.0.query_row(query, [id, peer], |r| r.get(0))?)
+    /// Whether a message came before, and then the sessions that do not have it yet.
+    pub fn already_received(&self, peer: &str, id: &str) -> Result<Option<Vec<String>>> {
+        let mut query = self
+            .0
+            .prepare_cached("SELECT session, state IN ('waiting', 'handing') FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1")?;
+        let rows: Vec<(String, bool)> =
+            query.query_map([id, peer], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok((!rows.is_empty()).then(|| rows.into_iter().filter(|(_, waits)| *waits).map(|(session, _)| session).collect()))
     }
 
     pub fn still_queued(&self, seq: i64) -> Result<bool> {

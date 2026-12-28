@@ -655,9 +655,10 @@ async fn one_copy_of_a_file_is_one_file_on_any_branch() {
     assert_eq!(a.node.locks().unwrap().len(), 1);
     assert_eq!(a.edit(&tree, "x.rs").await.locked, ["x.rs"], "another copy on another branch");
     a.node.configure("lock-scope", "project").unwrap();
-    assert!(a.node.locks().unwrap().is_empty(), "locks of the old kind would block their own holders");
-    assert_eq!(a.edit(&one, "x.rs").await.locked, ["x.rs"]);
-    assert!(!a.edit(&tree, "x.rs").await.blocked.is_empty());
+    assert_eq!(a.node.locks().unwrap().len(), 2, "a changed setting ended a lock without a word");
+    assert_eq!(a.edit(&one, "x.rs").await.locked, ["x.rs"], "its own holder is blocked");
+    assert_eq!(a.edit(&tree, "x.rs").await.locked, ["x.rs"], "its own holder is blocked");
+    assert!(!a.edit(&two, "x.rs").await.blocked.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -678,4 +679,71 @@ async fn a_rebase_and_a_repository_inside_count_everywhere() {
     git(&b.folder("game"), &["checkout", "-q", "-b", "topic"]);
     assert_eq!(b.edit(&ben, "f.txt").await.locked, ["f.txt"]);
     assert!(!b.edit(&ben, "vendor/lib/x.c").await.blocked.is_empty(), "inside another repository");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_does_not_make_locked_files_look_free() {
+    let (a, mut b, ann, mut ben) = connected().await;
+    b.node.unregister(&ben.caller.session).unwrap();
+    ben.caller.pid = Some(std::process::id() as i32);
+    b.node.register(ben.caller.clone()).unwrap();
+    a.lock(&ann, &["x.rs"]).await.unwrap();
+    assert!(b.edit(&ben, "x.rs").await.blocked[0].told);
+    until("the wait is saved", || {
+        b.node.set_quiet(None, None).unwrap();
+        let db = rusqlite::Connection::open(b.dir.path().join("home/kinwire.db")).unwrap();
+        db.query_row("SELECT value LIKE '%x.rs%' FROM settings WHERE key = 'waiting-files'", [], |r| r.get(0)).unwrap_or(false)
+    })
+    .await;
+    a.node.change_peer("arch", PeerChange::Pause).unwrap();
+    b.restart().await;
+    b.node.set_quiet(None, None).unwrap();
+    assert!(ben.silent().await, "told that a file is free that is not");
+    a.node.change_peer("arch", PeerChange::Resume).unwrap();
+    until("known again", || b.node.locks().unwrap().iter().any(|l| l.path == "x.rs")).await;
+    assert!(ben.silent().await);
+    a.unlock(&ann, &["x.rs"]).unwrap();
+    assert!(ben.next().await.contains("Free now: x.rs"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_setting_never_ends_a_named_lock_in_silence() {
+    let (a, b, mut ann, ben) = connected().await;
+    for c in [&a, &b] {
+        git(&c.folder("game"), &["init", "-q", "-b", "main"]);
+        git(&c.folder("game"), &["commit", "-q", "--allow-empty", "-m", "x"]);
+        c.node.configure("lock-scope", "branch").unwrap();
+    }
+    a.lock(&ann, &["src"]).await.unwrap();
+    a.node.configure("lock-scope", "project").unwrap();
+    assert!(!b.edit(&ben, "src/x.rs").await.blocked.is_empty());
+    a.node.configure("lock-scope", "branch").unwrap();
+    assert!(!b.edit(&ben, "src/x.rs").await.blocked.is_empty());
+    a.node.configure("locks", "off").unwrap();
+    assert!(ann.next().await.contains("your lock on src has ended"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repositories_inside_each_other_count_everywhere_in_a_plain_folder() {
+    let (a, b, ann, ben) = connected().await;
+    for c in [&a, &b] {
+        let app = c.folder("game").join("app");
+        std::fs::create_dir_all(app.join("vendor/lib")).unwrap();
+        git(&app, &["init", "-q", "-b", "main"]);
+        git(&app.join("vendor/lib"), &["init", "-q", "-b", "elsewhere"]);
+        c.node.configure("lock-scope", "branch").unwrap();
+    }
+    a.lock(&ann, &["app/vendor"]).await.unwrap();
+    assert!(!b.edit(&ben, "app/vendor/lib/x.c").await.blocked.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_promised_news_that_will_not_come() {
+    let (a, b, ann, ben) = connected().await;
+    a.lock(&ann, &["src"]).await.unwrap();
+    let mut told = 0;
+    for n in 0..210 {
+        told += usize::from(b.edit(&ben, &format!("src/f{n}.rs")).await.blocked[0].told);
+    }
+    assert!((190..=200).contains(&told), "{told} promises");
 }

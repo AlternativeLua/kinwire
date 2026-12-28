@@ -647,3 +647,19 @@ fn drafts_go_to_the_right_person_and_are_never_lost() {
     app.on(sent);
     assert_eq!(text(&mut app), "");
 }
+
+#[test]
+fn a_message_on_its_way_is_not_sent_again() {
+    let mut app = app(full());
+    select(&mut app, Row::Agent("net@arch".into()));
+    assert_eq!(press(&mut app, &[Char('m'), Char('y'), Char('o'), Enter]).len(), 1);
+    let done = answer(&app, Event::Done(Ok("net@arch: delivered".into())));
+    press(&mut app, &[Esc, Char('m')]);
+    assert!(screen(&app, 90, 30).contains("Sending…"));
+    assert!(press(&mut app, &[Enter, Char('!'), Enter]).is_empty(), "sent twice");
+    app.on(done);
+    assert!(app.layers.is_empty() && screen(&app, 90, 30).contains("✓ net@arch: delivered"));
+    press(&mut app, &[Char('m')]);
+    let Some(Layer::Write { text, .. }) = app.layers.last() else { panic!() };
+    assert!(text.text.is_empty());
+}

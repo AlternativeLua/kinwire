@@ -87,7 +87,7 @@ async fn quiet_mode_holds_what_is_not_urgent() {
     until("ann sees it", || a.node.who(&ann.caller).unwrap().agents[0].agent.quiet).await;
     let held = a.say(&ann, "game@arch", "text-one").await.unwrap();
     assert!(held[0].0 && held[0].1.contains("quiet for 30 more min"), "{held:?}");
-    assert!(kinwire::mcp::fate(&a.sent(&ann, "text-one")).contains("held by quiet mode for 30 more min"));
+    assert!(kinwire::mcp::fate(&a.sent(&ann, "text-one")).contains("quiet mode, which was to end in 30 min"));
     a.say(&ann, "game@arch", "text-two").await.unwrap();
     assert!(ben.silent().await);
 
@@ -187,18 +187,18 @@ async fn messages_are_kept_as_long_as_wished_and_deleted_for_good() {
     };
     assert!(holds(&b));
     let seq = b.letter(word).seq;
-    assert_eq!(b.node.forget(&Forget::One { seq }).unwrap(), 1);
+    assert_eq!(b.node.forget(&Forget::One { seq }).unwrap(), (1, true));
     assert!(!holds(&b), "the text is still in a file");
     assert_eq!(b.node.log(50).unwrap().len(), 2);
-    assert_eq!(b.node.forget(&Forget::With { computer: "mac".into() }).unwrap(), 1);
+    assert_eq!(b.node.forget(&Forget::With { computer: "mac".into() }).unwrap().0, 1);
     let left = b.node.log(50).unwrap();
     assert!(left.len() == 1 && left[0].text == "still on its way", "{left:?}");
     assert!(b.node.forget(&Forget::With { computer: "nobody".into() }).is_err());
     b.node.set_quiet(None, None).unwrap();
     assert!(ben.next().await.contains("still on its way"));
 
-    assert_eq!(a.node.forget(&Forget::OlderThan { days: 1 }).unwrap(), 0);
-    assert_eq!(a.node.forget(&Forget::All).unwrap(), 3);
+    assert_eq!(a.node.forget(&Forget::OlderThan { days: 1 }).unwrap().0, 0);
+    assert_eq!(a.node.forget(&Forget::All).unwrap().0, 3);
     assert!(a.node.log(50).unwrap().is_empty());
     assert!(a.node.configure("keep-days", "0").is_err() && a.node.configure("keep-days", "7").is_ok());
     assert_eq!(a.node.settings().unwrap().keep_days, 7);
@@ -286,9 +286,9 @@ async fn what_became_of_a_held_message_is_told_right() {
     assert!(said.contains("the whole computer is quiet for 5 more min"), "{said}");
     a.say(&ann, "game@arch", "held").await.unwrap();
     let mut letter = a.sent(&ann, "held");
-    assert_eq!(kinwire::mcp::fate(&letter), "there, held by quiet mode for 5 more min");
+    assert_eq!(kinwire::mcp::fate(&letter), "arrived in quiet mode, which was to end in 5 min; not read yet");
     letter.note = format!("quiet until {}", now() - 1000);
-    assert!(kinwire::mcp::fate(&letter).contains("when quiet mode ended"));
+    assert_eq!(kinwire::mcp::fate(&letter), "arrived in quiet mode, which was to end just now; not read yet");
 
     a.type_to("#game", "mine to all", false).await.unwrap();
     a.type_to("game@mac", "mine to one", false).await.unwrap();
@@ -314,4 +314,122 @@ async fn news_about_files_waits_for_the_end_of_quiet_mode() {
     b.node.set_quiet(None, None).unwrap();
     let news = ben.next().await;
     assert!(news.contains("Free now: free.rs") && !news.contains("again.rs"), "{news}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_program_with_the_database_open_keeps_nobody_waiting() {
+    let (a, b, ann, mut ben) = connected().await;
+    a.say(&ann, "game@arch", "wipe-this-canary").await.unwrap();
+    ben.next().await;
+    until("handed", || b.node.unread(&ben.caller).unwrap().len() == 1).await;
+    let home = b.dir.path().join("home");
+    let viewer = rusqlite::Connection::open(home.join("kinwire.db")).unwrap();
+    viewer.execute_batch("BEGIN; SELECT COUNT(*) FROM mail;").unwrap();
+    viewer.query_row("SELECT COUNT(*) FROM mail", [], |r| r.get::<_, i64>(0)).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(b.node.forget(&Forget::All).unwrap(), (1, false));
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    viewer.execute_batch("COMMIT").unwrap();
+    drop(viewer);
+    b.node.configure("keep-days", "30").unwrap();
+    for file in std::fs::read_dir(home).unwrap().flatten() {
+        let bytes = std::fs::read(file.path()).unwrap_or_default();
+        assert!(!bytes.windows(16).any(|w| w == b"wipe-this-canary"), "still in {:?}", file.path());
+    }
+}
+
+#[test]
+fn an_update_wipes_what_earlier_versions_left_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kinwire.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 2;
+         CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE mail(
+             seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, wire_id TEXT NOT NULL, peer TEXT NOT NULL, incoming INTEGER NOT NULL,
+             thread TEXT NOT NULL, reply_to TEXT, hop INTEGER NOT NULL, sender TEXT NOT NULL, target TEXT NOT NULL,
+             room TEXT NOT NULL, everyone INTEGER NOT NULL, session TEXT NOT NULL,
+             cwd TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL, state TEXT NOT NULL,
+             note TEXT NOT NULL DEFAULT '', UNIQUE(wire_id, peer, incoming, session));",
+    )
+    .unwrap();
+    for n in 0..60 {
+        let text = if n == 59 { "kept".to_string() } else { format!("old-canary-{n} {}", "x".repeat(600)) };
+        let row = rusqlite::params![format!("m-{n}"), text, now()];
+        old.execute("INSERT INTO mail(id, wire_id, peer, incoming, thread, hop, sender, target, room, everyone, session, cwd, text, sent_at, state)
+                     VALUES (?1, ?1, 'p', 1, 't', 0, 'a', 'b', 'game', 0, 's', '', ?2, ?3, 'handed')", row).unwrap();
+    }
+    old.execute("DELETE FROM mail WHERE text != 'kept'", []).unwrap();
+    drop(old);
+    let store = kinwire::store::Store::open(&path).unwrap();
+    assert_eq!(store.log(10).unwrap().len(), 1);
+    for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+        let bytes = std::fs::read(file.path()).unwrap();
+        assert!(!bytes.windows(10).any(|w| w == b"old-canary"), "still in {:?}", file.path());
+    }
+}
+
+/// A lock that is taken twice hangs for good, so a watcher ends the test instead of waiting with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn everything_at_once_does_not_hang() {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watched = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(45));
+        if !watched.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("everything_at_once_does_not_hang: it hangs");
+            std::process::exit(1);
+        }
+    });
+    let (a, b, ann, ben) = connected().await;
+    let mut tasks = tokio::task::JoinSet::new();
+    let end = std::time::Instant::now() + Duration::from_secs(6);
+    let mut calls = 0;
+    for (n, (c, w, other)) in [(&a, &ann, "arch"), (&b, &ben, "mac")].into_iter().cycle().take(12).enumerate() {
+        let (node, me, other) = (c.node.clone(), w.caller.clone(), other.to_string());
+        tasks.spawn(async move {
+            let mut count = 0usize;
+            while std::time::Instant::now() < end {
+                let k = count * 7 + n;
+                let even = k.is_multiple_of(2);
+                let file = me.cwd.join(format!("f{}.rs", k % 5));
+                match k % 23 {
+                    0 => drop(node.who(&me)),
+                    1 => drop(node.overview()),
+                    2 => drop(node.before_edit(&me, file.to_str().unwrap()).await),
+                    3 => drop(node.unlock_files(&me, None)),
+                    4 => drop(node.lock_files(&me, &["src".into()], None, None, even).await),
+                    5 => drop(node.set_quiet(None, even.then_some(5))),
+                    6 => drop(node.set_quiet(Some("game"), even.then_some(5))),
+                    7 => drop(node.send(&me, Some(format!("game@{other}")), "x".into(), None, false).await),
+                    8 => drop(node.say(Some("#game".into()), "y".into(), None, even).await),
+                    9 => drop(node.inbox(&me, 5, even)),
+                    10 => drop(node.unread(&me).map(|ids| node.mark_read(&me, &ids))),
+                    11 => drop(node.set_level("game", if even { Level::Lead } else { Level::Helper })),
+                    12 => drop(node.set_trust(&other, Some(Level::Lead))),
+                    13 => drop(node.configure("lock-scope", if even { "branch" } else { "project" })),
+                    14 => drop(node.configure_room("game", "locks", Some(["auto", "manual", "off"][k % 3]))),
+                    15 => drop(node.configure("receipts", if even { "on" } else { "off" })),
+                    16 => drop(node.forget(&Forget::OlderThan { days: 0 })),
+                    17 => drop(node.register(me.clone())),
+                    18 => drop(node.announce(&me, Some("z".into()), Some(vec!["src".into()]), None)),
+                    19 => drop(node.locks().map(|l| l.first().map(|l| node.break_lock(&l.id)))),
+                    20 => drop(node.change_peer(&other, if even { PeerChange::Pause } else { PeerChange::Resume })),
+                    21 => drop(node.log(20).map(|l| l.last().map(|l| node.letter_text(l.seq)))),
+                    _ => drop(node.credit_for(&me.cwd, Some(&me))),
+                }
+                count += 1;
+            }
+            count
+        });
+    }
+    while let Some(count) = tasks.join_next().await {
+        calls += count.unwrap();
+    }
+    a.node.change_peer("arch", PeerChange::Resume).unwrap();
+    b.node.change_peer("mac", PeerChange::Resume).unwrap();
+    until("they still find each other", || !a.sees(&ann).is_empty() && !b.sees(&ben).is_empty()).await;
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(calls > 500, "only {calls} calls");
 }

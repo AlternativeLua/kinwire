@@ -476,7 +476,7 @@ fn state_of(l: &Letter, look: Look) -> Option<Vec<Span<'static>>> {
     match l.state.as_str() {
         "queued" => Some(state("●", look.warn(), "waits for that computer")),
         "stored" if held_until(l).is_some_and(|until| until <= now()) => None,
-        "stored" if held_until(l).is_some() => Some(state("●", look.warn(), "waits for quiet mode to end")),
+        "stored" if held_until(l).is_some() => Some(state("●", look.warn(), "arrived in quiet mode")),
         "waiting" | "stored" => Some(state("●", look.warn(), "waits for a session")),
         "refused" => Some(state("●", look.bad(), "refused")),
         _ => None,

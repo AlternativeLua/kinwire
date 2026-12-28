@@ -146,10 +146,11 @@ pub fn fate(l: &Letter) -> String {
     match l.state.as_str() {
         "queued" => "waits until that computer is connected".into(),
         "stored" if held_until(l).is_some_and(|until| until > now()) => {
+            // Only what was said then is known: quiet mode can be made longer or ended early.
             let left = ((held_until(l).unwrap_or(0) - now()) as u64).div_ceil(60_000);
-            format!("there, held by quiet mode for {left} more min")
+            format!("arrived in quiet mode, which was to end in {left} min; not read yet")
         }
-        "stored" if held_until(l).is_some() => "there, handed over when quiet mode ended, not read yet".into(),
+        "stored" if held_until(l).is_some() => format!("arrived in quiet mode, which was to end {}; not read yet", ago(held_until(l).unwrap_or(0))),
         "stored" | "waiting" => "there, waits for the session".into(),
         "refused" => format!("refused: {}", l.note),
         _ => "delivered, not read yet".into(),

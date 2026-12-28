@@ -265,6 +265,13 @@ impl Node {
         let open: Vec<String> = lock(&node.0.sessions).iter().map(|s| s.id.clone()).collect();
         let held = lock(&node.0.store).locks()?.into_iter().filter(|h| open.contains(&h.session)).collect();
         let waiting = lock(&node.0.store).setting("waiting-files")?;
+        let kept: Option<HashMap<String, Vec<String>>> = lock(&node.0.store).setting("notices")?.and_then(|text| serde_json::from_str(&text).ok());
+        lock(&node.0.store).unset("notices")?;
+        for (session, texts) in kept.unwrap_or_default() {
+            for text in texts {
+                node.tell(&session, text);
+            }
+        }
         lock(&node.0.locks).load(held, waiting);
         tokio::spawn(node.clone().accept_loop());
         for peer in peers {
@@ -279,6 +286,14 @@ impl Node {
     }
 
     pub async fn stop(&self) {
+        let kept: HashMap<String, Vec<String>> = lock(&self.0.sessions)
+            .iter_mut()
+            .filter(|s| !s.notices.is_empty())
+            .map(|s| (s.id.clone(), std::mem::take(&mut s.notices)))
+            .collect();
+        if let Ok(text) = serde_json::to_string(&kept) {
+            let _ = lock(&self.0.store).set("notices", &text);
+        }
         self.0.endpoint.close().await;
     }
 
@@ -964,8 +979,11 @@ impl Node {
             return refuse("the message is malformed");
         }
         let peer_id = peer.id.to_string();
-        if let Some(arrived) = lock(&self.0.store).already_received(&peer_id, &e.id)? {
-            return Ok(if arrived { Answer::Ok } else { Answer::Stored });
+        let before = lock(&self.0.store).already_received(&peer_id, &e.id)?;
+        if let Some(waiting) = before {
+            // It only waits if nobody is there to take it, and not in the moment before an open session gets it.
+            let open = |id: &String| lock(&self.0.sessions).iter().any(|s| s.id == *id) && !self.is_quiet(id);
+            return Ok(if waiting.is_empty() || waiting.iter().any(open) { Answer::Ok } else { Answer::Stored });
         }
         if !peer.may_use(e.room.as_deref()) {
             return refuse("that room is not shared with you");
@@ -1147,7 +1165,8 @@ impl Node {
         lock(&self.0.store).unread(&session)
     }
 
-    pub fn forget(&self, what: &Forget) -> Result<usize> {
+    /// How many were deleted, and whether their text is gone from the files already.
+    pub fn forget(&self, what: &Forget) -> Result<(usize, bool)> {
         if let Forget::OlderThan { days } = what {
             ensure!((0..=3650).contains(days), "that is not a number of days");
         }
@@ -1605,8 +1624,10 @@ pub(crate) fn branch_of(file: &str, cwd: &Path, base: &Path) -> (Option<String>,
     let Some(top) = repository(&absolute(file, cwd)) else { return (None, None) };
     let tree = Some(top.to_string_lossy().into_owned());
     let Some(git) = git_folder(&top) else { return (None, tree) };
-    if let Some(main) = repository(&real(base)).filter(|main| *main != top) {
-        let worktrees = git_folder(&main).map(|g| g.join("worktrees"));
+    let base = real(base);
+    let outer = top.parent().and_then(repository).filter(|outer| outer.starts_with(&base) || Some(outer) == repository(&base).as_ref());
+    if let Some(outer) = outer {
+        let worktrees = git_folder(&outer).map(|g| g.join("worktrees"));
         if worktrees.is_none_or(|w| !git.starts_with(real(&w))) {
             return (None, tree);
         }

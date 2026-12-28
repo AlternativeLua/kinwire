@@ -366,8 +366,11 @@ async fn run(command: Cmd) -> Result<()> {
                 println!("Nothing was deleted.");
                 return Ok(());
             }
-            let count: usize = ipc::call(&home, &Request::Forget { what }).await?;
+            let (count, wiped): (usize, bool) = ipc::call(&home, &Request::Forget { what }).await?;
             println!("Deleted {count}.");
+            if !wiped {
+                println!("Another program has the database open. The text is wiped from the files once that program closes it.");
+            }
         }
         Cmd::Set { name: Some(name), value: Some(value), room: Some(room) } => {
             let value = Some(value).filter(|v| v != "default");
