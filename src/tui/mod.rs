@@ -1,0 +1,995 @@
+mod view;
+
+use crate::credit;
+use crate::guard;
+use crate::home::Home;
+use crate::ipc::{self, Request};
+use crate::net::{Paired, PeerChange};
+use crate::node::{Letter, Overview};
+use crate::wire::{Credit, Invite, Level, now};
+use anyhow::{Context, Result};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::execute;
+use serde_json::Value;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+const REFRESH: Duration = Duration::from_millis(500);
+const TOAST: Duration = Duration::from_secs(6);
+const LOCK_MINUTES: [u64; 7] = [5, 10, 20, 30, 60, 120, 240];
+const CREDIT_HOURS: [u64; 6] = [1, 2, 4, 8, 24, 72];
+const INVITE_MINUTES: i64 = 15;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tab {
+    Overview,
+    Messages,
+    Settings,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::Overview, Tab::Messages, Tab::Settings];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Messages => "Messages",
+            Tab::Settings => "Settings",
+        }
+    }
+}
+
+/// What the cursor is on. Kept by name, so it stays put while the list changes around it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Here,
+    Computer(String),
+    Agent(String),
+    Lock(String),
+    Letter(i64),
+    Set(Set),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Set {
+    Device,
+    Person,
+    Network,
+    Room(String),
+    AddRoom,
+    Level,
+    Locks,
+    LockMinutes,
+    Coauthor,
+    CoauthorHours,
+    Me,
+    Credit(String),
+}
+
+/// Work that needs the background program or the network. It runs aside, so the screen never waits.
+#[derive(Debug, Clone)]
+pub enum Act {
+    Call(Request, String),
+    Invite { mine: bool, rooms: Vec<String> },
+    LinkRoom { name: String, folder: String, then_invite: bool },
+    RemoveRoom(String),
+    Join(String),
+    FindGithub(String),
+    Coauthor(String),
+    Network(String),
+    Read(i64),
+    SetLevel(String, Level),
+    Name { device: String, person: String },
+    Copy(String),
+    Start,
+}
+
+pub enum Event {
+    Input(Input),
+    Data(Result<Box<Overview>>),
+    Done(Result<String>),
+    Invited { code: String, mine: bool, rooms: Vec<String> },
+    Linked { room: String, then_invite: bool },
+    Joined(Paired),
+    Github(Credit),
+    Letter(Letter),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Field {
+    pub label: &'static str,
+    pub text: Vec<char>,
+    pub at: usize,
+}
+
+impl Field {
+    fn new(label: &'static str, text: &str) -> Self {
+        let text: Vec<char> = text.chars().collect();
+        Self { label, at: text.len(), text }
+    }
+
+    pub fn value(&self) -> String {
+        self.text.iter().collect::<String>().trim().to_string()
+    }
+
+    fn insert(&mut self, text: &str) {
+        for c in text.chars().filter(|c| !c.is_control()) {
+            self.text.insert(self.at, c);
+            self.at += 1;
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('u') if ctrl => drop(self.text.drain(..std::mem::take(&mut self.at))),
+            KeyCode::Char('a') if ctrl => self.at = 0,
+            KeyCode::Char('e') if ctrl => self.at = self.text.len(),
+            KeyCode::Char(c) if !ctrl => self.insert(&c.to_string()),
+            KeyCode::Backspace if self.at > 0 => {
+                self.at -= 1;
+                self.text.remove(self.at);
+            }
+            KeyCode::Delete if self.at < self.text.len() => drop(self.text.remove(self.at)),
+            KeyCode::Left => self.at = self.at.saturating_sub(1),
+            KeyCode::Right => self.at = (self.at + 1).min(self.text.len()),
+            KeyCode::Home => self.at = 0,
+            KeyCode::End => self.at = self.text.len(),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Form {
+    Welcome,
+    Device,
+    Person,
+    Room { then_invite: bool },
+    FolderFor(String),
+    Join,
+    Rename(String),
+    Github,
+    Relay,
+}
+
+#[derive(Debug, Clone)]
+pub enum Choice {
+    Close,
+    Do(Act),
+    Open(Box<Layer>),
+}
+
+/// What lies on top of the screen. Escape always closes the top one.
+#[derive(Debug, Clone)]
+pub enum Layer {
+    Help,
+    Note { title: String, text: String },
+    Menu { title: String, text: String, items: Vec<(String, Choice)>, at: usize },
+    Ask { form: Form, title: &'static str, hint: String, fields: Vec<Field>, at: usize, problem: String },
+    Rooms { items: Vec<(String, bool)>, at: usize, peer: Option<String> },
+    Code { code: String, mine: bool, rooms: Vec<String>, expires: i64, before: Vec<String>, copied: bool },
+    Paired { name: String, person: String },
+    Reading { letter: Letter, scroll: u16 },
+}
+
+pub struct App {
+    pub data: Option<Overview>,
+    pub problem: Option<String>,
+    pub tab: Tab,
+    pub row: [Option<Row>; 3],
+    pub place: [usize; 3],
+    pub layers: Vec<Layer>,
+    pub toast: Option<(bool, String, Instant)>,
+    pub busy: Option<&'static str>,
+    pub quit: bool,
+    pub color: bool,
+    welcomed: bool,
+}
+
+impl App {
+    pub fn new() -> Self {
+        Self {
+            data: None,
+            problem: None,
+            tab: Tab::Overview,
+            row: [None, None, None],
+            place: [0; 3],
+            layers: Vec::new(),
+            toast: None,
+            busy: None,
+            quit: false,
+            color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
+            welcomed: false,
+        }
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        let Some(d) = &self.data else { return Vec::new() };
+        match self.tab {
+            Tab::Overview => {
+                let agents = |at: &str| {
+                    let end = format!("@{at}");
+                    d.agents.iter().filter(move |a| a.address.ends_with(&end)).map(|a| Row::Agent(a.address.clone())).collect::<Vec<_>>()
+                };
+                let mut rows = vec![Row::Here];
+                rows.extend(agents(&d.device));
+                for p in &d.peers {
+                    rows.push(Row::Computer(p.name.clone()));
+                    rows.extend(agents(&p.name));
+                }
+                rows.extend(d.locks.iter().map(|l| Row::Lock(l.id.clone())));
+                rows
+            }
+            Tab::Messages => d.letters.iter().rev().map(|l| Row::Letter(l.seq)).collect(),
+            Tab::Settings => {
+                let mut rows = vec![Set::Device, Set::Person, Set::Network];
+                rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
+                rows.extend([Set::AddRoom, Set::Level, Set::Locks, Set::LockMinutes, Set::Coauthor, Set::CoauthorHours, Set::Me]);
+                rows.extend(d.credits.iter().map(|c| Set::Credit(c.computer.clone())));
+                rows.into_iter().map(Row::Set).collect()
+            }
+        }
+    }
+
+    pub fn selected(&self) -> Option<&Row> {
+        self.row[self.tab as usize].as_ref()
+    }
+
+    /// Follows the chosen row when the list changes; when it is gone, stays at the same height.
+    fn settle(&mut self) {
+        let rows = self.rows();
+        let tab = self.tab as usize;
+        if let Some(at) = self.row[tab].as_ref().and_then(|row| rows.iter().position(|r| r == row)) {
+            self.place[tab] = at;
+            return;
+        }
+        self.place[tab] = self.place[tab].min(rows.len().saturating_sub(1));
+        self.row[tab] = rows.get(self.place[tab]).cloned();
+    }
+
+    fn step(&mut self, by: isize) {
+        let rows = self.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let tab = self.tab as usize;
+        let to = self.place[tab].saturating_add_signed(by).min(rows.len() - 1);
+        self.place[tab] = to;
+        self.row[tab] = Some(rows[to].clone());
+    }
+
+    fn say(&mut self, good: bool, text: impl Into<String>) {
+        self.toast = Some((good, text.into(), Instant::now()));
+    }
+
+    pub fn on(&mut self, event: Event) -> Vec<Act> {
+        match event {
+            Event::Input(Input::Key(key)) if key.kind != KeyEventKind::Release => return self.key(key),
+            Event::Input(Input::Paste(text)) => {
+                if let Some(Layer::Ask { fields, at, .. }) = self.layers.last_mut() {
+                    fields[*at].insert(&text);
+                }
+            }
+            Event::Input(_) => {}
+            Event::Data(Ok(data)) => {
+                self.problem = None;
+                self.arrived(*data);
+            }
+            Event::Data(Err(error)) => {
+                self.problem = Some(format!("{error:#}"));
+            }
+            Event::Done(result) => {
+                self.busy = None;
+                match result {
+                    Ok(text) if text.contains('\n') => {
+                        let (title, text) = text.split_once('\n').unwrap_or_default();
+                        self.layers.push(Layer::Note { title: title.into(), text: text.into() });
+                    }
+                    Ok(text) => self.say(true, text),
+                    Err(error) => {
+                        let text = format!("{error:#}");
+                        match self.layers.last_mut() {
+                            Some(Layer::Ask { problem, .. }) => *problem = text,
+                            _ => self.say(false, text),
+                        }
+                    }
+                }
+            }
+            Event::Invited { code, mine, rooms } => {
+                self.busy = None;
+                self.layers.clear();
+                let before = self.data.iter().flat_map(|d| &d.peers).map(|p| p.fingerprint.clone()).collect();
+                let expires = now() + INVITE_MINUTES * 60_000;
+                self.layers.push(Layer::Code { code, mine, rooms, expires, before, copied: false });
+            }
+            Event::Linked { room, then_invite } => {
+                self.busy = None;
+                self.layers.pop();
+                if then_invite {
+                    self.layers.clear();
+                    self.busy = Some("Making a code");
+                    return vec![Act::Invite { mine: false, rooms: vec![room] }];
+                }
+                self.say(true, format!("Sessions in that folder are now in #{room}"));
+            }
+            Event::Joined(paired) => {
+                self.busy = None;
+                self.layers.clear();
+                self.layers.push(Layer::Paired { name: paired.name, person: if paired.mine { String::new() } else { paired.person } });
+                for room in paired.unlinked_rooms.into_iter().rev() {
+                    self.layers.push(folder_for(room));
+                }
+            }
+            Event::Github(credit) => {
+                self.busy = None;
+                self.layers.pop();
+                self.layers.push(Layer::Menu {
+                    title: "Share this name?".into(),
+                    text: format!(
+                        "{} <{}>\n\nPeople you are paired with see it, and it becomes public in commits they push. \
+                         It is GitHub's private address for your account, not your real one.",
+                        credit.name, credit.email
+                    ),
+                    items: vec![
+                        ("Share it".into(), Choice::Do(Act::Call(Request::SetCredit { credit: Some(credit) }, "Shared. Each person still agrees on their side".into()))),
+                    ],
+                    at: 0,
+                });
+            }
+            Event::Letter(letter) => self.layers.push(Layer::Reading { letter, scroll: 0 }),
+        }
+        Vec::new()
+    }
+
+    fn arrived(&mut self, data: Overview) {
+        if let Some(Layer::Code { before, .. }) = self.layers.last()
+            && let Some(new) = data.peers.iter().find(|p| !before.contains(&p.fingerprint))
+        {
+            let person = if new.mine { String::new() } else { new.person.clone() };
+            let name = new.name.clone();
+            self.layers.pop();
+            self.layers.push(Layer::Paired { name, person });
+        }
+        if data.device == "this-computer" && !self.welcomed {
+            self.welcomed = true;
+            self.layers.push(welcome());
+        }
+        self.data = Some(data);
+        self.settle();
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Vec<Act> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return Vec::new();
+        }
+        if !self.layers.is_empty() {
+            return self.layer_key(key);
+        }
+        if self.problem.is_some() && key.code == KeyCode::Char('s') {
+            self.busy = Some("Starting");
+            return vec![Act::Start];
+        }
+        match key.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.layers.push(Layer::Help),
+            KeyCode::Char('1') => self.go(Tab::Overview),
+            KeyCode::Char('2') => self.go(Tab::Messages),
+            KeyCode::Char('3') => self.go(Tab::Settings),
+            KeyCode::Tab => self.go(Tab::ALL[(self.tab as usize + 1) % 3]),
+            KeyCode::BackTab => self.go(Tab::ALL[(self.tab as usize + 2) % 3]),
+            KeyCode::Up | KeyCode::Char('k') => self.step(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.step(1),
+            KeyCode::PageUp => self.step(-10),
+            KeyCode::PageDown => self.step(10),
+            KeyCode::Home => self.step(isize::MIN + 1),
+            KeyCode::End => self.step(isize::MAX),
+            KeyCode::Char('a') if self.data.is_some() => self.layers.push(self.add_computer()),
+            KeyCode::Left | KeyCode::Char('h') => return self.change(-1),
+            KeyCode::Right | KeyCode::Char('l') => return self.change(1),
+            KeyCode::Enter | KeyCode::Char(' ') => return self.open(),
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn go(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.settle();
+    }
+
+    fn add_computer(&self) -> Layer {
+        let rooms = self.data.as_ref().map(|d| d.rooms.clone()).unwrap_or_default();
+        let share = match rooms.is_empty() {
+            true => room_form(true),
+            false => Layer::Rooms { items: rooms.into_iter().map(|(name, _)| (name, false)).collect(), at: 0, peer: None },
+        };
+        Layer::Menu {
+            title: "Add a computer".into(),
+            text: String::new(),
+            items: vec![
+                ("One of mine: it can reach every session here".into(), Choice::Do(Act::Invite { mine: true, rooms: vec![] })),
+                ("Someone else's: it can reach the rooms I pick".into(), Choice::Open(Box::new(share))),
+                ("I was sent a code".into(), Choice::Open(Box::new(ask(Form::Join, "Join with a code", "Paste the whole line you were sent.", vec![Field::new("Code", "")])))),
+            ],
+            at: 0,
+        }
+    }
+
+    fn open(&mut self) -> Vec<Act> {
+        let Some(d) = &self.data else { return Vec::new() };
+        let layer = match self.selected() {
+            Some(Row::Letter(seq)) => return vec![Act::Read(*seq)],
+            Some(Row::Set(_)) => return self.change(1),
+            Some(Row::Here) => {
+                self.go(Tab::Settings);
+                return Vec::new();
+            }
+            Some(Row::Computer(name)) => {
+                let Some(p) = d.peers.iter().find(|p| p.name == *name) else { return Vec::new() };
+                let call = |change: PeerChange, done: String| Choice::Do(Act::Call(Request::ChangePeer { name: name.clone(), change }, done));
+                let mut items = vec![match p.paused {
+                    true => ("Resume contact".into(), call(PeerChange::Resume, format!("{name} is connected again"))),
+                    false => ("Pause contact".into(), call(PeerChange::Pause, format!("{name} is paused"))),
+                }];
+                if !p.mine {
+                    let mut rooms: Vec<(String, bool)> = d.rooms.iter().map(|(r, _)| (r.clone(), p.rooms.contains(r))).collect();
+                    rooms.extend(p.rooms.iter().filter(|r| !d.rooms.iter().any(|(n, _)| n == *r)).map(|r| (r.clone(), true)));
+                    items.push(("Choose shared rooms".into(), Choice::Open(Box::new(Layer::Rooms { items: rooms, at: 0, peer: Some(name.clone()) }))));
+                }
+                items.push(("Choose how much say its agents have".into(), Choice::Open(Box::new(levels(name, p.trust, Some((&p.person, p.mine)))))));
+                items.push(("Rename".into(), Choice::Open(Box::new(ask(Form::Rename(name.clone()), "Rename", "Only you see this name.", vec![Field::new("Name", name)])))));
+                items.push(("Unpair".into(), Choice::Open(Box::new(Layer::Menu {
+                    title: format!("Unpair {name}?"),
+                    text: "Messages that are still waiting are dropped. To connect again, you need a new code.".into(),
+                    items: vec![("Keep it".into(), Choice::Close), ("Unpair".into(), call(PeerChange::Remove, format!("{name} is no longer paired")))],
+                    at: 0,
+                }))));
+                let whose = if p.mine { "One of your computers".into() } else { format!("{}, shares #{}", p.person, p.rooms.join(" #")) };
+                Layer::Menu { title: name.clone(), text: format!("{whose}. Key {}", p.fingerprint), items, at: 0 }
+            }
+            Some(Row::Agent(address)) => {
+                let Some(a) = d.agents.iter().find(|a| a.address == *address) else { return Vec::new() };
+                let mut text = match &a.agent.working_on {
+                    Some(t) => format!("Says: {t}"),
+                    None => "Has not said what it is working on.".into(),
+                };
+                if !a.agent.files.is_empty() {
+                    text.push_str(&format!("\n\nFiles: {}", a.agent.files.join(", ")));
+                }
+                let here = address.ends_with(&format!("@{}", d.device));
+                match here {
+                    true => match levels(address, a.agent.level, None) {
+                        Layer::Menu { title, items, at, .. } => Layer::Menu { title, text, items, at },
+                        other => other,
+                    },
+                    false => {
+                        text.push_str(&format!("\n\nIts say here: {}. That is set on its own computer, up to what you allow the computer.", a.agent.level.name()));
+                        Layer::Note { title: address.clone(), text }
+                    }
+                }
+            }
+            Some(Row::Lock(id)) => {
+                let Some(l) = d.locks.iter().find(|l| l.id == *id) else { return Vec::new() };
+                let mut text = format!("Locked by {} in #{}, {}.", l.holder, l.room, crate::mcp::left(l));
+                if let Some(why) = &l.why {
+                    text.push_str(&format!("\nSays: {why}"));
+                }
+                let (label, done) = match l.here {
+                    true => ("Release it", format!("{} is free", l.path)),
+                    false => {
+                        text.push_str("\n\nThe lock stays on their side, so agree with them before both of you change the file.");
+                        ("Let my agents edit it anyway", format!("Agents here may edit {}", l.path))
+                    }
+                };
+                if l.ignored {
+                    Layer::Note { title: l.path.clone(), text: format!("{text}\n\nYou already let agents here edit it.") }
+                } else {
+                    Layer::Menu { title: l.path.clone(), text, items: vec![(label.into(), Choice::Do(Act::Call(Request::BreakLock { id: id.clone() }, done)))], at: 0 }
+                }
+            }
+            None => return Vec::new(),
+        };
+        self.layers.push(layer);
+        Vec::new()
+    }
+
+    /// Settings change in place: arrows step through the values, and what needs typing opens a form.
+    fn change(&mut self, by: isize) -> Vec<Act> {
+        let (Some(d), Some(Row::Set(set))) = (&self.data, self.selected().cloned()) else { return Vec::new() };
+        let s = &d.settings;
+        let next = |list: &[&str], current: &str| {
+            let at = list.iter().position(|v| *v == current).unwrap_or(0);
+            list[(at as isize + by).rem_euclid(list.len() as isize) as usize].to_string()
+        };
+        let number = |list: &[u64], current: u64| {
+            let at = list.iter().position(|v| *v >= current).unwrap_or(list.len() - 1);
+            list[(at as isize + by).clamp(0, list.len() as isize - 1) as usize].to_string()
+        };
+        let set_to = |key: &str, value: String, shown: String| vec![Act::Call(Request::Configure { key: key.into(), value }, shown)];
+        let layer = match set {
+            Set::Level => {
+                let value = next(&["helper", "member", "lead"], s.level.name());
+                return set_to("level", value.clone(), format!("New sessions here start as {value}"));
+            }
+            Set::Locks => {
+                let value = next(&["auto", "manual", "off"], &s.locks);
+                return set_to("locks", value.clone(), format!("File locks: {}", view::locks_name(&value).to_lowercase()));
+            }
+            Set::LockMinutes => {
+                let value = number(&LOCK_MINUTES, s.lock_minutes);
+                return set_to("lock-minutes", value.clone(), format!("A file stays locked for {value} minutes after an edit"));
+            }
+            Set::CoauthorHours => {
+                let value = number(&CREDIT_HOURS, s.coauthor_hours);
+                return set_to("coauthor-hours", value.clone(), format!("Help in the last {value} hours counts"));
+            }
+            Set::Coauthor => return vec![Act::Coauthor(next(&["off", "helped", "everyone"], &s.coauthor))],
+            Set::Credit(computer) => {
+                let Some(c) = d.credits.iter().find(|c| c.computer == computer) else { return Vec::new() };
+                let done = if c.allowed { format!("Your commits no longer name {}", c.credit.name) } else { format!("Your commits may now name {}", c.credit.name) };
+                return vec![Act::Call(Request::AllowCredit { computer, allowed: !c.allowed }, done)];
+            }
+            Set::Device => ask(Form::Device, "Name this computer", "Others see it in addresses such as api@laptop. Computers that know it already keep the old name.", vec![Field::new("Name", &d.device)]),
+            Set::Person => ask(Form::Person, "Your name", "Shown to people you pair with.", vec![Field::new("Name", &d.person)]),
+            Set::AddRoom => room_form(false),
+            Set::Room(name) => {
+                let folder = d.rooms.iter().find(|(n, _)| *n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
+                Layer::Menu {
+                    title: format!("#{name}"),
+                    text: folder,
+                    items: vec![("Unlink the folder".into(), Choice::Do(Act::RemoveRoom(name)))],
+                    at: 0,
+                }
+            }
+            Set::Me => {
+                let mut items = vec![("Use my GitHub account".into(), Choice::Open(Box::new(ask(Form::Github, "Your GitHub username", "Kinwire asks GitHub for the private commit address of that account.", vec![Field::new("Username", "")]))))];
+                if s.credit.is_some() {
+                    items.push(("Stop sharing it".into(), Choice::Do(Act::Call(Request::SetCredit { credit: None }, "Others can no longer name you in new commits".into()))));
+                }
+                Layer::Menu { title: "How others name you in commits".into(), text: view::me_name(s), items, at: 0 }
+            }
+            Set::Network => Layer::Menu {
+                title: "How computers find each other".into(),
+                text: "Changing this restarts the background program. Set the same on both computers before pairing.".into(),
+                items: vec![
+                    ("Anywhere, with help from public servers".into(), Choice::Do(Act::Network("public".into()))),
+                    ("Only my own network, VPN or Tailscale".into(), Choice::Do(Act::Network("direct".into()))),
+                    ("Through my own relay".into(), Choice::Open(Box::new(ask(Form::Relay, "Your relay", "The address of an iroh relay you run.", vec![Field::new("Address", "https://")])))),
+                ],
+                at: match s.network.as_str() {
+                    "public" => 0,
+                    "direct" => 1,
+                    _ => 2,
+                },
+            },
+        };
+        self.layers.push(layer);
+        Vec::new()
+    }
+
+    fn layer_key(&mut self, key: KeyEvent) -> Vec<Act> {
+        if key.code == KeyCode::Esc {
+            self.layers.pop();
+            self.busy = None;
+            return Vec::new();
+        }
+        let Some(top) = self.layers.last_mut() else { return Vec::new() };
+        match top {
+            Layer::Help | Layer::Note { .. } | Layer::Paired { .. } => {
+                if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ' | 'q' | '?')) {
+                    self.layers.pop();
+                }
+            }
+            Layer::Reading { scroll, .. } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown | KeyCode::Char(' ') => *scroll = scroll.saturating_add(10),
+                KeyCode::Enter | KeyCode::Char('q') => drop(self.layers.pop()),
+                _ => {}
+            },
+            Layer::Menu { items, at, .. } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(items.len() - 1),
+                KeyCode::Char('q') => drop(self.layers.pop()),
+                KeyCode::Enter | KeyCode::Char(' ') => match items[*at].1.clone() {
+                    Choice::Close => drop(self.layers.pop()),
+                    Choice::Open(layer) => self.layers.push(*layer),
+                    Choice::Do(act) => {
+                        self.layers.clear();
+                        self.busy = waiting_for(&act);
+                        return vec![act];
+                    }
+                },
+                _ => {}
+            },
+            Layer::Code { code, copied, .. } => match key.code {
+                KeyCode::Char('c') => {
+                    *copied = true;
+                    return vec![Act::Copy(format!("kinwire join {code}"))];
+                }
+                KeyCode::Char('q') => drop(self.layers.pop()),
+                _ => {}
+            },
+            Layer::Rooms { items, at, peer } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(items.len().saturating_sub(usize::from(peer.is_some()))),
+                KeyCode::Char('q') => drop(self.layers.pop()),
+                KeyCode::Char(' ') if *at < items.len() => items[*at].1 = !items[*at].1,
+                KeyCode::Enter if *at == items.len() => self.layers.push(room_form(true)),
+                KeyCode::Enter => {
+                    let rooms: Vec<String> = items.iter().filter(|(_, on)| *on).map(|(name, _)| name.clone()).collect();
+                    let act = match peer {
+                        Some(name) => Act::Call(
+                            Request::ChangePeer { name: name.clone(), change: PeerChange::Rooms(rooms) },
+                            format!("The rooms shared with {name} are changed"),
+                        ),
+                        // Enter on a room with nothing ticked means that room.
+                        None => Act::Invite { mine: false, rooms: if rooms.is_empty() { vec![items[*at].0.clone()] } else { rooms } },
+                    };
+                    self.layers.clear();
+                    self.busy = waiting_for(&act);
+                    return vec![act];
+                }
+                _ => {}
+            },
+            Layer::Ask { fields, at, problem, .. } => match key.code {
+                KeyCode::Up | KeyCode::BackTab => *at = at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Tab => *at = (*at + 1).min(fields.len() - 1),
+                KeyCode::Enter if *at + 1 < fields.len() => *at += 1,
+                KeyCode::Enter => return self.submit(),
+                _ => {
+                    problem.clear();
+                    fields[*at].key(key);
+                }
+            },
+        }
+        Vec::new()
+    }
+
+    fn submit(&mut self) -> Vec<Act> {
+        let Some(Layer::Ask { form, fields, problem, .. }) = self.layers.last_mut() else { return Vec::new() };
+        let values: Vec<String> = fields.iter().map(Field::value).collect();
+        if values.iter().any(String::is_empty) {
+            *problem = "This cannot be empty".into();
+            return Vec::new();
+        }
+        let slug = |text: &str| match guard::is_slug(text) {
+            true => Ok(text.to_string()),
+            false => Err(format!("Use a-z, 0-9, - and _, such as {}", guard::slug(text))),
+        };
+        let person = |text: &str| match guard::person(text) == text {
+            true => Ok(text.to_string()),
+            false => Err("Use letters, digits, spaces and - ' . up to 32 characters".to_string()),
+        };
+        let configure = |key: &str, value: String, done: String| Act::Call(Request::Configure { key: key.into(), value }, done);
+        let act = match form.clone() {
+            Form::Welcome => slug(&values[0]).and_then(|device| Ok(Act::Name { device, person: person(&values[1])? })),
+            Form::Device => slug(&values[0]).map(|v| configure("device", v.clone(), format!("This computer is now called {v}"))),
+            Form::Person => person(&values[0]).map(|v| configure("person", v, "Your name is changed".into())),
+            Form::Room { then_invite } => {
+                slug(&values[0]).map(|name| Act::LinkRoom { name, folder: values[1].clone(), then_invite })
+            }
+            Form::FolderFor(name) => Ok(Act::LinkRoom { name, folder: values[0].clone(), then_invite: false }),
+            Form::Rename(name) => slug(&values[0]).map(|new| {
+                Act::Call(Request::ChangePeer { name, change: PeerChange::Rename(new.clone()) }, format!("It is now called {new}"))
+            }),
+            Form::Github => Ok(Act::FindGithub(values[0].clone())),
+            Form::Relay => Ok(Act::Network(values[0].clone())),
+            Form::Join => {
+                let code = values[0].strip_prefix("kinwire join").unwrap_or(&values[0]).trim().to_string();
+                match Invite::decode(&code) {
+                    Err(error) => Err(format!("{error:#}")),
+                    Ok(invite) => {
+                        self.layers.push(join_question(&invite, code));
+                        return Vec::new();
+                    }
+                }
+            }
+        };
+        match act {
+            Err(text) => {
+                *problem = text;
+                Vec::new()
+            }
+            Ok(act) => {
+                // Forms whose answer may be refused stay open, so nothing typed is lost.
+                let stays = matches!(act, Act::LinkRoom { .. } | Act::FindGithub(_) | Act::Network(_));
+                if !stays {
+                    self.layers.pop();
+                }
+                self.busy = waiting_for(&act);
+                vec![act]
+            }
+        }
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn waiting_for(act: &Act) -> Option<&'static str> {
+    match act {
+        Act::Invite { .. } => Some("Making a code"),
+        Act::Join(_) => Some("Connecting to the other computer"),
+        Act::FindGithub(_) => Some("Asking GitHub"),
+        Act::Network(_) => Some("Restarting"),
+        _ => None,
+    }
+}
+
+fn ask(form: Form, title: &'static str, hint: &str, fields: Vec<Field>) -> Layer {
+    Layer::Ask { form, title, hint: hint.into(), fields, at: 0, problem: String::new() }
+}
+
+fn welcome() -> Layer {
+    let host = Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
+    let host = guard::slug(host.split('.').next().unwrap_or_default());
+    ask(
+        Form::Welcome,
+        "Welcome to Kinwire",
+        "Name this computer and yourself, as the people you pair with will see them.",
+        vec![Field::new("This computer", &host), Field::new("Your name", "")],
+    )
+}
+
+fn here() -> PathBuf {
+    std::env::current_dir().unwrap_or_default()
+}
+
+fn room_form(then_invite: bool) -> Layer {
+    let folder = here();
+    let name = guard::slug(&folder.file_name().unwrap_or_default().to_string_lossy());
+    ask(
+        Form::Room { then_invite },
+        "Link a project folder",
+        "A room is one project. Whoever shares it reaches only the sessions opened in its folder.",
+        vec![Field::new("Room", &name), Field::new("Folder", &folder.display().to_string())],
+    )
+}
+
+fn folder_for(room: String) -> Layer {
+    let hint = format!("Where is your copy of #{room}? Sessions opened there join the room.");
+    Layer::Ask {
+        form: Form::FolderFor(room),
+        title: "Link your folder",
+        hint,
+        fields: vec![Field::new("Folder", &here().display().to_string())],
+        at: 0,
+        problem: String::new(),
+    }
+}
+
+/// `whose` is the person and whether it is the user's own, when `who` is a computer.
+fn levels(who: &str, current: Level, whose: Option<(&str, bool)>) -> Layer {
+    let agent = whose.is_none();
+    let guest = whose.filter(|(_, mine)| !mine).map(|(person, _)| person.to_string());
+    let labels = match agent {
+        true => ["Lead: decides how shared work is split and done", "Member: level with the others", "Helper: follows leads and members"],
+        false => ["As much as their user gives them, up to lead", "Members at most", "Always helpers"],
+    };
+    let items = [Level::Lead, Level::Member, Level::Helper]
+        .into_iter()
+        .zip(labels)
+        .map(|(level, label)| {
+            let act = Choice::Do(Act::SetLevel(who.into(), level));
+            let choice = match (&guest, level) {
+                (Some(person), Level::Lead) => Choice::Open(Box::new(Layer::Menu {
+                    title: format!("Let {person} pick a lead?"),
+                    text: "Agents they make a lead could decide what your agents do in the shared rooms, and take over their file locks. \
+                           They still could not approve anything for you."
+                        .into(),
+                    items: vec![("No, keep it as it is".into(), Choice::Close), ("Allow it".into(), act)],
+                    at: 0,
+                })),
+                _ => act,
+            };
+            (label.to_string(), choice)
+        })
+        .collect();
+    let at = match current {
+        Level::Lead => 0,
+        Level::Member => 1,
+        Level::Helper => 2,
+    };
+    let text = if agent { "" } else { "The most say agents of this computer can have over yours." };
+    Layer::Menu { title: who.into(), text: text.into(), items, at }
+}
+
+fn join_question(invite: &Invite, code: String) -> Layer {
+    let (person, device) = (guard::person(&invite.person), guard::slug(&invite.device));
+    let (title, text, yes) = match invite.mine {
+        true => (
+            "Is this your own computer?".to_string(),
+            format!("{device}, key {}.\n\nIt would reach every session here.", invite.addr.id.fmt_short()),
+            "Yes, it is mine",
+        ),
+        false => (
+            format!("Work with {person}?"),
+            format!(
+                "Computer {device}, key {}.\n\nYour agents and theirs can write to each other in #{}.",
+                invite.addr.id.fmt_short(),
+                invite.rooms.iter().map(|r| guard::slug(r)).collect::<Vec<_>>().join(" and #")
+            ),
+            "Pair",
+        ),
+    };
+    Layer::Menu { title, text, items: vec![("No".into(), Choice::Close), (yes.into(), Choice::Do(Act::Join(code)))], at: 0 }
+}
+
+fn copy(text: &str) {
+    for (program, args) in [("pbcopy", &[][..]), ("wl-copy", &[]), ("xclip", &["-selection", "clipboard"])] {
+        let child = Command::new(program).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        if let Ok(mut child) = child
+            && child.stdin.take().is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok())
+            && child.wait().is_ok_and(|s| s.success())
+        {
+            return;
+        }
+    }
+    // Over SSH, the terminal itself can often do it.
+    print!("\x1b]52;c;{}\x07", data_encoding::BASE64.encode(text.as_bytes()));
+    let _ = std::io::stdout().flush();
+}
+
+fn folder(text: &str) -> PathBuf {
+    let path = match (text.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(text),
+    };
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+async fn hooks(home: &Home, on: bool) -> Result<Vec<String>> {
+    let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+    Ok(tokio::task::spawn_blocking(move || credit::sync_hooks(&rooms, on)).await?)
+}
+
+async fn perform(home: &Home, act: Act) -> Result<Event> {
+    let done = |text: String| Ok(Event::Done(Ok(text)));
+    let configure = async |key: &str, value: &str| {
+        ipc::call::<()>(home, &Request::Configure { key: key.into(), value: value.into() }).await
+    };
+    match act {
+        Act::Call(request, text) => {
+            ipc::call::<Value>(home, &request).await?;
+            done(text)
+        }
+        Act::Invite { mine, rooms } => {
+            let code = ipc::call(home, &Request::Invite { mine, rooms: rooms.clone(), minutes: INVITE_MINUTES }).await?;
+            Ok(Event::Invited { code, mine, rooms })
+        }
+        Act::LinkRoom { name, folder: path, then_invite } => {
+            ipc::call::<()>(home, &Request::SaveRoom { name: name.clone(), path: folder(&path) }).await?;
+            let settings: crate::node::Settings = ipc::call(home, &Request::Settings).await?;
+            if settings.coauthor != "off" {
+                hooks(home, true).await?;
+            }
+            Ok(Event::Linked { room: name, then_invite })
+        }
+        Act::RemoveRoom(name) => {
+            let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+            ipc::call::<()>(home, &Request::RemoveRoom { name: name.clone() }).await?;
+            let gone: Vec<_> = rooms.into_iter().filter(|(n, _)| *n == name).collect();
+            tokio::task::spawn_blocking(move || credit::sync_hooks(&gone, false)).await?;
+            let settings: crate::node::Settings = ipc::call(home, &Request::Settings).await?;
+            if settings.coauthor != "off" {
+                hooks(home, true).await?;
+            }
+            done(format!("#{name} is no longer linked to a folder"))
+        }
+        Act::Join(code) => Ok(Event::Joined(ipc::call(home, &Request::Join { code }).await?)),
+        Act::FindGithub(username) => {
+            let email = tokio::task::spawn_blocking(move || credit::github_address(&username)).await??;
+            let status: ipc::Status = ipc::call(home, &Request::Status).await?;
+            Ok(Event::Github(Credit { name: status.person, email }))
+        }
+        Act::Coauthor(mode) => {
+            configure("coauthor", &mode).await?;
+            let lines = hooks(home, mode != "off").await?;
+            let title = format!("Co-authors in commits: {}", view::coauthor_name(&mode).to_lowercase());
+            match lines.iter().any(|l| l.contains("has its own")) {
+                true => done(format!("{title}\n{}", lines.join("\n\n"))),
+                false => done(title),
+            }
+        }
+        Act::Network(mode) => {
+            configure("network", &mode).await?;
+            ipc::stop(home).await?;
+            ipc::ensure_running(home).await?;
+            done(String::from("The network setting is changed"))
+        }
+        Act::Read(seq) => {
+            let letter: Option<Letter> = ipc::call(home, &Request::Letter { seq }).await?;
+            Ok(Event::Letter(letter.context("that message is gone")?))
+        }
+        Act::SetLevel(who, level) => {
+            let text: String = ipc::call(home, &Request::SetLevel { who, level }).await?;
+            let mut chars = text.chars();
+            done(chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default())
+        }
+        Act::Name { device, person } => {
+            configure("device", &device).await?;
+            configure("person", &person).await?;
+            done(format!("This computer is now called {device}. Press a to add another one"))
+        }
+        Act::Copy(text) => {
+            tokio::task::spawn_blocking(move || copy(&text)).await?;
+            done(String::new())
+        }
+        Act::Start => {
+            ipc::ensure_running(home).await?;
+            done("Kinwire is running".into())
+        }
+    }
+}
+
+fn fetch(home: &Home, tx: &UnboundedSender<Event>) {
+    let (home, tx) = (home.clone(), tx.clone());
+    tokio::spawn(async move {
+        let data = tokio::time::timeout(Duration::from_secs(5), ipc::call::<Box<Overview>>(&home, &Request::Overview)).await;
+        let _ = tx.send(Event::Data(data.unwrap_or_else(|_| Err(anyhow::anyhow!("kinwire does not answer")))));
+    });
+}
+
+pub async fn open(home: Home) -> Result<()> {
+    let (tx, mut rx) = unbounded_channel();
+    let mut terminal = ratatui::try_init().context("this needs a real terminal; try: kinwire status")?;
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let keys = tx.clone();
+    // Reading keys blocks, so it has a thread of its own, which ends with the program.
+    std::thread::spawn(move || while event::read().is_ok_and(|input| keys.send(Event::Input(input)).is_ok()) {});
+    let mut app = App::new();
+    fetch(&home, &tx);
+    let mut fetching = true;
+    let mut tick = tokio::time::interval(REFRESH);
+    let result = loop {
+        if app.toast.as_ref().is_some_and(|(_, text, since)| text.is_empty() || since.elapsed() > TOAST) {
+            app.toast = None;
+        }
+        if let Err(error) = terminal.draw(|frame| view::draw(&app, frame)) {
+            break Err(error.into());
+        }
+        if app.quit {
+            break Ok(());
+        }
+        let event = tokio::select! {
+            event = rx.recv() => event,
+            _ = tick.tick() => {
+                if !fetching {
+                    fetching = true;
+                    fetch(&home, &tx);
+                }
+                continue;
+            }
+        };
+        let Some(event) = event else { break Ok(()) };
+        let changed = matches!(event, Event::Done(_) | Event::Linked { .. } | Event::Joined(_));
+        fetching &= !matches!(event, Event::Data(_));
+        for act in app.on(event) {
+            let (home, tx) = (home.clone(), tx.clone());
+            tokio::spawn(async move {
+                let event = perform(&home, act).await.unwrap_or_else(|error| Event::Done(Err(error)));
+                let _ = tx.send(event);
+            });
+        }
+        if changed && !fetching {
+            fetching = true;
+            fetch(&home, &tx);
+        }
+    };
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    ratatui::restore();
+    result
+}
+
+#[cfg(test)]
+mod tests;

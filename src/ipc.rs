@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
     Register(Caller),

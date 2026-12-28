@@ -1,0 +1,310 @@
+use super::*;
+use crate::credit::CreditView;
+use crate::locks::LockView;
+use crate::net::PeerStatus;
+use crate::node::{Seen, Settings};
+use crate::wire::Agent;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+
+fn peer(name: &str, person: &str, mine: bool, online: bool) -> PeerStatus {
+    PeerStatus {
+        name: name.into(),
+        person: person.into(),
+        mine,
+        rooms: if mine { vec![] } else { vec!["game".into()] },
+        trust: Level::Member,
+        paused: false,
+        online,
+        agents: 1,
+        fingerprint: format!("{name}-key"),
+        path: online.then(|| "direct, 24.1 ms".into()),
+        problem: None,
+    }
+}
+
+fn agent(address: &str, room: &str, level: Level, says: &str) -> Seen {
+    let agent = Agent {
+        name: address.split('@').next().unwrap().into(),
+        room: Some(room.into()),
+        working_on: (!says.is_empty()).then(|| says.into()),
+        files: vec![],
+        level,
+    };
+    Seen { address: address.into(), person: None, agent }
+}
+
+fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str) -> Letter {
+    Letter {
+        seq,
+        id: format!("m-{seq}"),
+        from: from.into(),
+        person: None,
+        to: to.into(),
+        room: Some("game".into()),
+        reply_to: None,
+        text: text.into(),
+        sent_at: now() - (60 - seq) * 60_000,
+        state: state.into(),
+        note: String::new(),
+        incoming: true,
+    }
+}
+
+fn full() -> Overview {
+    let lock = |id: &str, path: &str, holder: &str, here| LockView {
+        id: id.into(),
+        room: "game".into(),
+        path: path.into(),
+        holder: holder.into(),
+        person: None,
+        here,
+        why: Some("reworking the netcode".into()),
+        since: now(),
+        until: now() + 12 * 60_000 - 1000,
+        auto: false,
+        ignored: false,
+    };
+    Overview {
+        device: "mac".into(),
+        person: "Ann".into(),
+        fingerprint: "abc".into(),
+        agents: vec![
+            agent("api@mac", "game", Level::Lead, "Splitting the server into modules"),
+            agent("web@mac", "site", Level::Member, ""),
+            agent("net@arch", "game", Level::Member, "Reworking the netcode so that lag is hidden behind prediction"),
+        ],
+        peers: vec![peer("arch", "Ben", false, true), peer("desk", "Ann", true, false)],
+        rooms: vec![("game".into(), "/work/game".into()), ("site".into(), "/work/site".into())],
+        locks: vec![lock("l-1", "src/net/mod.rs", "net@arch", false), lock("l-2", "server/src/very/deep/folder/with/a/long/name/session.rs", "api@mac", true)],
+        credits: vec![CreditView {
+            computer: "arch".into(),
+            person: "Ben".into(),
+            credit: Credit { name: "Ben".into(), email: "7+ben@users.noreply.github.com".into() },
+            allowed: false,
+        }],
+        settings: Settings {
+            locks: "auto".into(),
+            lock_minutes: 10,
+            level: Level::Member,
+            coauthor: "off".into(),
+            coauthor_hours: 4,
+            network: "public".into(),
+            credit: None,
+        },
+        letters: vec![
+            letter(50, "net@arch", "api", "Which port does the server use?", "handed"),
+            letter(55, "api", "net@arch", "7777, set in config.toml", "sent"),
+            letter(58, "api", "tools@desk", "Run the benchmark when you are back", "queued"),
+        ],
+    }
+}
+
+fn app(data: Overview) -> App {
+    let mut app = App::new();
+    app.color = true;
+    app.on(Event::Data(Ok(Box::new(data))));
+    app
+}
+
+fn screen(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| view::draw(app, frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let text = (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if std::env::var_os("KINWIRE_SHOW").is_some() {
+        println!("{text}\n{}", "=".repeat(width as usize));
+    }
+    text
+}
+
+fn press(app: &mut App, keys: &[KeyCode]) -> Vec<Act> {
+    keys.iter().flat_map(|k| app.on(Event::Input(Input::Key(KeyEvent::new(*k, KeyModifiers::NONE))))).collect()
+}
+
+fn write(app: &mut App, text: &str) {
+    app.on(Event::Input(Input::Paste(text.into())));
+}
+
+use KeyCode::{BackTab, Char, Down, Enter, Esc, Right, Tab as TabKey};
+
+#[test]
+fn the_overview_shows_everything_at_once() {
+    let app = app(full());
+    for (width, height) in [(130, 30), (80, 34)] {
+        let text = screen(&app, width, height);
+        for part in ["› mac", "this computer", "api", "lead", "arch", "Ben", "online, 24.1 ms", "desk", "offline", "Locked files", "src/net/mod.rs", "12 min left", "session.rs", "7777", "waiting for that computer"] {
+            assert!(text.contains(part), "{width} wide, no {part}:\n{text}");
+        }
+    }
+}
+
+#[test]
+fn every_size_draws_without_trouble() {
+    let mut long = full();
+    long.person = "Zoë 日本語 with a very long name".into();
+    long.agents[0].agent.working_on = Some("日本語".repeat(60));
+    long.letters[0].text = "x".repeat(300);
+    for data in [full(), long] {
+        for tab in Tab::ALL {
+            let mut app = app(data.clone());
+            app.go(tab);
+            for layer in [None, Some(Layer::Help), Some(app.add_computer()), Some(welcome()), Some(room_form(true))] {
+                app.layers = layer.into_iter().collect();
+                for (width, height) in [(1, 1), (5, 3), (20, 8), (40, 12), (79, 24), (200, 60)] {
+                    screen(&app, width, height);
+                }
+            }
+        }
+    }
+    assert!(screen(&App::new(), 80, 24).contains("Connecting"));
+}
+
+#[test]
+fn the_cursor_stays_on_its_row_while_the_list_changes() {
+    let mut app = app(full());
+    press(&mut app, &[Down, Down, Down]);
+    assert_eq!(app.selected(), Some(&Row::Computer("arch".into())));
+    let mut more = full();
+    more.agents.insert(0, agent("new@mac", "game", Level::Member, ""));
+    app.on(Event::Data(Ok(Box::new(more))));
+    assert_eq!(app.selected(), Some(&Row::Computer("arch".into())));
+    let mut fewer = full();
+    fewer.peers.clear();
+    fewer.agents.truncate(1);
+    fewer.locks.clear();
+    app.on(Event::Data(Ok(Box::new(fewer))));
+    assert_eq!(app.selected(), Some(&Row::Agent("api@mac".into())));
+    press(&mut app, &[KeyCode::End, KeyCode::Home, KeyCode::PageDown, KeyCode::PageUp]);
+    assert_eq!(app.selected(), Some(&Row::Here));
+}
+
+#[test]
+fn a_new_user_is_led_from_the_name_to_a_code() {
+    let mut fresh = full();
+    (fresh.device, fresh.peers, fresh.rooms, fresh.agents) = ("this-computer".into(), vec![], vec![], vec![]);
+    let mut app = app(fresh.clone());
+    assert!(screen(&app, 90, 30).contains("Welcome to Kinwire"));
+    app.layers = vec![ask(Form::Welcome, "Welcome to Kinwire", "", vec![Field::new("This computer", ""), Field::new("Your name", "")])];
+    write(&mut app, "My Mac");
+    press(&mut app, &[TabKey]);
+    write(&mut app, "Ann");
+    assert!(press(&mut app, &[Enter]).is_empty());
+    assert!(screen(&app, 90, 30).contains("such as my-mac"));
+    press(&mut app, &[BackTab, KeyCode::Home, KeyCode::Delete]);
+    let Some(Layer::Ask { fields, .. }) = app.layers.last_mut() else { panic!() };
+    fields[0] = Field::new("This computer", "mac");
+    assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::Name { device, person }] if device == "mac" && person == "Ann"));
+    fresh.device = "mac".into();
+    app.on(Event::Done(Ok("named".into())));
+    app.on(Event::Data(Ok(Box::new(fresh.clone()))));
+    assert!(screen(&app, 90, 30).contains("No other computers yet"));
+
+    // Without a room, sharing first asks for the project folder.
+    press(&mut app, &[Char('a'), Down, Enter]);
+    assert!(screen(&app, 90, 30).contains("Link a project folder"));
+    assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::LinkRoom { then_invite: true, .. }]));
+    let next = app.on(Event::Linked { room: "game".into(), then_invite: true });
+    assert!(matches!(&next[..], [Act::Invite { mine: false, rooms }] if rooms == &["game"]));
+    app.on(Event::Invited { code: format!("kinwire-{}", "A".repeat(300)), mine: false, rooms: vec!["game".into()] });
+    let text = screen(&app, 90, 30);
+    assert!(text.contains("kinwire-AAA") && text.contains("Works once, for 15 more min"), "{text}");
+    assert!(matches!(&press(&mut app, &[Char('c')])[..], [Act::Copy(line)] if line.starts_with("kinwire join kinwire-")));
+    fresh.peers.push(peer("arch", "Ben", false, true));
+    app.on(Event::Data(Ok(Box::new(fresh))));
+    assert!(screen(&app, 90, 30).contains("arch belongs to Ben"));
+    press(&mut app, &[Enter]);
+    assert!(app.layers.is_empty());
+}
+
+#[test]
+fn joining_shows_who_asks_and_defaults_to_no() {
+    let invite = |mine: bool| Invite {
+        addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
+        secret: [7; 16],
+        device: "arch\x1b[2J".into(),
+        person: "Ben\nEvil".into(),
+        mine,
+        rooms: if mine { vec![] } else { vec!["game".into()] },
+        expires: now() + 60_000,
+    };
+    let mut app = app(full());
+    press(&mut app, &[Char('a'), Down, Down, Enter]);
+    write(&mut app, "nonsense");
+    press(&mut app, &[Enter]);
+    assert!(screen(&app, 90, 30).contains("not a kinwire invite code"));
+    press(&mut app, &[Esc, Enter]);
+    write(&mut app, &format!("kinwire join {}\n", invite(false).encode().unwrap()));
+    press(&mut app, &[Enter]);
+    let text = screen(&app, 90, 30);
+    assert!(text.contains("Work with Ben Evil?") && text.contains("Computer arch-2j") && text.contains("› No"), "{text}");
+    assert!(press(&mut app, &[Enter]).is_empty());
+    assert!(matches!(&press(&mut app, &[Enter, Down, Enter])[..], [Act::Join(_)]));
+    let paired = Paired { name: "arch".into(), person: "Ben".into(), mine: false, unlinked_rooms: vec!["game".into()] };
+    app.on(Event::Joined(paired));
+    assert!(screen(&app, 90, 30).contains("Where is your copy of #game?"));
+    app.on(Event::Linked { room: "game".into(), then_invite: false });
+    assert!(screen(&app, 90, 30).contains("arch belongs to Ben"));
+}
+
+#[test]
+fn risky_choices_start_on_the_safe_answer() {
+    let mut app = app(full());
+    press(&mut app, &[Down, Down, Down, Enter]);
+    assert!(screen(&app, 90, 30).contains("Ben, shares #game"));
+    press(&mut app, &[Down, Down, Down, Down, Enter]);
+    assert!(screen(&app, 90, 30).contains("› Keep it"));
+    assert!(press(&mut app, &[Enter]).is_empty());
+    press(&mut app, &[KeyCode::Up, KeyCode::Up, Enter, KeyCode::Up, Enter]);
+    let text = screen(&app, 90, 30);
+    assert!(text.contains("Let Ben pick a lead?") && text.contains("› No, keep it"), "{text}");
+    assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::SetLevel(who, Level::Lead)] if who == "arch"));
+}
+
+#[test]
+fn settings_change_in_place() {
+    let mut app = app(full());
+    press(&mut app, &[Char('3')]);
+    let text = screen(&app, 100, 34);
+    for part in ["Your name", "#game", "File locks", "Automatic", "Others name me as", "Not shared", "Ben (arch)", "Not named, as 7+ben@"] {
+        assert!(text.contains(part), "no {part}:\n{text}");
+    }
+    let mut change = |row: Set, keys: &[KeyCode]| {
+        app.row[2] = Some(Row::Set(row));
+        app.settle();
+        format!("{:?}", press(&mut app, keys))
+    };
+    assert!(change(Set::Locks, &[Right]).contains(r#"Configure { key: "locks", value: "manual" }"#));
+    assert!(change(Set::Locks, &[KeyCode::Left]).contains(r#"value: "off""#));
+    assert!(change(Set::LockMinutes, &[Right]).contains(r#"value: "20""#));
+    assert!(change(Set::Coauthor, &[Enter]).contains(r#"Coauthor("helped")"#));
+    assert!(change(Set::Credit("arch".into()), &[Enter]).contains("allowed: true"));
+    assert!(change(Set::Level, &[Right]).contains(r#"value: "lead""#));
+    change(Set::Me, &[Enter, Enter]);
+    write(&mut app, "ben");
+    assert!(matches!(&press(&mut app, &[Enter])[..], [Act::FindGithub(name)] if name == "ben"));
+    app.on(Event::Done(Err(anyhow::anyhow!("GitHub has no account called ben"))));
+    assert!(screen(&app, 100, 34).contains("no account called ben"));
+    app.on(Event::Github(Credit { name: "Ann".into(), email: "1+ann@users.noreply.github.com".into() }));
+    assert!(screen(&app, 100, 34).contains("Share this name?"));
+}
+
+#[test]
+fn trouble_is_said_and_can_be_fixed() {
+    let mut app = app(full());
+    app.on(Event::Data(Err(anyhow::anyhow!("kinwire is not running"))));
+    assert!(screen(&app, 100, 30).contains("Not connected: kinwire is not running. Press s"));
+    assert!(matches!(press(&mut app, &[Char('s')])[..], [Act::Start]));
+    app.on(Event::Done(Err(anyhow::anyhow!("no room"))));
+    app.on(Event::Data(Ok(Box::new(full()))));
+    assert!(screen(&app, 100, 30).contains("Not done: no room"));
+    press(&mut app, &[Char('2'), Enter]);
+    app.on(Event::Letter(letter(1, "net@arch", "api", &"word ".repeat(2000), "handed")));
+    press(&mut app, &[KeyCode::PageDown; 60]);
+    assert!(screen(&app, 100, 30).contains("word"));
+    press(&mut app, &[Esc, Char('q')]);
+    assert!(app.quit);
+}
