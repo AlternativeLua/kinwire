@@ -304,6 +304,8 @@ async fn news_about_files_waits_for_the_end_of_quiet_mode() {
     };
     edit(&a, &ann, "free.rs").await;
     edit(&a, &ann, "again.rs").await;
+    // Not only promised, but heard: a lock that comes and goes before that is listed a little longer.
+    until("both are listed", || b.node.locks().unwrap().len() == 2).await;
     assert!(!edit(&b, &ben, "free.rs").await.blocked.is_empty() && !edit(&b, &ben, "again.rs").await.blocked.is_empty());
     b.node.set_quiet(None, Some(5)).unwrap();
     a.node.unlock_files(&ann.caller, None).unwrap();

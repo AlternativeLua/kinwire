@@ -130,3 +130,15 @@ pub async fn ask(conn: &Connection, bytes: &[u8]) -> Option<Vec<u8>> {
     send.finish().ok()?;
     timeout(Duration::from_secs(5), recv.read_to_end(65536)).await.ok()?.ok()
 }
+
+/// Answers what kinwire itself asks, as a real computer does. It gives up on one that stays silent for five seconds.
+pub fn stay_polite(conn: &Connection) {
+    let conn = conn.clone();
+    tokio::spawn(async move {
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let _ = recv.read_to_end(1 << 20).await;
+            let _ = send.write_all(br#"{"answer":"ok"}"#).await;
+            let _ = send.finish();
+        }
+    });
+}
