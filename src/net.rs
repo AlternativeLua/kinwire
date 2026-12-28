@@ -585,7 +585,8 @@ impl Node {
             None => PairAnswer::Refused { reason: "that invite was used already, or it has expired".into() },
             Some(_) if request.addr.id != conn.remote_id() => PairAnswer::Refused { reason: "wrong key".into() },
             Some(invite) => {
-                self.save_paired(request.addr, &request.device, &request.person, invite.mine, &invite.rooms)?;
+                let paired = self.save_paired(request.addr, &request.device, &request.person, invite.mine, &invite.rooms)?;
+                *lock(&self.0.last_paired) = Some((paired.name, now()));
                 PairAnswer::Paired { device: self.device()?, person: self.person()? }
             }
         };

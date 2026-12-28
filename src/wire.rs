@@ -209,10 +209,11 @@ impl Invite {
     }
 
     pub fn decode(code: &str) -> Result<Self> {
-        let code: String = code.split_whitespace().collect();
-        let Some(body) = code.strip_prefix(CODE_PREFIX) else {
-            bail!("that is not a kinwire invite code");
+        // Copied from a terminal, it can bring along line breaks, borders and the command itself.
+        let Some((_, body)) = code.split_once(CODE_PREFIX) else {
+            bail!("that is not a kinwire code");
         };
+        let body: String = body.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
         let bytes = BASE64URL_NOPAD.decode(body.as_bytes()).ok().context("the code is incomplete or damaged")?;
         postcard::from_bytes(&bytes).ok().context("the code is incomplete, or from another version")
     }

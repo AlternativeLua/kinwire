@@ -6,6 +6,7 @@ use kinwire::ipc::{self, Request};
 use kinwire::locks::{LockView, Taken};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
+use kinwire::short;
 use kinwire::node::{more_say, Caller, Node, Overview, Settings};
 use kinwire::store::Forget;
 use kinwire::wire::{Credit, Invite, Level, now};
@@ -14,6 +15,15 @@ use serde_json::json;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// Prints a line. When nobody reads on, as with `kinwire log | head`, the program just ends.
+macro_rules! println {
+    ($($part:tt)*) => {
+        if writeln!(std::io::stdout(), $($part)*).is_err() {
+            std::process::exit(0);
+        }
+    };
+}
 
 /// A private, encrypted line between coding agents on different computers and accounts.
 ///
@@ -111,9 +121,15 @@ enum Cmd {
         /// How long the code works
         #[arg(long, default_value_t = 15)]
         minutes: i64,
+        /// Show the long code, for a computer with kinwire 0.3.0 or older
+        #[arg(long)]
+        long: bool,
     },
     /// Pair with the computer that made this code
-    Join { code: String },
+    Join {
+        #[arg(required = true)]
+        code: Vec<String>,
+    },
     /// Manage paired computers
     #[command(subcommand)]
     Peer(PeerCmd),
@@ -430,22 +446,39 @@ async fn run(command: Cmd) -> Result<()> {
             }
             println!("#{name} is no longer linked to a folder.");
         }
-        Cmd::Invite { mine, room, minutes } => {
+        Cmd::Invite { mine, room, minutes, long } => {
             if status.device == "this-computer" {
                 bail!("name this computer first: kinwire init --device laptop --person Sam");
             }
-            let code: String = ipc::call(&home, &Request::Invite { mine, rooms: room.clone(), minutes }).await?;
+            let code: ipc::Code = ipc::call(&home, &Request::Invite { mine, rooms: room.clone(), minutes }).await?;
             match mine {
                 true => println!("This code makes another computer one of YOURS. It can reach every session here."),
                 false => println!("This code shares #{} with another person.", room.join(" and #")),
             }
-            println!("It works once, for {minutes} minutes. Send it privately, then run this on the other computer:\n");
-            println!("kinwire join {code}");
+            match code.short.filter(|_| !long) {
+                Some(short) => {
+                    println!("On the other computer, open kinwire, press a and choose \"I was sent a code\", or run:\n");
+                    println!("kinwire join {short}\n");
+                }
+                None => {
+                    println!("Run this on the other computer:\n");
+                    println!("kinwire join {}\n", code.long);
+                }
+            }
+            println!("It works once, for {minutes} minutes. Pass it on privately.");
         }
         Cmd::Join { code } => {
             if status.device == "this-computer" {
                 bail!("name this computer first: kinwire init --device laptop --person Sam");
             }
+            let code = code.join(" ");
+            let code = match short::parse(&code) {
+                Some(short) => {
+                    println!("Looking for the other computer...");
+                    ipc::call(&home, &Request::OpenCode { code: short }).await?
+                }
+                None => code,
+            };
             let invite = Invite::decode(&code)?;
             let (person, device) = (kinwire::guard::person(&invite.person), kinwire::guard::slug(&invite.device));
             println!("Invite from {person}, computer {device}, key {}.", invite.addr.id.fmt_short());

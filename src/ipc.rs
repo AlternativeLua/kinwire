@@ -37,6 +37,8 @@ pub enum Request {
     Configure { key: String, value: String },
     Invite { mine: bool, rooms: Vec<String>, minutes: i64 },
     Join { code: String },
+    /// The long code behind a short one.
+    OpenCode { code: String },
     Peers,
     ChangePeer { name: String, change: PeerChange },
     Rooms,
@@ -67,6 +69,13 @@ pub struct Status {
     pub device: String,
     pub person: String,
     pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Code {
+    /// Easy to type. Missing where the two computers could not find each other by it.
+    pub short: Option<String>,
+    pub long: String,
 }
 
 pub type Registered = Me;
@@ -104,7 +113,11 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
             fingerprint: node.id().fmt_short().to_string(),
         }),
         Request::Configure { key, value } => json(node.configure(&key, &value)?),
-        Request::Invite { mine, rooms, minutes } => json(node.invite(mine, rooms, minutes).await?.encode()?),
+        Request::Invite { mine, rooms, minutes } => {
+            let invite = node.invite(mine, rooms, minutes).await?;
+            json(Code { short: node.shorten(&invite).await?, long: invite.encode()? })
+        },
+        Request::OpenCode { code } => json(node.open_code(&code).await?.encode()?),
         Request::Join { code } => json(node.join(&code).await?),
         Request::Peers => json(node.peers()?),
         Request::ChangePeer { name, change } => json(node.change_peer(&name, change)?),

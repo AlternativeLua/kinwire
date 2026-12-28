@@ -6,6 +6,7 @@ use crate::home::Home;
 use crate::ipc::{self, Request};
 use crate::net::{Paired, PeerChange};
 use crate::node::{Letter, Overview};
+use crate::short;
 use crate::store::Forget;
 use crate::wire::{Credit, Invite, Level, now};
 use anyhow::{Context, Result};
@@ -84,6 +85,7 @@ pub enum Act {
     Invite { mine: bool, rooms: Vec<String> },
     LinkRoom { name: String, folder: String, invite: Option<Vec<String>> },
     RemoveRoom(String),
+    OpenCode(String),
     Join(String),
     FindGithub(String),
     Coauthor(String),
@@ -102,7 +104,9 @@ pub enum Event {
     Input(Input),
     Data(Result<Box<Overview>>),
     Done(Result<String>),
-    Invited { code: String, mine: bool, rooms: Vec<String> },
+    Invited { code: ipc::Code, mine: bool, rooms: Vec<String> },
+    /// The long code behind a short one.
+    Opened(String),
     Linked { room: String, invite: Option<Vec<String>> },
     Joined(Paired),
     Github(Credit),
@@ -190,7 +194,7 @@ pub enum Layer {
     Menu { title: String, text: String, items: Vec<(String, Choice)>, at: usize, chosen: Option<usize> },
     Ask { form: Form, title: &'static str, hint: String, fields: Vec<Field>, at: usize, problem: String, sent: Option<u64>, first: Vec<Field> },
     Rooms { items: Vec<(String, bool)>, at: usize, peer: Option<String> },
-    Code { code: String, mine: bool, rooms: Vec<String>, expires: i64, before: Vec<String>, copied: bool },
+    Code { code: ipc::Code, long: bool, mine: bool, rooms: Vec<String>, expires: i64, made: i64, copied: bool },
     Paired { name: String, person: String },
     Write { to: String, shown: String, reply: Option<String>, text: Field, urgent: bool, on_tick: bool, problem: String, sent: Option<u64> },
     Reading { letter: Box<Letter>, scroll: u16 },
@@ -388,7 +392,7 @@ impl App {
                 self.say(true, format!("Sessions in that folder are now in #{room}"));
                 Vec::new()
             }
-            (Event::Github(_), None) => Vec::new(),
+            (Event::Github(_) | Event::Opened(_), None) => Vec::new(),
             (event, Some(at)) => {
                 self.layers.remove(at);
                 self.handle(event)
@@ -429,10 +433,17 @@ impl App {
             Event::Done(Ok(text)) => self.say(true, text),
             Event::Done(Err(error)) => self.say(false, format!("{error:#}")),
             Event::Invited { code, mine, rooms } => {
-                let before = self.data.iter().flat_map(|d| &d.peers).map(|p| p.fingerprint.clone()).collect();
                 let expires = now() + INVITE_MINUTES * 60_000;
                 // Below whatever was opened meanwhile, so nothing being typed is lost.
-                self.layers.insert(0, Layer::Code { code, mine, rooms, expires, before, copied: false });
+                let long = code.short.is_none();
+                let copy = long.then(|| Act::Copy(format!("kinwire join {}", code.long)));
+                self.layers.insert(0, Layer::Code { code, long, mine, rooms, expires, made: now(), copied: long });
+                // Too long to type, so it is ready to paste at once.
+                return copy.into_iter().collect();
+            }
+            Event::Opened(code) => match Invite::decode(&code) {
+                Ok(invite) => self.layers.push(join_question(&invite, code)),
+                Err(error) => self.say(false, format!("{error:#}")),
             }
             Event::Linked { room, invite } => {
                 if let Some(mut rooms) = invite {
@@ -470,13 +481,13 @@ impl App {
     }
 
     fn arrived(&mut self, data: Overview) {
-        if let Some(Layer::Code { before, .. }) = self.layers.last()
-            && let Some(new) = data.peers.iter().find(|p| !before.contains(&p.fingerprint))
+        // By time, as a computer that was paired before can be paired again.
+        let paired = data.last_paired.as_ref().and_then(|(name, at)| Some((*at, data.peers.iter().find(|p| p.name == *name)?)));
+        if let Some((at, new)) = paired
+            && let Some(place) = self.layers.iter().position(|l| matches!(l, Layer::Code { made, .. } if at >= *made))
         {
             let person = if new.mine { String::new() } else { new.person.clone() };
-            let name = new.name.clone();
-            self.layers.pop();
-            self.layers.push(Layer::Paired { name, person });
+            self.layers[place] = Layer::Paired { name: new.name.clone(), person };
         }
         if data.device == "this-computer" && !self.welcomed {
             self.welcomed = true;
@@ -568,7 +579,7 @@ impl App {
             items: vec![
                 ("One of mine: it can reach every session here".into(), Choice::Do(Act::Invite { mine: true, rooms: vec![] })),
                 ("Someone else’s: it can reach the rooms I pick".into(), Choice::Open(Box::new(share))),
-                ("I was sent a code".into(), Choice::Open(Box::new(ask(Form::Join, "Join with a code", "Paste the whole line you were sent.", vec![Field::new("Code", "")])))),
+                ("I was sent a code".into(), Choice::Open(Box::new(ask(Form::Join, "Join with a code", "Type or paste the code from the other computer, such as k7f2-9qxm-4wtr.", vec![Field::new("Code", "")])))),
             ],
             at: 0,
         }
@@ -819,10 +830,15 @@ impl App {
                 },
                 _ => {}
             },
-            Layer::Code { code, copied, .. } => match key.code {
-                KeyCode::Char('c') => {
-                    *copied = true;
-                    return vec![Act::Copy(format!("kinwire join {code}"))];
+            Layer::Code { code, long, copied, .. } => match key.code {
+                KeyCode::Char(k @ ('c' | 'l')) => {
+                    if k == 'l' && code.short.is_some() {
+                        *long = !*long;
+                    }
+                    // The long one is of no use unless it can be pasted.
+                    *copied = k == 'c' || *long;
+                    let shown = if *long { &code.long } else { code.short.as_ref().unwrap_or(&code.long) };
+                    return if *copied { vec![Act::Copy(format!("kinwire join {shown}"))] } else { Vec::new() };
                 }
                 KeyCode::Char('q') => drop(self.layers.pop()),
                 _ => {}
@@ -917,7 +933,11 @@ impl App {
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
             Form::Relay => Ok(Act::Network(values[0].clone())),
             Form::Join => {
-                let code = values[0].strip_prefix("kinwire join").unwrap_or(&values[0]).trim().to_string();
+                let code = values[0].clone();
+                if let Some(short) = short::parse(&code) {
+                    *sent = Some(self.started + 1);
+                    return vec![Act::OpenCode(short)];
+                }
                 match Invite::decode(&code) {
                     Err(error) => Err(format!("{error:#}")),
                     Ok(invite) => {
@@ -955,6 +975,7 @@ impl Default for App {
 fn waiting_for(act: &Act) -> Option<&'static str> {
     match act {
         Act::Invite { .. } => Some("Making a code"),
+        Act::OpenCode(_) => Some("Looking for the other computer"),
         Act::Join(_) => Some("Connecting to the other computer"),
         Act::FindGithub(_) => Some("Asking GitHub"),
         Act::Network(_) => Some("Restarting"),
@@ -1199,6 +1220,7 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             }
             done(format!("#{name} is no longer linked to a folder"))
         }
+        Act::OpenCode(code) => Ok(Event::Opened(ipc::call(home, &Request::OpenCode { code }).await?)),
         Act::Join(code) => Ok(Event::Joined(ipc::call(home, &Request::Join { code }).await?)),
         Act::FindGithub(username) => {
             let email = tokio::task::spawn_blocking(move || credit::github_address(&username)).await??;
@@ -1301,7 +1323,7 @@ pub async fn open(home: Home) -> Result<()> {
         fetching &= !matches!(event, Event::Data(_));
         for act in app.on(event) {
             let (home, tx, ticket) = (home.clone(), tx.clone(), app.ticket(&act));
-            let must_finish = !matches!(act, Act::Join(_) | Act::FindGithub(_) | Act::Invite { .. } | Act::Read(_));
+            let must_finish = !matches!(act, Act::Join(_) | Act::OpenCode(_) | Act::FindGithub(_) | Act::Invite { .. } | Act::Read(_));
             let work = async move {
                 let event = perform(&home, act).await.unwrap_or_else(|error| Event::Done(Err(error)));
                 let _ = tx.send(Event::Answer(ticket, Box::new(event)));

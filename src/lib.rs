@@ -7,6 +7,7 @@ pub mod locks;
 pub mod mcp;
 pub mod net;
 pub mod node;
+pub mod short;
 pub mod store;
 pub mod tui;
 

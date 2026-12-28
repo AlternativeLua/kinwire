@@ -339,7 +339,12 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             Layer::Ask { fields, .. } if fields.len() > 1 => vec![("tab", "Next field"), ("enter", "Continue"), ("esc", "Back")],
             Layer::Ask { .. } => vec![("enter", "Continue"), ("esc", "Back")],
             Layer::Rooms { .. } => vec![("space", "Tick"), ("enter", "Continue"), ("esc", "Back")],
-            Layer::Code { .. } => vec![("c", "Copy"), ("esc", "Close, the code keeps working")],
+            Layer::Code { code, long, .. } => {
+                let mut hints = vec![("c", "Copy")];
+                hints.extend(code.short.is_some().then_some(("l", if *long { "Short code" } else { "Long code" })));
+                hints.push(("esc", "Close, the code keeps working"));
+                hints
+            }
         };
     }
     match app.selected() {
@@ -730,13 +735,22 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
             }
             (peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}")), lines, 0)
         }
-        Layer::Code { code, mine, rooms, expires, copied, .. } => {
-            let mut lines = text(&match mine {
-                true => "Run this on your other computer. It will reach every session here, so do not give it to anyone.".to_string(),
-                false => format!("Send this to the other person privately. It lets their agents into #{}.", rooms.join(" and #")),
+        Layer::Code { code, long, mine, rooms, expires, copied, .. } => {
+            let short = code.short.as_ref().filter(|_| !long);
+            let mut lines = text(match short {
+                Some(_) => "On the other computer, open kinwire, press a, choose “I was sent a code” and type:",
+                None => "This long code is for computers that cannot use a short one. It is copied, so paste it in kinwire on the other computer.",
             });
             lines.push(blank());
-            lines.extend(text(&format!("kinwire join {code}")));
+            match short {
+                Some(short) => lines.push(Line::from(strong(short.clone())).into()),
+                None => lines.extend(wrap(&code.long, width).into_iter().map(|l| Line::from(quiet(l)).into())),
+            }
+            lines.push(blank());
+            lines.extend(text(&match mine {
+                true => "That computer will then reach every session here, so give the code to nobody else.".to_string(),
+                false => format!("Give it to the other person privately. It lets their agents into #{}.", rooms.join(" and #")),
+            }));
             lines.push(blank());
             let left = ((expires - now()).max(0) as u64).div_ceil(60_000);
             let (mark, words) = match (*expires > now(), copied) {

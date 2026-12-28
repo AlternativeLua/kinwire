@@ -105,6 +105,7 @@ fn full() -> Overview {
             quiet_until: 0,
         },
         room_settings: vec![],
+        last_paired: None,
         letters: vec![
             letter(50, "net@arch", "api", "Which port does the server use?", "handed"),
             letter(55, "api", "net@arch", "7777, set in config.toml", "sent"),
@@ -227,11 +228,20 @@ fn a_new_user_is_led_from_the_name_to_a_code() {
     assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::LinkRoom { invite: Some(_), .. }]));
     let next = app.on(answer(&app, Event::Linked { room: "game".into(), invite: Some(vec![]) }));
     assert!(matches!(&next[..], [Act::Invite { mine: false, rooms }] if rooms == &["game"]));
-    app.on(Event::Invited { code: format!("kinwire-{}", "A".repeat(300)), mine: false, rooms: vec!["game".into()] });
+    let code = ipc::Code { short: Some("k7f2-9qxm-4wtr".into()), long: format!("kinwire-{}", "A".repeat(300)) };
+    assert!(app.on(Event::Invited { code, mine: false, rooms: vec!["game".into()] }).is_empty());
     let text = screen(&app, 90, 30);
-    assert!(text.contains("kinwire-AAA") && text.contains("Works once, for 15 more min"), "{text}");
-    assert!(matches!(&press(&mut app, &[Char('c')])[..], [Act::Copy(line)] if line.starts_with("kinwire join kinwire-")));
+    assert!(text.contains(" k7f2-9qxm-4wtr ") && !text.contains("kinwire-AAA") && text.contains("Works once, for 15 more min"), "{text}");
+    assert!(matches!(&press(&mut app, &[Char('c')])[..], [Act::Copy(line)] if line == "kinwire join k7f2-9qxm-4wtr"));
+    assert!(matches!(&press(&mut app, &[Char('l')])[..], [Act::Copy(line)] if line.starts_with("kinwire join kinwire-AAA")));
+    assert!(screen(&app, 90, 30).contains("kinwire-AAA"));
+    assert!(press(&mut app, &[Char('l')]).is_empty());
+    // One that was paired before is noticed as well, but not something from before the code was made.
     fresh.peers.push(peer("arch", "Ben", false, true));
+    fresh.last_paired = Some(("arch".into(), now() - 60_000));
+    app.on(Event::Data(Ok(Box::new(fresh.clone()))));
+    assert!(screen(&app, 90, 30).contains("Works once"));
+    fresh.last_paired = Some(("arch".into(), now()));
     app.on(Event::Data(Ok(Box::new(fresh))));
     assert!(screen(&app, 90, 30).contains("arch belongs to Ben"));
     press(&mut app, &[Enter]);
@@ -253,7 +263,7 @@ fn joining_shows_who_asks_and_defaults_to_no() {
     press(&mut app, &[Char('a'), Down, Down, Enter]);
     write(&mut app, "nonsense");
     press(&mut app, &[Enter]);
-    assert!(screen(&app, 90, 30).contains("not a kinwire invite code"));
+    assert!(screen(&app, 90, 30).contains("not a kinwire code"));
     press(&mut app, &[Esc, Enter]);
     write(&mut app, &format!("kinwire join {}\n", invite(false).encode().unwrap()));
     press(&mut app, &[Enter]);
@@ -454,8 +464,8 @@ fn messages_open_and_codes_show_whatever_else_was_done() {
     app.on(Event::Answer(read, Box::new(Event::Letter(Box::new(letter(58, "api", "x", "read", "sent"))))));
     press(&mut app, &[Esc]);
     assert_eq!(app.busy(), Some("Making a code"));
-    app.on(Event::Answer(invite, Box::new(Event::Invited { code: "kinwire-abc".into(), mine: true, rooms: vec![] })));
-    assert!(screen(&app, 90, 30).contains("kinwire join kinwire-abc") && app.busy().is_none());
+    app.on(Event::Answer(invite, Box::new(Event::Invited { code: ipc::Code { short: Some("abcd-efgh-jkmn".into()), long: "kinwire-abc".into() }, mine: true, rooms: vec![] })));
+    assert!(screen(&app, 90, 30).contains("abcd-efgh-jkmn") && app.busy().is_none());
 }
 
 #[test]
@@ -662,4 +672,44 @@ fn a_message_on_its_way_is_not_sent_again() {
     press(&mut app, &[Char('m')]);
     let Some(Layer::Write { text, .. }) = app.layers.last() else { panic!() };
     assert!(text.text.is_empty());
+}
+
+#[test]
+fn a_short_code_is_typed_and_a_long_one_survives_messy_copying() {
+    let invite = Invite {
+        addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
+        secret: [7; 16],
+        device: "arch".into(),
+        person: "Ben".into(),
+        mine: true,
+        rooms: vec![],
+        expires: now() + 60_000,
+    };
+    let long = invite.encode().unwrap();
+    let mut app = app(full());
+    press(&mut app, &[Char('a'), Down, Down, Enter]);
+    write(&mut app, "K7F2 9qxm 4WTR");
+    assert!(matches!(&press(&mut app, &[Enter])[..], [Act::OpenCode(code)] if code == "k7f29qxm4wtr"));
+    assert!(screen(&app, 90, 30).contains("Looking for the other computer…"));
+    app.on(answer(&app, Event::Done(Err(anyhow::anyhow!("no computer was found under that code")))));
+    assert!(screen(&app, 90, 30).contains("no computer was found"));
+    press(&mut app, &[Enter]);
+    app.on(answer(&app, Event::Opened(long.clone())));
+    assert!(screen(&app, 90, 30).contains("Is this your own computer?"));
+    assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::Join(code)] if *code == long));
+
+    // As it comes out of a selection in a terminal: the command, borders, spaces and line breaks.
+    let messy: String = long.as_bytes().chunks(40).map(|part| format!("  │   {}   │\r\n", String::from_utf8_lossy(part))).collect();
+    for pasted in [messy.clone(), format!("│  kinwire join  │\n{messy}"), format!("kinwire join {long}\n")] {
+        press(&mut app, &[Char('a'), Down, Down, Enter]);
+        write(&mut app, &pasted);
+        press(&mut app, &[Enter]);
+        assert!(screen(&app, 90, 30).contains("Is this your own computer?"), "{pasted}");
+        app.layers.clear();
+    }
+
+    // Where only the long one works, it is copied at once.
+    let acts = app.on(Event::Invited { code: ipc::Code { short: None, long: long.clone() }, mine: true, rooms: vec![] });
+    assert!(matches!(&acts[..], [Act::Copy(line)] if *line == format!("kinwire join {long}")));
+    assert!(screen(&app, 90, 30).contains("✓ Copied"));
 }

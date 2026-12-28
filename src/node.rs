@@ -39,6 +39,8 @@ pub(crate) struct Inner {
     pub links: Mutex<HashMap<EndpointId, Arc<Link>>>,
     pub invites: Mutex<Vec<Invite>>,
     pub pairing: Mutex<Vec<Connection>>,
+    /// The computer that used an invite from here last, and when.
+    pub last_paired: Mutex<Option<(String, i64)>>,
     pub rates: Mutex<Rates>,
     /// Take this one before `sessions` or `store`, never after.
     pub locks: Mutex<Table>,
@@ -202,6 +204,8 @@ pub struct Overview {
     pub locks: Vec<LockView>,
     pub credits: Vec<CreditView>,
     pub settings: Settings,
+    /// The computer that used an invite from here last, and when.
+    pub last_paired: Option<(String, i64)>,
     /// Settings of single rooms that differ: room, name, value.
     pub room_settings: Vec<(String, String, String)>,
     /// Newest last, with long texts cut short.
@@ -249,6 +253,7 @@ impl Node {
             links: Mutex::default(),
             invites: Mutex::default(),
             pairing: Mutex::default(),
+            last_paired: Mutex::default(),
             rates: Mutex::default(),
             locks: Mutex::default(),
             quiet_set: Notify::new(),
@@ -1507,6 +1512,7 @@ impl Node {
             credits: self.credits()?,
             settings: self.settings()?,
             room_settings,
+            last_paired: lock(&self.0.last_paired).clone(),
             letters,
             device: self.device()?,
         })
