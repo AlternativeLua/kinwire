@@ -122,7 +122,8 @@ fn cells(width: usize, texts: Vec<(usize, Span<'static>)>) -> Vec<Span<'static>>
         if at >= width || span.content.is_empty() {
             continue;
         }
-        let end = starts.get(n + 1).map_or(width, |next| next.saturating_sub(1)).min(width);
+        // What follows closes up only when it brings its own space, as the word after a dot does.
+        let end = starts.get(n + 1).map_or(width, |next| if at + span.content.width() == *next { *next } else { next.saturating_sub(1) }).min(width);
         let text = fit(&span.content, end.saturating_sub(at));
         out.push(plain(" ".repeat(at.saturating_sub(used))));
         used = at.max(used) + text.width();
@@ -465,9 +466,9 @@ fn messages(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
             for span in state_of(l, look).into_iter().flatten() {
                 let wide = span.content.width();
                 texts.push((at, span));
-                at += wide + 1;
+                at += wide;
             }
-            texts.push((if at > text_at { at + 1 } else { at }, quiet(l.text.clone())));
+            texts.push((if at > text_at { at + 2 } else { at }, quiet(l.text.clone())));
             Item { row: Some(Row::Letter(l.seq)), left: cells(room, texts), right: Some(quiet(time)) }
         })
         .collect();
@@ -568,10 +569,7 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     let mut cursor = None;
     let (title, lines, scroll) = content(layer, app, look, inside, &mut cursor);
     let count = lines.len().min(60_000) as u16;
-    let mut height = (count + 4).min(full.height.saturating_sub(2));
-    if (full.height - height) % 2 == 1 && height > count + 3 {
-        height += 1;
-    }
+    let height = (count + 4).min(full.height.saturating_sub(2));
     let area = Rect { x: full.x + (full.width - width) / 2, y: full.y + (full.height - height) / 2, width, height }.intersection(full);
     let body = area.inner(Margin::new(4, 2));
     // Follows the cursor when a small window cannot show the whole form.

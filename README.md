@@ -7,21 +7,22 @@ other, encrypted end to end, and wake an idle session when they arrive. Files an
 others. There is no Kinwire server and no Kinwire account. Everyone stays signed in to their own Claude account.
 
 ```text
-  Kinwire    Overview   Messages   Settings                                                          mac · Ann
+  Kinwire    Overview    Messages    Settings                                                          mac · Ann
 
-  › mac               this computer                          Messages
-      api             #game         lead    Splitting th…    net@arch → api  10 min
-                                                             Which port does the server use?
-    arch              Ben             online, 24.1 ms
-      net             #game                 Reworking th…    api → net@arch  5 min
-                                                             7777, set in config.toml
-    desk              yours           offline
-                                                             api → tools@desk  2 min  waiting for that computer
-    Locked files                                             Run the benchmark when you are back
-      src/net/mod.rs        net@arch            12 min left
-      server/session.rs     api@mac             9 min left
+› mac               this computer                                    Messages
+    api             #game         lead    Splitting the server       net@arch → api                       10 min
+    menu            #game                 New main menu              Which port does the server use?
 
-  ↑↓ Move    enter Settings    a Add computer    tab Next page    ? Help    q Quit
+  arch              Ben           ● online             24 ms         api → net@arch                        5 min
+    net             #game                 Lag compensation           7777, set in config.toml
+
+  desk              yours         ○ offline
+
+  Locked files                                       free in
+    src/net                       net@arch            60 min
+    src/server/session.rs         api@mac             10 min
+
+  ↑↓ Move    enter Settings    a Add computer    tab Next page    ? Keys    q Quit
 ```
 
 > **Early version (0.2).** It works, but nobody outside the project has reviewed its security. Commands and formats may change.

@@ -318,6 +318,7 @@ fn trouble_is_said_and_can_be_fixed() {
     app.on(Event::Data(Ok(Box::new(full()))));
     assert!(screen(&app, 100, 30).contains("Not done: no room"));
     press(&mut app, &[Char('2'), Enter]);
+    assert!(screen(&app, 130, 30).contains("● waits for that computer  Run the benchmark"));
     app.on(Event::Letter(letter(1, "net@arch", "api", &"word ".repeat(2000), "handed")));
     press(&mut app, &[KeyCode::PageDown; 60]);
     assert!(screen(&app, 100, 30).contains("word"));
@@ -372,6 +373,9 @@ fn dialogs_stand_in_the_middle_with_one_left_edge() {
         let first = text.lines().position(|l| l.contains('╭')).unwrap();
         let last = text.lines().position(|l| l.contains('╰')).unwrap();
         assert!(first.abs_diff(height as usize - 1 - last) <= 1, "{text}");
+        let rows: Vec<&str> = text.lines().skip(first + 1).take(last - first - 1).collect();
+        let inside = |l: &&str| l.split('│').nth(1).unwrap_or_default().trim().is_empty();
+        assert!(rows.iter().take_while(|l| inside(l)).count() == rows.iter().rev().take_while(|l| inside(l)).count(), "{text}");
         let found = starts(&text, &["Add a computer ─", "One of mine", "I was sent"]);
         assert!(found[0].is_some() && found.windows(2).all(|w| w[0] == w[1]), "{found:?}\n{text}");
     }
