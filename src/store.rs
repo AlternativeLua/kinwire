@@ -30,6 +30,9 @@ impl Peer {
 #[derive(Debug, Clone)]
 pub struct Mail {
     pub seq: i64,
+    /// The id agents see. The sender picks `envelope.id`, so that one is never trusted to be unique.
+    pub id: String,
+    pub session: String,
     pub peer: String,
     pub incoming: bool,
     pub envelope: Envelope,
@@ -45,6 +48,18 @@ pub struct SavedSession {
     pub cwd: PathBuf,
     pub socket: Option<PathBuf>,
     pub pid: Option<i32>,
+}
+
+pub struct NewMail<'a> {
+    pub id: &'a str,
+    pub peer: &'a str,
+    pub incoming: bool,
+    pub envelope: &'a Envelope,
+    pub everyone: bool,
+    /// Whose inbox it is in, or who sent it. Empty while a room's mail has no reader.
+    pub session: &'a str,
+    pub cwd: &'a str,
+    pub state: &'a str,
 }
 
 impl Store {
@@ -66,16 +81,22 @@ impl Store {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL, socket TEXT, pid INTEGER,
                  live INTEGER NOT NULL, seen INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS mail(
-                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, peer TEXT NOT NULL, incoming INTEGER NOT NULL,
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, wire_id TEXT NOT NULL, peer TEXT NOT NULL, incoming INTEGER NOT NULL,
                  thread TEXT NOT NULL, reply_to TEXT, hop INTEGER NOT NULL, sender TEXT NOT NULL, target TEXT NOT NULL,
-                 room TEXT NOT NULL, everyone INTEGER NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL, state TEXT NOT NULL,
-                 note TEXT NOT NULL DEFAULT '', UNIQUE(id, peer, incoming, target));
+                 room TEXT NOT NULL, everyone INTEGER NOT NULL, session TEXT NOT NULL,
+                 cwd TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL, state TEXT NOT NULL,
+                 note TEXT NOT NULL DEFAULT '', UNIQUE(wire_id, peer, incoming, session));
              CREATE INDEX IF NOT EXISTS mail_open ON mail(state, incoming);",
         )?;
         let store = Self(db);
-        store.0.execute("DELETE FROM mail WHERE sent_at < ?1", [now() - KEEP_MS])?;
-        store.0.execute("DELETE FROM sessions WHERE live = 0 AND seen < ?1", [now() - KEEP_MS])?;
+        store.prune()?;
         Ok(store)
+    }
+
+    pub fn prune(&self) -> Result<()> {
+        self.0.execute("DELETE FROM mail WHERE sent_at < ?1", [now() - KEEP_MS])?;
+        self.0.execute("DELETE FROM sessions WHERE live = 0 AND seen < ?1", [now() - KEEP_MS])?;
+        Ok(())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -135,6 +156,12 @@ impl Store {
         Ok(())
     }
 
+    /// Only the address: the network side must never write back access rights it read earlier.
+    pub fn save_addr(&self, id: EndpointId, addr: &EndpointAddr) -> Result<()> {
+        self.0.execute("UPDATE peers SET addr = ?2 WHERE id = ?1", params![id.to_string(), serde_json::to_string(addr)?])?;
+        Ok(())
+    }
+
     pub fn remove_peer(&self, id: EndpointId) -> Result<()> {
         self.0.execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
         self.0.execute(
@@ -174,6 +201,12 @@ impl Store {
         Ok(())
     }
 
+    /// After `/clear` the same window goes on under a new id.
+    pub fn move_mail(&self, from: &str, to: &str) -> Result<()> {
+        self.0.execute("UPDATE OR IGNORE mail SET session = ?2 WHERE session = ?1", [from, to])?;
+        Ok(())
+    }
+
     pub fn session_name(&self, id: &str) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT name FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?)
     }
@@ -195,24 +228,29 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn add_mail(&self, peer: &str, incoming: bool, e: &Envelope, everyone: bool, state: &str) -> Result<bool> {
+    pub fn add_mail(&self, m: &NewMail) -> Result<bool> {
+        let e = m.envelope;
         let added = self.0.execute(
-            "INSERT OR IGNORE INTO mail(id, peer, incoming, thread, reply_to, hop, sender, target, room, everyone, text, sent_at, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT OR IGNORE INTO mail(id, wire_id, peer, incoming, thread, reply_to, hop, sender, target, room,
+                 everyone, session, cwd, text, sent_at, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
+                m.id,
                 e.id,
-                peer,
-                incoming,
+                m.peer,
+                m.incoming,
                 e.thread,
                 e.reply_to,
                 e.hop,
                 e.from,
                 e.to.as_deref().unwrap_or(""),
                 e.room.as_deref().unwrap_or(""),
-                everyone,
+                m.everyone,
+                m.session,
+                m.cwd,
                 e.text,
                 e.sent_at,
-                state
+                m.state
             ],
         )?;
         Ok(added > 0)
@@ -220,7 +258,7 @@ impl Store {
 
     fn mail(&self, rest: &str, params: impl rusqlite::Params) -> Result<Vec<Mail>> {
         let mut query = self.0.prepare_cached(&format!(
-            "SELECT seq, peer, incoming, id, thread, reply_to, hop, sender, target, room, text, sent_at, state, note, everyone FROM mail {rest}"
+            "SELECT seq, peer, incoming, wire_id, thread, reply_to, hop, sender, target, room, text, sent_at, state, note, everyone, id, session FROM mail {rest}"
         ))?;
         let filled = |text: String| (!text.is_empty()).then_some(text);
         let rows = query.query_map(params, |r: &Row| {
@@ -242,6 +280,8 @@ impl Store {
                 state: r.get(12)?,
                 note: r.get(13)?,
                 everyone: r.get(14)?,
+                id: r.get(15)?,
+                session: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -250,33 +290,57 @@ impl Store {
     pub fn already_received(&self, peer: &str, id: &str) -> Result<bool> {
         Ok(self
             .0
-            .query_row("SELECT 1 FROM mail WHERE id = ?1 AND peer = ?2 AND incoming = 1 LIMIT 1", [id, peer], |_| Ok(()))
+            .query_row("SELECT 1 FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1 LIMIT 1", [id, peer], |_| Ok(()))
             .optional()?
             .is_some())
     }
 
-    pub fn find(&self, id: &str) -> Result<Vec<Mail>> {
-        self.mail("WHERE id = ?1 ORDER BY seq", [id])
+    pub fn received(&self, session: &str, id: &str) -> Result<Option<Mail>> {
+        Ok(self.mail("WHERE id = ?1 AND session = ?2 AND incoming = 1 LIMIT 1", [id, session])?.pop())
+    }
+
+    pub fn sent(&self, peer: &str, wire_id: &str) -> Result<Option<Mail>> {
+        Ok(self.mail("WHERE wire_id = ?1 AND peer = ?2 AND incoming = 0 LIMIT 1", [wire_id, peer])?.pop())
+    }
+
+    pub fn note_local_sender(&self, wire_id: &str, session: &str) -> Result<()> {
+        self.0.execute("UPDATE mail SET note = ?2 WHERE wire_id = ?1 AND peer = 'local'", [wire_id, session])?;
+        Ok(())
+    }
+
+    pub fn sent_locally(&self, wire_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT note FROM mail WHERE wire_id = ?1 AND peer = 'local' LIMIT 1", [wire_id], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn waiting_from(&self, peer: &str) -> Result<usize> {
+        let count: i64 = self.0.query_row(
+            "SELECT COUNT(*) FROM mail WHERE peer = ?1 AND incoming = 1 AND state = 'waiting'",
+            [peer],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     pub fn queued(&self, peer: EndpointId) -> Result<Vec<Mail>> {
         self.mail("WHERE peer = ?1 AND incoming = 0 AND state = 'queued' ORDER BY seq LIMIT 100", [peer.to_string()])
     }
 
-    /// Room mail with no addressee goes to the first session of that room that opens.
-    pub fn waiting(&self, name: &str, room: Option<&str>) -> Result<Vec<Mail>> {
+    /// Mail for this session, for the room when nobody was there, or for a closed session of the same folder.
+    pub fn waiting(&self, session: &str, cwd: &str, room: Option<&str>) -> Result<Vec<Mail>> {
         self.mail(
-            "WHERE incoming = 1 AND state = 'waiting' AND (target = ?1 OR target = '')
-             AND (room = ?2 OR (room = '' AND target != '')) ORDER BY seq LIMIT 20",
-            [name, room.unwrap_or("")],
+            "WHERE incoming = 1 AND state = 'waiting' AND (session = ?1 OR (session = '' AND room = ?3)
+             OR (session != '' AND cwd = ?2 AND session NOT IN (SELECT id FROM sessions WHERE live = 1)))
+             ORDER BY seq LIMIT 2000",
+            [session, cwd, room.unwrap_or("")],
         )
     }
 
-    pub fn inbox(&self, name: &str, room: Option<&str>, limit: u32) -> Result<Vec<Mail>> {
-        let mut mail = self.mail(
-            "WHERE incoming = 1 AND target = ?1 AND (room = ?2 OR room = '') ORDER BY seq DESC LIMIT ?3",
-            params![name, room.unwrap_or(""), limit],
-        )?;
+    pub fn inbox(&self, session: &str, limit: u32) -> Result<Vec<Mail>> {
+        let mut mail =
+            self.mail("WHERE incoming = 1 AND session = ?1 ORDER BY seq DESC LIMIT ?2", params![session, limit])?;
         mail.reverse();
         Ok(mail)
     }
@@ -292,9 +356,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn hand_over(&self, seqs: &[i64], name: &str) -> Result<()> {
+    pub fn hand_over(&self, seqs: &[i64], session: &str, name: &str) -> Result<()> {
         for seq in seqs {
-            self.0.execute("UPDATE OR REPLACE mail SET state = 'handed', target = ?2 WHERE seq = ?1", params![seq, name])?;
+            self.0.execute(
+                "UPDATE OR REPLACE mail SET state = 'handed', session = ?2, target = ?3 WHERE seq = ?1",
+                params![seq, session, name],
+            )?;
         }
         Ok(())
     }

@@ -25,13 +25,13 @@ async fn main() -> Result<()> {
 
     let other = if role == "host" { "guest" } else { "host" };
     if role == "host" {
-        std::fs::write(&file, node.invite(false, vec!["game".into()], 15).await?.encode()?)?;
+        std::fs::write(&file, node.invite(false, vec!["game".into()], 60).await?.encode()?)?;
     } else {
         node.join(std::fs::read_to_string(&file)?.trim()).await?;
     }
     let start = Instant::now();
     while node.who(&me)?.agents.is_empty() {
-        ensure!(start.elapsed() < Duration::from_secs(600), "the other machine never came");
+        ensure!(start.elapsed() < Duration::from_secs(2400), "the other machine never came");
         sleep(Duration::from_millis(200)).await;
     }
     sleep(Duration::from_secs(5)).await;

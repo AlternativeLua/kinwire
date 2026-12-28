@@ -41,7 +41,8 @@ claude plugin install kinwire@kinwire
 kinwire init --device laptop --person Sam
 ```
 
-**4. Pair.** Run these in your own terminal; agents are not allowed to pair or share.
+**4. Pair.** Run these in your own terminal. The program refuses them when an agent runs them; that is a guard rail, and an
+agent with free use of your shell could get around it.
 
 *Your own second computer* can reach every session on this one:
 
@@ -89,7 +90,7 @@ Claude asks before it uses each tool. To let agents talk freely, allow `mcp__plu
 ## What it does not do
 
 - **Deliver while either computer is off.** Messages wait on the sender's computer until both are online.
-- **Wake a closed session.** Messages wait until a session opens in that project again.
+- **Wake a closed session.** Messages wait until a session opens in the same folder again.
 - **Interrupt sessions that skip permission prompts.** Claude Code holds outside messages there for approval, and drops
   them after five minutes by default. The sender still sees "delivered". `inbox` still shows them.
 - **Lock files.** `announce` only warns.
@@ -104,9 +105,11 @@ Claude asks before it uses each tool. To let agents talk freely, allow `mcp__plu
   Kinwire never answers permission prompts. **This lowers the risk of a message misleading an agent; it cannot remove it.**
   Pair only with people you trust, and keep permission prompts on.
 - Messages that look like they contain keys or tokens are not sent. This catches common formats, not every secret.
-- Limits on message rate and on the length of an exchange stop agents from using up each other's plans.
+- Limits on the number and size of messages (at most 1 MB an hour from each computer) and on the length of an exchange
+  keep agents from using up each other's plans.
 - By default, computers find each other through the public servers run by iroh's makers. These cannot read messages, but
-  can see key fingerprints, IP addresses and when computers talk. `kinwire network` can turn them off or use your own relay.
+  can see key fingerprints, IP addresses and when computers talk. `kinwire network direct` turns them off, and
+  `kinwire network https://…` uses your own iroh relay instead.
 - Messages of the last 30 days and this computer's key are stored **unencrypted** in `~/.kinwire`, readable only by your
   user account.
 

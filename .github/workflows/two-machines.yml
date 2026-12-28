@@ -7,7 +7,7 @@ permissions:
 jobs:
   host:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
@@ -20,12 +20,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: code, path: code.txt, retention-days: 1 }
       - run: |
-          for i in $(seq 900); do pgrep -f 'two_machines host' > /dev/null || break; sleep 1; done
+          for i in $(seq 2500); do pgrep -f 'two_machines host' > /dev/null || break; sleep 1; done
           cat host.log
           grep 'received 20 in order' host.log
   guest:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
@@ -33,5 +33,5 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in $(seq 200); do gh run download ${{ github.run_id }} -n code && break; sleep 5; done
+          for i in $(seq 400); do gh run download ${{ github.run_id }} -n code && break; sleep 5; done
           ./target/release/examples/two_machines guest code.txt

@@ -280,6 +280,8 @@ async fn peers(home: &Home) -> Result<()> {
 struct HookInput {
     session_id: String,
     cwd: PathBuf,
+    #[serde(default)]
+    reason: String,
 }
 
 /// Never fails loudly: a problem here must not get in the way of starting a session.
@@ -288,7 +290,8 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     std::io::stdin().take(1024 * 1024).read_to_string(&mut text)?;
     let input: HookInput = serde_json::from_str(&text)?;
     if event == "end" {
-        if ipc::running(home).await {
+        // After /clear and /resume the same window goes on, and the start hook follows.
+        if !matches!(input.reason.as_str(), "clear" | "resume") && ipc::running(home).await {
             ipc::call::<()>(home, &Request::Unregister { session: input.session_id }).await?;
         }
         return Ok(());

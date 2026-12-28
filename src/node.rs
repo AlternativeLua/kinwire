@@ -1,8 +1,8 @@
 use crate::deliver::{self, Sender};
-use crate::guard::{self, MAX_HOPS, Rates};
+use crate::guard::{self, Limit, MAX_HOPS, Rates};
 use crate::home::Home;
 use crate::net::{Link, Network};
-use crate::store::{LOCAL, Mail, Peer, SavedSession, Store};
+use crate::store::{LOCAL, Mail, NewMail, Peer, SavedSession, Store};
 use crate::wire::{Agent, Answer, Envelope, Invite, MAX_TEXT, new_id, now, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{Endpoint, EndpointId};
@@ -15,6 +15,12 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 
 const PACE: Duration = Duration::from_millis(1500);
+/// How much one other person's computer may put in front of agents here.
+const BYTES_PER_MINUTE: usize = 256 * 1024;
+const BYTES_PER_HOUR: usize = 1024 * 1024;
+const MAX_WAITING: usize = 200;
+const MAX_BATCH: usize = 128 * 1024;
+const MAX_FILES: usize = 20;
 const SEND_WAIT: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
@@ -203,7 +209,8 @@ impl Node {
             .map(|(name, _)| name))
     }
 
-    pub fn register(&self, caller: Caller) -> Result<Me> {
+    pub fn register(&self, mut caller: Caller) -> Result<Me> {
+        caller.cwd = caller.cwd.canonicalize().unwrap_or(caller.cwd);
         ensure!(!caller.session.is_empty(), "the session has no id");
         let room = self.room_for(&caller.cwd)?;
         let mut sessions = lock(&self.0.sessions);
@@ -217,11 +224,25 @@ impl Node {
                 let s = &mut sessions[index];
                 if s.id != caller.session && !s.earlier_ids.contains(&caller.session) {
                     let old = std::mem::replace(&mut s.id, caller.session);
-                    lock(&self.0.store).end_session(&old)?;
+                    let store = lock(&self.0.store);
+                    store.move_mail(&old, &s.id)?;
+                    store.end_session(&old)?;
                     s.earlier_ids.push(old);
                 }
+                let moved = s.room != room;
                 s.cwd = caller.cwd;
                 s.room = room;
+                if moved {
+                    s.working_on = None;
+                    s.files.clear();
+                }
+                let folder = guard::slug(&s.cwd.file_name().unwrap_or_default().to_string_lossy());
+                if moved && !sessions[index].answers_to(&folder) {
+                    let name = free_name(&folder, |n| sessions.iter().any(|s| s.answers_to(n)));
+                    let old = std::mem::replace(&mut sessions[index].name, name);
+                    sessions[index].earlier_names.push(old);
+                }
+                let s = &mut sessions[index];
                 s.pid = caller.pid.or(s.pid);
                 if caller.socket.is_some() && caller.socket != s.socket {
                     let first = s.socket.is_none();
@@ -290,7 +311,11 @@ impl Node {
         for (id, cwd) in rooms {
             let room = self.room_for(&cwd)?;
             if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == id) {
-                s.room = room;
+                if s.room != room {
+                    s.room = room;
+                    s.working_on = None;
+                    s.files.clear();
+                }
                 s.wake.notify_one();
             }
         }
@@ -367,10 +392,14 @@ impl Node {
         .unwrap_or_else(|| cwd.clone());
         let files = files
             .map(|files| {
-                ensure!(files.len() <= 50, "announce at most 50 files or folders; name the folder instead");
+                ensure!(files.len() <= MAX_FILES, "announce at most 20 files or folders; name the folder instead");
                 files.iter().map(|file| project_path(file, &cwd, &base)).collect::<Result<Vec<_>>>()
             })
             .transpose()?;
+        let words = working_on.iter().chain(files.iter().flatten()).cloned().collect::<Vec<_>>().join("\n");
+        if let Some(kind) = guard::secret_in(&words) {
+            bail!("not announced: the text looks like it contains {kind}");
+        }
         if let Some(name) = &name {
             ensure!(guard::is_slug(name), "a name can use a-z, 0-9, - and _, up to 32 characters");
         }
@@ -404,6 +433,7 @@ impl Node {
                 }
             }
         }
+        overlaps.truncate(MAX_FILES);
         Ok(overlaps)
     }
 
@@ -424,10 +454,7 @@ impl Node {
         if let Some(kind) = guard::secret_in(&text) {
             bail!("not sent: the text looks like it contains {kind}. Take it out, or ask your user to share it themselves");
         }
-        let (session, me, room, names) = self.with_session(caller, |s| {
-            let names: Vec<String> = s.earlier_names.iter().cloned().chain([s.name.clone()]).collect();
-            (s.id.clone(), s.name.clone(), s.room.clone(), names)
-        })?;
+        let (session, me, room) = self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone()))?;
 
         let mut envelope = Envelope {
             id: new_id("m"),
@@ -443,13 +470,11 @@ impl Node {
         let mut answer_to = None;
         if let Some(id) = reply_to {
             let parent = lock(&self.0.store)
-                .find(&id)?
-                .into_iter()
-                .find(|m| m.incoming && m.envelope.to.as_ref().is_some_and(|t| names.contains(t)))
+                .received(&session, &id)?
                 .with_context(|| format!("there is no message {id} in your inbox"))?;
             envelope.thread = parent.envelope.thread.clone();
             envelope.hop = parent.envelope.hop + 1;
-            envelope.reply_to = Some(id);
+            envelope.reply_to = Some(parent.envelope.id.clone());
             ensure!(
                 envelope.hop <= MAX_HOPS,
                 "not sent: this exchange has gone {MAX_HOPS} replies without a person. Tell your user where it stands and ask how to go on"
@@ -459,14 +484,16 @@ impl Node {
 
         let device = self.device()?;
         let peers = lock(&self.0.store).peers()?;
-        let mut local: Vec<String> = Vec::new();
+        let mut local: Vec<(String, String)> = Vec::new();
         let mut remote: Vec<(Peer, Envelope)> = Vec::new();
         match (to.as_deref().map(str::trim).filter(|t| !t.is_empty()), answer_to) {
             (None, None) => bail!("say who it is for: agent@computer, or #room"),
             (None, Some(parent)) => {
                 envelope.to = Some(parent.envelope.from.clone());
                 if parent.peer == LOCAL {
-                    local.push(parent.envelope.from);
+                    envelope.room = None;
+                    let from = lock(&self.0.store).sent_locally(&parent.envelope.id)?.context("that session is gone")?;
+                    local.push((from, parent.envelope.from));
                 } else {
                     let peer = peers
                         .into_iter()
@@ -474,6 +501,7 @@ impl Node {
                         .context("that computer is no longer paired")?;
                     envelope.room = parent.envelope.room;
                     ensure!(peer.mine || envelope.room == room, "this session is no longer in the room that message came from");
+                    ensure!(peer.may_use(envelope.room.as_deref()), "that room is no longer shared with {}", peer.name);
                     remote.push((peer, envelope.clone()));
                 }
             }
@@ -483,11 +511,11 @@ impl Node {
                 local = lock(&self.0.sessions)
                     .iter()
                     .filter(|s| s.room == room && s.id != session)
-                    .map(|s| s.name.clone())
+                    .map(|s| (s.id.clone(), s.name.clone()))
                     .collect();
                 remote = peers
                     .into_iter()
-                    .filter(|p| !p.paused && p.rooms.iter().any(|r| r == name))
+                    .filter(|p| !p.paused && p.may_use(Some(name)))
                     .map(|p| (p, envelope.clone()))
                     .collect();
                 ensure!(!local.is_empty() || !remote.is_empty(), "nobody else is in #{name}");
@@ -497,8 +525,10 @@ impl Node {
                 envelope.to = Some(name.clone());
                 match place {
                     None => {
-                        ensure!(name != me, "that is you");
-                        local.push(name);
+                        envelope.room = None;
+                        let id = self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?;
+                        ensure!(id != session, "that is you");
+                        local.push((id, name));
                     }
                     Some(peer) => {
                         ensure!(
@@ -519,48 +549,63 @@ impl Node {
             bail!("{} is paused; your user can resume it", peer.name);
         }
         ensure!(
-            lock(&self.0.rates).allow(&format!("out:{session}"), 20, 200),
+            lock(&self.0.rates).allow(&[Limit { key: format!("out:{session}"), cost: 1, per_minute: 20, per_hour: 200 }]),
             "not sent: too many messages in a short time. Put what you have into one message, or wait a few minutes"
         );
 
         let mut receipts = Vec::new();
-        for name in local {
+        for (id, name) in local {
             let mut e = envelope.clone();
             e.to = Some(name.clone());
-            let live = self.find_local(&name, None);
-            let known = live.is_some() || lock(&self.0.store).known_sessions(false)?.iter().any(|s| s.name == name);
-            if known {
-                e.to = Some(live.as_ref().map_or(name.clone(), |(n, _)| n.clone()));
-                lock(&self.0.store).add_mail(LOCAL, true, &e, envelope.to.is_none(), "waiting")?;
-            }
-            if let Some((_, wake)) = &live {
-                wake.notify_one();
-            }
-            receipts.push(Receipt {
-                id: e.id,
-                to: format!("{name}@{device}"),
-                result: match (live, known) {
-                    (Some(_), _) => "delivered".into(),
-                    (None, true) => "that session is closed; it gets this when it opens again".into(),
-                    (None, false) => format!("there is no agent called {name} here"),
-                },
-                ok: known,
-            });
+            let live = lock(&self.0.sessions).iter().find(|s| s.id == id).map(|s| (s.cwd.clone(), s.wake.clone()));
+            let cwd = match &live {
+                Some((cwd, _)) => cwd.clone(),
+                None => lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default(),
+            };
+            let message = new_id("m");
+            lock(&self.0.store).add_mail(&NewMail {
+                id: &message,
+                peer: LOCAL,
+                incoming: true,
+                envelope: &e,
+                everyone: envelope.to.is_none(),
+                session: &id,
+                cwd: &cwd.to_string_lossy(),
+                state: "waiting",
+            })?;
+            lock(&self.0.store).note_local_sender(&e.id, &session)?;
+            let result = match live {
+                Some((_, wake)) => {
+                    wake.notify_one();
+                    "delivered"
+                }
+                None => "that session is closed; the next one in its folder gets this",
+            };
+            receipts.push(Receipt { id: e.id, to: format!("{name}@{device}"), result: result.into(), ok: true });
         }
 
         let mut outcomes = self.0.outcomes.subscribe();
-        let mut open: Vec<(EndpointId, usize)> = Vec::new();
+        let mut open: Vec<(EndpointId, usize, bool)> = Vec::new();
         for (peer, e) in remote {
-            lock(&self.0.store).add_mail(&peer.id.to_string(), false, &e, e.to.is_none(), "queued")?;
+            lock(&self.0.store).add_mail(&NewMail {
+                id: &e.id,
+                peer: &peer.id.to_string(),
+                incoming: false,
+                envelope: &e,
+                everyone: e.to.is_none(),
+                session: &session,
+                cwd: "",
+                state: "queued",
+            })?;
             let link = self.open_link(peer.id);
             if link.live().is_some() {
-                open.push((peer.id, receipts.len()));
+                open.push((peer.id, receipts.len(), peer.mine && e.to.is_none()));
             }
             link.wake.notify_one();
             receipts.push(Receipt {
                 id: e.id,
                 to: e.to.map_or_else(|| peer.name.clone(), |agent| format!("{agent}@{}", peer.name)),
-                result: format!("{} is not reachable right now; kinwire keeps trying and delivers it when both are online", peer.name),
+                result: format!("not delivered yet; kinwire keeps trying and delivers it when {} is online", peer.name),
                 ok: true,
             });
         }
@@ -568,13 +613,18 @@ impl Node {
         while !open.is_empty() {
             match tokio::time::timeout_at(deadline, outcomes.recv()).await {
                 Ok(Ok(outcome)) if outcome.id == envelope.id => {
-                    if let Some(at) = open.iter().position(|(peer, _)| *peer == outcome.peer) {
-                        let receipt = &mut receipts[open.swap_remove(at).1];
+                    if let Some(at) = open.iter().position(|(peer, ..)| *peer == outcome.peer) {
+                        let (_, index, optional) = open.swap_remove(at);
+                        let receipt = &mut receipts[index];
                         (receipt.ok, receipt.result) = match outcome.answer {
                             Answer::Ok | Answer::Delivered => (true, "delivered".into()),
                             Answer::Stored => {
                                 (true, "reached that computer; the session is closed and gets it when it opens again".into())
                             }
+                            Answer::Later { .. } => {
+                                (true, "that computer takes no more messages right now; kinwire tries again by itself".into())
+                            }
+                            Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
                             Answer::Refused { reason } => (false, format!("refused: {reason}")),
                         };
                     }
@@ -597,7 +647,11 @@ impl Node {
             })?;
             return Ok((name.into(), Some(peer.clone())));
         }
-        let agents = self.who(caller)?.agents;
+        let (own, others): (Vec<_>, Vec<_>) = self.who(caller)?.agents.into_iter().partition(|a| a.person.is_none());
+        if let Some(other) = others.iter().find(|a| a.agent.name == to || a.address.ends_with(&format!("@{to}"))) {
+            bail!("{} belongs to another person; use the full address if you mean it", other.address);
+        }
+        let agents = own;
         let mut hits: Vec<_> = agents.iter().filter(|a| a.agent.name == to).collect();
         if hits.is_empty() {
             hits = agents.iter().filter(|a| a.address.split_once('@').is_some_and(|(_, d)| d == to)).collect();
@@ -612,11 +666,12 @@ impl Node {
         }
     }
 
-    fn find_local(&self, name: &str, room: Option<&str>) -> Option<(String, Arc<Notify>)> {
-        lock(&self.0.sessions)
-            .iter()
-            .find(|s| s.answers_to(name) && (room.is_none() || s.room.as_deref() == room))
-            .map(|s| (s.name.clone(), s.wake.clone()))
+    /// An open session by name, else a closed one.
+    fn local_session(&self, name: &str) -> Result<Option<String>> {
+        if let Some(s) = lock(&self.0.sessions).iter().find(|s| s.answers_to(name)) {
+            return Ok(Some(s.id.clone()));
+        }
+        Ok(lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.name == name).map(|s| s.id))
     }
 
     pub(crate) fn receive(&self, peer: &Peer, mut e: Envelope) -> Result<Answer> {
@@ -635,59 +690,86 @@ impl Node {
         if !peer.may_use(e.room.as_deref()) {
             return refuse("that room is not shared with you");
         }
-        if let Some(parent) = &e.reply_to
-            && let Some(ours) = lock(&self.0.store).find(parent)?.first()
-        {
-            e.hop = e.hop.max(ours.envelope.hop + 1);
+        // Only a reply to something this computer really sent may continue one of its exchanges.
+        let ours = match &e.reply_to {
+            Some(parent) => lock(&self.0.store).sent(&peer_id, parent)?,
+            None => None,
+        };
+        match ours {
+            Some(ours) => {
+                e.hop = e.hop.max(ours.envelope.hop + 1);
+                e.thread = ours.envelope.thread;
+            }
+            None => e.reply_to = None,
         }
         if e.hop > MAX_HOPS {
             return refuse("this exchange has gone on too long without a person");
         }
-        if !lock(&self.0.rates).allow(&format!("in:{peer_id}"), 30, 300) {
-            return refuse("too many messages in a short time; wait a few minutes");
-        }
-        e.sent_at = now();
-        let everyone = e.to.is_none();
 
         // A message may only land in the room it names, unless it comes from the user's own computer.
-        let scope = if peer.mine { e.room.clone() } else { Some(e.room.clone().unwrap_or_default()) };
-        if let Some(name) = e.to.clone() {
-            if let Some((current, wake)) = self.find_local(&name, scope.as_deref()) {
-                e.to = Some(current);
-                lock(&self.0.store).add_mail(&peer_id, true, &e, everyone, "waiting")?;
-                wake.notify_one();
-                return Ok(Answer::Delivered);
-            }
+        let fits = |room: &Option<String>| (peer.mine && e.room.is_none()) || *room == e.room;
+        let everyone = e.to.is_none();
+        let mut targets: Vec<(String, String, PathBuf, Option<Arc<Notify>>)> = lock(&self.0.sessions)
+            .iter()
+            .filter(|s| fits(&s.room) && e.to.as_deref().is_none_or(|name| s.answers_to(name)))
+            .map(|s| (s.id.clone(), s.name.clone(), s.cwd.clone(), Some(s.wake.clone())))
+            .collect();
+        let live = !targets.is_empty();
+        if let (false, Some(name)) = (live, &e.to) {
             let known = lock(&self.0.store).known_sessions(false)?;
-            for s in known.into_iter().filter(|s| s.name == name) {
-                if scope.is_none() || self.room_for(&s.cwd)? == scope {
-                    lock(&self.0.store).add_mail(&peer_id, true, &e, everyone, "waiting")?;
-                    return Ok(Answer::Stored);
+            for s in known.into_iter().filter(|s| s.name == *name) {
+                if fits(&self.room_for(&s.cwd)?) {
+                    targets.push((s.id, s.name, s.cwd, None));
+                    break;
                 }
             }
-            return refuse("there is no agent with that name here");
-        }
-        let Some(room) = e.room.clone() else {
-            return refuse("the message has no addressee");
-        };
-        let present: Vec<_> = lock(&self.0.sessions)
-            .iter()
-            .filter(|s| s.room.as_ref() == Some(&room))
-            .map(|s| (s.name.clone(), s.wake.clone()))
-            .collect();
-        if present.is_empty() {
-            if !lock(&self.0.store).rooms()?.iter().any(|(name, _)| *name == room) {
+            if targets.is_empty() {
+                return refuse("there is no agent with that name here");
+            }
+        } else if !live {
+            let Some(room) = &e.room else {
+                return refuse("the message has no addressee");
+            };
+            if !lock(&self.0.store).rooms()?.iter().any(|(name, _)| name == room) {
                 return refuse("that room is not linked to a folder here yet");
             }
-            lock(&self.0.store).add_mail(&peer_id, true, &e, everyone, "waiting")?;
-            return Ok(Answer::Stored);
+            targets.push((String::new(), String::new(), PathBuf::new(), None));
         }
-        for (name, wake) in present {
-            e.to = Some(name);
-            lock(&self.0.store).add_mail(&peer_id, true, &e, everyone, "waiting")?;
-            wake.notify_one();
+
+        if lock(&self.0.store).waiting_from(&peer_id)? >= MAX_WAITING {
+            return Ok(Answer::Later { seconds: 600 });
         }
-        Ok(Answer::Delivered)
+        let limits = [
+            Limit { key: format!("in:{peer_id}"), cost: targets.len(), per_minute: 30, per_hour: 300 },
+            Limit {
+                key: format!("bytes:{peer_id}"),
+                cost: targets.len() * e.text.len(),
+                per_minute: BYTES_PER_MINUTE,
+                per_hour: BYTES_PER_HOUR,
+            },
+        ];
+        if !lock(&self.0.rates).allow(&limits) {
+            return Ok(Answer::Later { seconds: 20 });
+        }
+        e.sent_at = now();
+        let id = new_id("m");
+        for (session, name, cwd, wake) in targets {
+            e.to = Some(name).filter(|n| !n.is_empty());
+            lock(&self.0.store).add_mail(&NewMail {
+                id: &id,
+                peer: &peer_id,
+                incoming: true,
+                envelope: &e,
+                everyone,
+                session: &session,
+                cwd: &cwd.to_string_lossy(),
+                state: "waiting",
+            })?;
+            if let Some(wake) = wake {
+                wake.notify_one();
+            }
+        }
+        Ok(if live { Answer::Delivered } else { Answer::Stored })
     }
 
     fn sender_of(&self, mail: &Mail) -> Result<Option<Sender>> {
@@ -708,9 +790,9 @@ impl Node {
                 let state = lock(&self.0.sessions)
                     .iter()
                     .find(|s| Arc::ptr_eq(&s.wake, &wake))
-                    .map(|s| (s.name.clone(), s.room.clone(), s.socket.clone()));
-                let Some((name, room, Some(socket))) = state else { return };
-                match self.deliver_batch(&name, room.as_deref(), &socket).await {
+                    .map(|s| (s.saved(), s.room.clone()));
+                let Some((SavedSession { id, name, cwd, socket: Some(socket), .. }, room)) = state else { return };
+                match self.deliver_batch(&id, &name, &cwd, room.as_deref(), &socket).await {
                     Ok(0) => break,
                     Ok(_) => tokio::time::sleep(PACE).await,
                     Err(error) => {
@@ -726,14 +808,43 @@ impl Node {
         }
     }
 
-    async fn deliver_batch(&self, name: &str, room: Option<&str>, socket: &Path) -> Result<usize> {
-        let mail = lock(&self.0.store).waiting(name, room)?;
+    /// What may be shown now. Access is checked again here, because it can change while mail waits.
+    fn due(&self, session: &str, cwd: &Path, room: Option<&str>) -> Result<Vec<Mail>> {
+        let store = lock(&self.0.store);
+        let peers = store.peers()?;
+        let mut size = 0;
+        Ok(store
+            .waiting(session, &cwd.to_string_lossy(), room)?
+            .into_iter()
+            .filter(|m| {
+                let place = m.envelope.room.as_deref();
+                m.peer == LOCAL
+                    || peers.iter().any(|p| {
+                        p.id.to_string() == m.peer && !p.paused && p.may_use(place) && (p.mine || place == room)
+                    })
+            })
+            .take(20)
+            .take_while(|m| {
+                let first = size == 0;
+                size += m.envelope.text.len();
+                first || size <= MAX_BATCH
+            })
+            .collect())
+    }
+
+    async fn deliver_batch(
+        &self,
+        session: &str,
+        name: &str,
+        cwd: &Path,
+        room: Option<&str>,
+        socket: &Path,
+    ) -> Result<usize> {
+        let mail = self.due(session, cwd, room)?;
         let here = self.device()?;
         let mut parts = Vec::new();
-        let mut seqs = Vec::new();
         let mut from = String::new();
         for m in &mail {
-            seqs.push(m.seq);
             if let Some(sender) = self.sender_of(m)? {
                 if from.is_empty() {
                     from = deliver::address(&m.envelope.from, &sender, &here);
@@ -747,7 +858,8 @@ impl Node {
             }
             deliver::post(socket, &from, &parts.join("\n\n")).await?;
         }
-        lock(&self.0.store).hand_over(&seqs, name)?;
+        let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
+        lock(&self.0.store).hand_over(&seqs, session, name)?;
         Ok(seqs.len())
     }
 
@@ -765,7 +877,7 @@ impl Node {
             false => (e.from, format!("{target}@{other}")),
         };
         Ok(Letter {
-            id: e.id,
+            id: mail.id,
             from,
             person: sender.filter(|s| !s.mine && mail.incoming).map(|s| s.person),
             to,
@@ -774,21 +886,19 @@ impl Node {
             text: guard::clean(&e.text),
             sent_at: e.sent_at,
             state: mail.state,
-            note: mail.note,
+            note: if mail.peer == LOCAL { String::new() } else { mail.note },
             incoming: mail.incoming,
         })
     }
 
     pub fn inbox(&self, caller: &Caller, limit: u32) -> Result<Vec<Letter>> {
-        let (name, room, wakes) =
-            self.with_session(caller, |s| (s.name.clone(), s.room.clone(), s.socket.is_some()))?;
-        if !wakes {
-            let store = lock(&self.0.store);
-            let seqs: Vec<i64> = store.waiting(&name, room.as_deref())?.iter().map(|m| m.seq).collect();
-            store.hand_over(&seqs, &name)?;
+        let (session, room) = self.with_session(caller, |s| (s.saved(), s.room.clone()))?;
+        if session.socket.is_none() {
+            let seqs: Vec<i64> = self.due(&session.id, &session.cwd, room.as_deref())?.iter().map(|m| m.seq).collect();
+            lock(&self.0.store).hand_over(&seqs, &session.id, &session.name)?;
         }
-        let mail = lock(&self.0.store).inbox(&name, room.as_deref(), limit.clamp(1, 50))?;
-        mail.into_iter().map(|m| self.letter(m)).collect()
+        let mail = lock(&self.0.store).inbox(&session.id, limit.clamp(1, 50))?;
+        mail.into_iter().filter(|m| m.state == "handed").map(|m| self.letter(m)).collect()
     }
 
     pub fn log(&self, limit: u32) -> Result<Vec<Letter>> {
@@ -853,6 +963,7 @@ impl Node {
                 self.presence_changed();
             }
             self.expire_invites();
+            let _ = lock(&self.0.store).prune();
         }
     }
 }
@@ -861,7 +972,7 @@ pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_string();
     }
-    let short = &base[..base.len().min(28)];
+    let short = base[..base.len().min(28)].trim_end_matches('-');
     (2..).map(|n| format!("{short}-{n}")).find(|name| !taken(name)).expect("numbers do not run out")
 }
 
@@ -879,7 +990,7 @@ fn project_path(file: &str, cwd: &Path, base: &Path) -> Result<String> {
     }
     let inside = full.strip_prefix(&base).ok().with_context(|| format!("{file} is outside this project"))?;
     let text = inside.to_string_lossy();
-    Ok(if text.is_empty() { ".".into() } else { guard::one_line(&text, 200) })
+    Ok(if text.is_empty() { ".".into() } else { guard::file_name(&text) })
 }
 
 fn overlap(a: &str, b: &str) -> bool {
@@ -910,6 +1021,8 @@ mod tests {
     #[test]
     fn names_get_numbers() {
         assert_eq!(free_name("api", |_| false), "api");
+        let long = "abcdefghijklmnopqrstuvwxyz0-xyz";
+        assert!(guard::is_slug(&free_name(long, |n| n == long)));
         assert_eq!(free_name("api", |n| n == "api" || n == "api-2"), "api-3");
     }
 }

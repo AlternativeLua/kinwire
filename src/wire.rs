@@ -24,6 +24,8 @@ pub enum Answer {
     Ok,
     Delivered,
     Stored,
+    /// Not now, but the sender should keep it and try again.
+    Later { seconds: u64 },
     Refused { reason: String },
 }
 

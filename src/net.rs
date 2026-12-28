@@ -11,12 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const DIAL_WAIT: Duration = Duration::from_secs(12);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+const PAIR_WAIT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: usize = 3;
+const MAX_AGENTS: usize = 30;
+const MAX_FILES: usize = 20;
 const NOT_PAIRED: u32 = 403;
 
 #[derive(Debug, Clone)]
@@ -25,6 +29,7 @@ pub enum Network {
     Public,
     /// Only addresses learned while pairing: same network, VPN or Tailscale. Contacts no third party.
     Direct,
+    /// Like `Direct`, plus the user's own relay for computers with no direct path.
     Relay(RelayUrl),
 }
 
@@ -43,7 +48,7 @@ impl Network {
             let builder = match self {
                 Self::Public => Endpoint::builder(presets::N0),
                 Self::Direct => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-                Self::Relay(url) => Endpoint::builder(presets::N0).relay_mode(RelayMode::custom([url.clone()])),
+                Self::Relay(url) => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([url.clone()])),
             };
             let transport = QuicTransportConfig::builder()
                 .max_concurrent_bidi_streams(VarInt::from_u32(16))
@@ -204,12 +209,13 @@ impl Node {
                 continue;
             };
             match self.work(&link, &peer, &conn).await {
-                Ok(()) => {
+                Ok(again) => {
                     pause = Duration::from_millis(500);
                     *lock(&link.problem) = None;
                     tokio::select! {
                         _ = link.wake.notified() => {}
                         _ = conn.closed() => {}
+                        _ = tokio::time::sleep(again.unwrap_or(Duration::MAX)), if again.is_some() => {}
                     }
                 }
                 Err(error) => {
@@ -226,8 +232,8 @@ impl Node {
         }
     }
 
-    /// Sends what is due: who is here, then queued messages in order.
-    async fn work(&self, link: &Link, peer: &Peer, conn: &Connection) -> Result<()> {
+    /// Sends what is due: who is here, then queued messages in order. Returns when to try again if some must wait.
+    async fn work(&self, link: &Link, peer: &Peer, conn: &Connection) -> Result<Option<Duration>> {
         if link.hello_due.swap(false, Ordering::Relaxed) {
             let hello = Frame::Hello { agents: self.visible_to(peer), addr: Some(self.0.endpoint.addr()) };
             if let Err(error) = ask(conn, &hello).await {
@@ -238,27 +244,43 @@ impl Node {
         loop {
             let queued = lock(&self.0.store).queued(peer.id)?;
             if queued.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             for mail in queued {
-                let answer = ask(conn, &Frame::Message(mail.envelope.clone())).await?;
-                let (state, note) = match &answer {
-                    Answer::Refused { reason } => ("refused", guard::one_line(reason, 200)),
-                    Answer::Stored => ("stored", String::new()),
-                    _ => ("sent", String::new()),
+                // Access may have been taken away while the message was waiting.
+                let Some(now) = self.known(peer.id).filter(|p| !p.paused) else { return Ok(None) };
+                let answer = if now.may_use(mail.envelope.room.as_deref()) {
+                    ask(conn, &Frame::Message(mail.envelope.clone())).await?
+                } else {
+                    Answer::Refused { reason: "that room is no longer shared".into() }
                 };
-                lock(&self.0.store).settle(mail.seq, state, &note)?;
                 let answer = match answer {
-                    Answer::Refused { .. } => Answer::Refused { reason: note },
+                    Answer::Refused { reason } => Answer::Refused { reason: guard::one_line(&reason, 200) },
                     other => other,
                 };
-                let _ = self.0.outcomes.send(Outcome { id: mail.envelope.id, peer: peer.id, answer });
+                match &answer {
+                    Answer::Later { .. } => {}
+                    Answer::Refused { reason } => lock(&self.0.store).settle(mail.seq, "refused", reason)?,
+                    Answer::Stored => lock(&self.0.store).settle(mail.seq, "stored", "")?,
+                    _ => lock(&self.0.store).settle(mail.seq, "sent", "")?,
+                }
+                let _ = self.0.outcomes.send(Outcome { id: mail.envelope.id, peer: peer.id, answer: answer.clone() });
+                if let Answer::Later { seconds } = answer {
+                    return Ok(Some(Duration::from_secs(seconds.clamp(5, 900))));
+                }
             }
         }
     }
 
     fn adopt(&self, link: &Arc<Link>, conn: Connection) {
-        lock(&link.conns).push(conn.clone());
+        {
+            let mut conns = lock(&link.conns);
+            conns.retain(|c| c.close_reason().is_none());
+            conns.push(conn.clone());
+            while conns.len() > MAX_CONNECTIONS {
+                conns.remove(0).close(VarInt::from_u32(0), b"too many connections");
+            }
+        }
         link.hello_due.store(true, Ordering::Relaxed);
         link.wake.notify_one();
         let (node, link) = (self.clone(), link.clone());
@@ -279,30 +301,32 @@ impl Node {
 
     fn answer(&self, link: &Link, bytes: &[u8]) -> Answer {
         let refuse = |reason: &str| Answer::Refused { reason: reason.into() };
+        let frame = serde_json::from_slice(bytes);
+        // Read after the slow part, so that a computer removed meanwhile is already unknown here.
         let Some(peer) = self.known(link.peer).filter(|p| !p.paused) else {
-            return refuse("not paired");
+            return Answer::Later { seconds: 60 };
         };
-        match serde_json::from_slice(bytes) {
+        match frame {
             Ok(Frame::Ping) => Answer::Ok,
             Ok(Frame::Message(envelope)) => self.receive(&peer, envelope).unwrap_or_else(|error| {
                 tracing::error!("could not take a message: {error:#}");
-                refuse("something went wrong on the other computer")
+                Answer::Later { seconds: 60 }
             }),
             Ok(Frame::Hello { agents, addr }) => {
                 let agents = agents
                     .into_iter()
-                    .take(100)
+                    .take(MAX_AGENTS)
                     .filter(|a| guard::is_slug(&a.name) && peer.may_use(a.room.as_deref()))
                     .filter(|a| a.room.as_deref().is_none_or(guard::is_slug))
                     .map(|a| Agent {
                         working_on: a.working_on.map(|t| guard::one_line(&t, 200)),
-                        files: a.files.iter().take(50).map(|f| guard::one_line(f, 200)).collect(),
+                        files: a.files.iter().take(MAX_FILES).map(|f| guard::file_name(f)).collect(),
                         ..a
                     })
                     .collect();
                 *lock(&link.agents) = Some(agents);
                 if let Some(addr) = addr.filter(|a| a.id == peer.id && !a.is_empty() && a.addrs.len() <= 32 && *a != peer.addr) {
-                    let _ = lock(&self.0.store).save_peer(&Peer { addr, ..peer });
+                    let _ = lock(&self.0.store).save_addr(peer.id, &addr);
                 }
                 Answer::Ok
             }
@@ -311,26 +335,30 @@ impl Node {
     }
 
     pub(crate) async fn accept_loop(self) {
-        let handshakes = Arc::new(Semaphore::new(32));
+        let handshakes = Arc::new(Semaphore::new(128));
+        let pairings = Arc::new(Semaphore::new(16));
         while let Some(incoming) = self.0.endpoint.accept().await {
             let Ok(permit) = handshakes.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
             };
-            let node = self.clone();
+            let (node, pairings) = (self.clone(), pairings.clone());
             tokio::spawn(async move {
-                let _permit = permit;
-                if let Err(error) = node.welcome(incoming).await {
+                if let Err(error) = node.welcome(incoming, permit, pairings).await {
                     tracing::debug!("incoming connection: {error:#}");
                 }
             });
         }
     }
 
-    async fn welcome(&self, incoming: Incoming) -> Result<()> {
-        let conn = timeout(DIAL_WAIT, incoming).await??;
+    async fn welcome(&self, incoming: Incoming, handshake: OwnedSemaphorePermit, pairings: Arc<Semaphore>) -> Result<()> {
+        let conn = timeout(PAIR_WAIT, incoming).await??;
+        drop(handshake);
         match conn.alpn() {
-            PAIR => timeout(DIAL_WAIT, self.pair_as_host(conn)).await?,
+            PAIR => {
+                let _permit = pairings.try_acquire_owned().context("too many are pairing at once")?;
+                self.pair_as_host(conn).await
+            }
             _ => {
                 if self.known(conn.remote_id()).is_none_or(|p| p.paused) {
                     conn.close(VarInt::from_u32(NOT_PAIRED), b"not paired");
@@ -381,8 +409,11 @@ impl Node {
     }
 
     async fn pair_as_host(&self, conn: Connection) -> Result<()> {
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let request: PairRequest = postcard::from_bytes(&recv.read_to_end(8 * 1024).await?)?;
+        let (mut send, request) = timeout(PAIR_WAIT, async {
+            let (send, mut recv) = conn.accept_bi().await?;
+            anyhow::Ok((send, postcard::from_bytes::<PairRequest>(&recv.read_to_end(8 * 1024).await?)?))
+        })
+        .await??;
         let invite = {
             let mut invites = lock(&self.0.invites);
             invites
@@ -498,7 +529,9 @@ impl Node {
     }
 
     pub fn change_peer(&self, name: &str, change: PeerChange) -> Result<()> {
-        let peers = lock(&self.0.store).peers()?;
+        let here = self.device()?;
+        let store = lock(&self.0.store);
+        let peers = store.peers()?;
         let mut peer = peers
             .iter()
             .find(|p| p.name == name)
@@ -507,7 +540,8 @@ impl Node {
         let link = self.link(peer.id);
         match change {
             PeerChange::Remove => {
-                lock(&self.0.store).remove_peer(peer.id)?;
+                store.remove_peer(peer.id)?;
+                drop(store);
                 lock(&self.0.links).remove(&peer.id);
                 if let Some(link) = link {
                     link.closed.store(true, Ordering::Relaxed);
@@ -519,7 +553,7 @@ impl Node {
             PeerChange::Resume => peer.paused = false,
             PeerChange::Rename(new) => {
                 ensure!(guard::is_slug(&new), "a computer name can use a-z, 0-9, - and _, up to 32 characters");
-                ensure!(new != self.device()? && !peers.iter().any(|p| p.name == new), "{new} is already taken");
+                ensure!(new != here && !peers.iter().any(|p| p.name == new), "{new} is already taken");
                 peer.name = new;
             }
             PeerChange::Rooms(rooms) => {
@@ -528,7 +562,11 @@ impl Node {
                 peer.rooms = rooms;
             }
         }
-        lock(&self.0.store).save_peer(&peer)?;
+        store.save_peer(&peer)?;
+        drop(store);
+        for s in lock(&self.0.sessions).iter() {
+            s.wake.notify_one();
+        }
         if let Some(link) = link {
             if peer.paused {
                 link.close(b"not paired");
