@@ -149,6 +149,21 @@ pub async fn running(home: &Home) -> bool {
     UnixStream::connect(home.socket()).await.is_ok()
 }
 
+/// Files the caller left open would otherwise stay open in the background program, and whoever waits on them would hang.
+fn keep_files_private() {
+    let open: Vec<i32> = std::fs::read_dir("/dev/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > 2)
+        .collect();
+    for fd in open {
+        // SAFETY: only a flag is set; a number that is no longer open gives an error, which is ignored.
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+        let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
+    }
+}
+
 /// Starts the background program if needed, with a bare environment so it keeps nothing of the session that started it.
 pub async fn ensure_running(home: &Home) -> Result<()> {
     if running(home).await {
@@ -162,6 +177,7 @@ pub async fn ensure_running(home: &Home) -> Result<()> {
             command.env(key, value);
         }
     }
+    keep_files_private();
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).process_group(0).spawn()?;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(50)).await;

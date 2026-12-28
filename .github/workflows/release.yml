@@ -1,0 +1,27 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --locked --release
+      - run: |
+          tar -C target/release -czf kinwire-${{ matrix.name }}.tar.gz kinwire
+          shasum -a 256 kinwire-${{ matrix.name }}.tar.gz > kinwire-${{ matrix.name }}.tar.gz.sha256
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --prerelease --title "$GITHUB_REF_NAME" --notes "Early version. See the README for setup and limits." || true
+          gh release upload "$GITHUB_REF_NAME" kinwire-${{ matrix.name }}.tar.gz* --clobber

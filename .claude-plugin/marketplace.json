@@ -1,6 +1,9 @@
 {
   "name": "kinwire",
-  "owner": { "name": "AlternativeLua" },
+  "description": "Kinwire: a private line between coding agents",
+  "owner": {
+    "name": "AlternativeLua"
+  },
   "plugins": [
     {
       "name": "kinwire",

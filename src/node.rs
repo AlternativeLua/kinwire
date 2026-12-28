@@ -767,7 +767,7 @@ impl Node {
         Ok(Letter {
             id: e.id,
             from,
-            person: sender.filter(|s| !s.mine).map(|s| s.person),
+            person: sender.filter(|s| !s.mine && mail.incoming).map(|s| s.person),
             to,
             room: e.room,
             reply_to: e.reply_to,
