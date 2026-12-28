@@ -179,8 +179,13 @@ impl Store {
         Ok(saved.map(Level::from).or(peer.mine.then_some(Level::Lead)))
     }
 
-    pub fn save_trust(&self, peer: EndpointId, level: Level) -> Result<()> {
-        self.0.execute("INSERT OR REPLACE INTO trust VALUES (?1, ?2)", params![peer.to_string(), u8::from(level)])?;
+    pub fn save_trust(&self, peer: EndpointId, level: Option<Level>) -> Result<()> {
+        match level {
+            Some(level) => {
+                self.0.execute("INSERT OR REPLACE INTO trust VALUES (?1, ?2)", params![peer.to_string(), u8::from(level)])?
+            }
+            None => self.0.execute("DELETE FROM trust WHERE peer = ?1", [peer.to_string()])?,
+        };
         Ok(())
     }
 
@@ -309,7 +314,6 @@ impl Store {
     pub fn move_mail(&self, from: &str, to: &str) -> Result<()> {
         self.0.execute("UPDATE OR IGNORE mail SET session = ?2 WHERE session = ?1", [from, to])?;
         self.0.execute("UPDATE mail SET note = ?2 WHERE note = ?1 AND peer = 'local'", [from, to])?;
-        self.0.execute("UPDATE OR REPLACE levels SET session = ?2 WHERE session = ?1", [from, to])?;
         Ok(())
     }
 

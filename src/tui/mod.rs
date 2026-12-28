@@ -82,6 +82,7 @@ pub enum Act {
     Network(String),
     Read(i64),
     SetLevel(String, Level),
+    SetTrust(String, Option<Level>),
     Name { device: String, person: String },
     Copy(String),
     Start,
@@ -96,6 +97,8 @@ pub enum Event {
     Joined(Paired),
     Github(Credit),
     Letter(Letter),
+    /// An answer to work the person waits for, with the number it was started under.
+    Answer(u64, Box<Event>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -168,8 +171,8 @@ pub enum Choice {
 pub enum Layer {
     Help,
     Note { title: String, text: String },
-    Menu { title: String, text: String, items: Vec<(String, Choice)>, at: usize },
-    Ask { form: Form, title: &'static str, hint: String, fields: Vec<Field>, at: usize, problem: String },
+    Menu { title: String, text: String, items: Vec<(String, Choice)>, at: usize, chosen: Option<usize> },
+    Ask { form: Form, title: &'static str, hint: String, fields: Vec<Field>, at: usize, problem: String, sent: bool },
     Rooms { items: Vec<(String, bool)>, at: usize, peer: Option<String> },
     Code { code: String, mine: bool, rooms: Vec<String>, expires: i64, before: Vec<String>, copied: bool },
     Paired { name: String, person: String },
@@ -184,10 +187,14 @@ pub struct App {
     pub place: [usize; 3],
     pub layers: Vec<Layer>,
     pub toast: Option<(bool, String, Instant)>,
-    pub busy: Option<&'static str>,
+    /// What the person waits for, and its number. Escape gives up waiting, and a late answer then changes nothing on screen.
+    pub busy: Option<(&'static str, u64)>,
+    started: u64,
     pub quit: bool,
     pub color: bool,
     welcomed: bool,
+    /// What was typed in forms that were left with escape.
+    begun: Vec<(Form, Vec<Field>)>,
 }
 
 impl App {
@@ -201,9 +208,11 @@ impl App {
             layers: Vec::new(),
             toast: None,
             busy: None,
+            started: 0,
             quit: false,
             color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
             welcomed: false,
+            begun: Vec::new(),
         }
     }
 
@@ -228,7 +237,11 @@ impl App {
             Tab::Settings => {
                 let mut rows = vec![Set::Device, Set::Person, Set::Network];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
-                rows.extend([Set::AddRoom, Set::Level, Set::Locks, Set::LockMinutes, Set::Coauthor, Set::CoauthorHours, Set::Me]);
+                rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
+                rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
+                rows.push(Set::Coauthor);
+                rows.extend((d.settings.coauthor == "helped").then_some(Set::CoauthorHours));
+                rows.push(Set::Me);
                 rows.extend(d.credits.iter().map(|c| Set::Credit(c.computer.clone())));
                 rows.into_iter().map(Row::Set).collect()
             }
@@ -243,6 +256,9 @@ impl App {
     fn settle(&mut self) {
         let rows = self.rows();
         let tab = self.tab as usize;
+        if self.row[tab].is_some() && self.row[tab].as_ref() == rows.get(self.place[tab]) {
+            return;
+        }
         if let Some(at) = self.row[tab].as_ref().and_then(|row| rows.iter().position(|r| r == row)) {
             self.place[tab] = at;
             return;
@@ -266,11 +282,47 @@ impl App {
         self.toast = Some((good, text.into(), Instant::now()));
     }
 
+    fn begin(&mut self, act: Act) -> Vec<Act> {
+        self.started += 1;
+        self.busy = waiting_for(&act).map(|text| (text, self.started));
+        vec![act]
+    }
+
+    /// The number an act was started under, or 0 when nobody waits for it.
+    pub fn ticket(&self, act: &Act) -> u64 {
+        if waiting_for(act).is_some() { self.started } else { 0 }
+    }
+
+    fn late(&mut self, event: Event) {
+        match event {
+            Event::Done(Ok(text)) => self.say(true, text.replace('\n', " ")),
+            Event::Done(Err(error)) => self.say(false, format!("{error:#}")),
+            Event::Joined(paired) => self.say(true, format!("Paired with {} after all", paired.name)),
+            Event::Linked { room, .. } => self.say(true, format!("Sessions in that folder are now in #{room}")),
+            _ => {}
+        }
+    }
+
     pub fn on(&mut self, event: Event) -> Vec<Act> {
         match event {
+            Event::Answer(number, event) => {
+                if number > 0 && self.busy.is_none_or(|(_, waiting)| waiting != number) {
+                    self.late(*event);
+                    return Vec::new();
+                }
+                if number > 0 {
+                    self.busy = None;
+                }
+                return self.on(*event);
+            }
             Event::Input(Input::Key(key)) if key.kind != KeyEventKind::Release => return self.key(key),
             Event::Input(Input::Paste(text)) => {
-                if let Some(Layer::Ask { fields, at, .. }) = self.layers.last_mut() {
+                if let Some(Layer::Ask { form, fields, at, problem, .. }) = self.layers.last_mut() {
+                    problem.clear();
+                    // A code is pasted whole, in place of one that did not work.
+                    if *form == Form::Join {
+                        fields[*at] = Field::new("Code", "");
+                    }
                     fields[*at].insert(&text);
                 }
             }
@@ -283,7 +335,6 @@ impl App {
                 self.problem = Some(format!("{error:#}"));
             }
             Event::Done(result) => {
-                self.busy = None;
                 match result {
                     Ok(text) if text.contains('\n') => {
                         let (title, text) = text.split_once('\n').unwrap_or_default();
@@ -293,48 +344,44 @@ impl App {
                     Err(error) => {
                         let text = format!("{error:#}");
                         match self.layers.last_mut() {
-                            Some(Layer::Ask { problem, .. }) => *problem = text,
+                            Some(Layer::Ask { problem, sent: true, .. }) => *problem = text,
                             _ => self.say(false, text),
                         }
                     }
                 }
             }
             Event::Invited { code, mine, rooms } => {
-                self.busy = None;
-                self.layers.clear();
                 let before = self.data.iter().flat_map(|d| &d.peers).map(|p| p.fingerprint.clone()).collect();
                 let expires = now() + INVITE_MINUTES * 60_000;
-                self.layers.push(Layer::Code { code, mine, rooms, expires, before, copied: false });
+                // Below whatever was opened meanwhile, so nothing being typed is lost.
+                self.layers.insert(0, Layer::Code { code, mine, rooms, expires, before, copied: false });
             }
             Event::Linked { room, then_invite } => {
-                self.busy = None;
                 self.layers.pop();
                 if then_invite {
                     self.layers.clear();
-                    self.busy = Some("Making a code");
-                    return vec![Act::Invite { mine: false, rooms: vec![room] }];
+                    return self.begin(Act::Invite { mine: false, rooms: vec![room] });
                 }
                 self.say(true, format!("Sessions in that folder are now in #{room}"));
             }
             Event::Joined(paired) => {
-                self.busy = None;
-                self.layers.clear();
-                self.layers.push(Layer::Paired { name: paired.name, person: if paired.mine { String::new() } else { paired.person } });
-                for room in paired.unlinked_rooms.into_iter().rev() {
-                    self.layers.push(folder_for(room));
-                }
+                let person = if paired.mine { String::new() } else { paired.person };
+                let mut layers = vec![Layer::Paired { name: paired.name, person }];
+                layers.extend(paired.unlinked_rooms.into_iter().rev().map(folder_for));
+                self.layers.splice(0..0, layers);
             }
             Event::Github(credit) => {
-                self.busy = None;
                 self.layers.pop();
                 self.layers.push(Layer::Menu {
+                    chosen: None,
                     title: "Share this name?".into(),
                     text: format!(
                         "{} <{}>\n\nPeople you are paired with see it, and it becomes public in commits they push. \
-                         It is GitHub's private address for your account, not your real one.",
+                         It is GitHub’s private address for your account, not your real one.",
                         credit.name, credit.email
                     ),
                     items: vec![
+                        ("No".into(), Choice::Close),
                         ("Share it".into(), Choice::Do(Act::Call(Request::SetCredit { credit: Some(credit) }, "Shared. Each person still agrees on their side".into()))),
                     ],
                     at: 0,
@@ -363,6 +410,18 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) -> Vec<Act> {
+        let before = self.layers.len();
+        let acts = self.press(key);
+        if self.layers.len() > before
+            && let Some(Layer::Ask { form, fields, .. }) = self.layers.last_mut()
+            && let Some(at) = self.begun.iter().position(|(known, _)| known == form)
+        {
+            *fields = self.begun.remove(at).1;
+        }
+        acts
+    }
+
+    fn press(&mut self, key: KeyEvent) -> Vec<Act> {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
             return Vec::new();
@@ -371,8 +430,7 @@ impl App {
             return self.layer_key(key);
         }
         if self.problem.is_some() && key.code == KeyCode::Char('s') {
-            self.busy = Some("Starting");
-            return vec![Act::Start];
+            return self.begin(Act::Start);
         }
         match key.code {
             KeyCode::Char('q') => self.quit = true,
@@ -409,11 +467,12 @@ impl App {
             false => Layer::Rooms { items: rooms.into_iter().map(|(name, _)| (name, false)).collect(), at: 0, peer: None },
         };
         Layer::Menu {
+            chosen: None,
             title: "Add a computer".into(),
             text: String::new(),
             items: vec![
                 ("One of mine: it can reach every session here".into(), Choice::Do(Act::Invite { mine: true, rooms: vec![] })),
-                ("Someone else's: it can reach the rooms I pick".into(), Choice::Open(Box::new(share))),
+                ("Someone else’s: it can reach the rooms I pick".into(), Choice::Open(Box::new(share))),
                 ("I was sent a code".into(), Choice::Open(Box::new(ask(Form::Join, "Join with a code", "Paste the whole line you were sent.", vec![Field::new("Code", "")])))),
             ],
             at: 0,
@@ -441,16 +500,17 @@ impl App {
                     rooms.extend(p.rooms.iter().filter(|r| !d.rooms.iter().any(|(n, _)| n == *r)).map(|r| (r.clone(), true)));
                     items.push(("Choose shared rooms".into(), Choice::Open(Box::new(Layer::Rooms { items: rooms, at: 0, peer: Some(name.clone()) }))));
                 }
-                items.push(("Choose how much say its agents have".into(), Choice::Open(Box::new(levels(name, p.trust, Some((&p.person, p.mine)))))));
+                items.push(("Choose how much say its agents have".into(), Choice::Open(Box::new(trust_menu(name, &p.person, p.mine, p.trust)))));
                 items.push(("Rename".into(), Choice::Open(Box::new(ask(Form::Rename(name.clone()), "Rename", "Only you see this name.", vec![Field::new("Name", name)])))));
                 items.push(("Unpair".into(), Choice::Open(Box::new(Layer::Menu {
+                    chosen: None,
                     title: format!("Unpair {name}?"),
                     text: "Messages that are still waiting are dropped. To connect again, you need a new code.".into(),
                     items: vec![("Keep it".into(), Choice::Close), ("Unpair".into(), call(PeerChange::Remove, format!("{name} is no longer paired")))],
                     at: 0,
                 }))));
                 let whose = if p.mine { "One of your computers".into() } else { format!("{}, shares #{}", p.person, p.rooms.join(" #")) };
-                Layer::Menu { title: name.clone(), text: format!("{whose}. Key {}", p.fingerprint), items, at: 0 }
+                Layer::Menu { title: name.clone(), text: format!("{whose}. Key {}", p.fingerprint), items, at: 0, chosen: None }
             }
             Some(Row::Agent(address)) => {
                 let Some(a) = d.agents.iter().find(|a| a.address == *address) else { return Vec::new() };
@@ -463,10 +523,7 @@ impl App {
                 }
                 let here = address.ends_with(&format!("@{}", d.device));
                 match here {
-                    true => match levels(address, a.agent.level, None) {
-                        Layer::Menu { title, items, at, .. } => Layer::Menu { title, text, items, at },
-                        other => other,
-                    },
+                    true => level_menu(address, text, a.agent.level),
                     false => {
                         text.push_str(&format!("\n\nIts say here: {}. That is set on its own computer, up to what you allow the computer.", a.agent.level.name()));
                         Layer::Note { title: address.clone(), text }
@@ -483,13 +540,13 @@ impl App {
                     true => ("Release it", format!("{} is free", l.path)),
                     false => {
                         text.push_str("\n\nThe lock stays on their side, so agree with them before both of you change the file.");
-                        ("Let my agents edit it anyway", format!("Agents here may edit {}", l.path))
+                        ("Let my agents edit it anyway", format!("Agents here may edit {} for the next hour or more", l.path))
                     }
                 };
                 if l.ignored {
                     Layer::Note { title: l.path.clone(), text: format!("{text}\n\nYou already let agents here edit it.") }
                 } else {
-                    Layer::Menu { title: l.path.clone(), text, items: vec![(label.into(), Choice::Do(Act::Call(Request::BreakLock { id: id.clone() }, done)))], at: 0 }
+                    Layer::Menu { title: l.path.clone(), text, items: vec![(label.into(), Choice::Do(Act::Call(Request::BreakLock { id: id.clone() }, done)))], at: 0, chosen: None }
                 }
             }
             None => return Vec::new(),
@@ -532,7 +589,7 @@ impl App {
             Set::Credit(computer) => {
                 let Some(c) = d.credits.iter().find(|c| c.computer == computer) else { return Vec::new() };
                 let done = if c.allowed { format!("Your commits no longer name {}", c.credit.name) } else { format!("Your commits may now name {}", c.credit.name) };
-                return vec![Act::Call(Request::AllowCredit { computer, allowed: !c.allowed }, done)];
+                return vec![Act::Call(Request::AllowCredit { computer, credit: c.credit.clone(), allowed: !c.allowed }, done)];
             }
             Set::Device => ask(Form::Device, "Name this computer", "Others see it in addresses such as api@laptop. Computers that know it already keep the old name.", vec![Field::new("Name", &d.device)]),
             Set::Person => ask(Form::Person, "Your name", "Shown to people you pair with.", vec![Field::new("Name", &d.person)]),
@@ -540,6 +597,7 @@ impl App {
             Set::Room(name) => {
                 let folder = d.rooms.iter().find(|(n, _)| *n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
                 Layer::Menu {
+                    chosen: None,
                     title: format!("#{name}"),
                     text: folder,
                     items: vec![("Unlink the folder".into(), Choice::Do(Act::RemoveRoom(name)))],
@@ -551,9 +609,10 @@ impl App {
                 if s.credit.is_some() {
                     items.push(("Stop sharing it".into(), Choice::Do(Act::Call(Request::SetCredit { credit: None }, "Others can no longer name you in new commits".into()))));
                 }
-                Layer::Menu { title: "How others name you in commits".into(), text: view::me_name(s), items, at: 0 }
+                Layer::Menu { title: "How others name you in commits".into(), text: view::me_name(s), items, at: 0, chosen: None }
             }
             Set::Network => Layer::Menu {
+                chosen: Some(match s.network.as_str() { "public" => 0, "direct" => 1, _ => 2 }),
                 title: "How computers find each other".into(),
                 text: "Changing this restarts the background program. Set the same on both computers before pairing.".into(),
                 items: vec![
@@ -574,10 +633,14 @@ impl App {
 
     fn layer_key(&mut self, key: KeyEvent) -> Vec<Act> {
         if key.code == KeyCode::Esc {
-            self.layers.pop();
+            if let Some(Layer::Ask { form, fields, .. }) = self.layers.pop() {
+                self.begun.retain(|(known, _)| *known != form);
+                self.begun.push((form, fields));
+            }
             self.busy = None;
             return Vec::new();
         }
+        let waiting = self.busy.is_some();
         let Some(top) = self.layers.last_mut() else { return Vec::new() };
         match top {
             Layer::Help | Layer::Note { .. } | Layer::Paired { .. } => {
@@ -602,8 +665,7 @@ impl App {
                     Choice::Open(layer) => self.layers.push(*layer),
                     Choice::Do(act) => {
                         self.layers.clear();
-                        self.busy = waiting_for(&act);
-                        return vec![act];
+                        return self.begin(act);
                     }
                 },
                 _ => {}
@@ -633,8 +695,7 @@ impl App {
                         None => Act::Invite { mine: false, rooms: if rooms.is_empty() { vec![items[*at].0.clone()] } else { rooms } },
                     };
                     self.layers.clear();
-                    self.busy = waiting_for(&act);
-                    return vec![act];
+                    return self.begin(act);
                 }
                 _ => {}
             },
@@ -642,7 +703,8 @@ impl App {
                 KeyCode::Up | KeyCode::BackTab => *at = at.saturating_sub(1),
                 KeyCode::Down | KeyCode::Tab => *at = (*at + 1).min(fields.len() - 1),
                 KeyCode::Enter if *at + 1 < fields.len() => *at += 1,
-                KeyCode::Enter => return self.submit(),
+                KeyCode::Enter if !waiting => return self.submit(),
+                KeyCode::Enter => {}
                 _ => {
                     problem.clear();
                     fields[*at].key(key);
@@ -653,7 +715,7 @@ impl App {
     }
 
     fn submit(&mut self) -> Vec<Act> {
-        let Some(Layer::Ask { form, fields, problem, .. }) = self.layers.last_mut() else { return Vec::new() };
+        let Some(Layer::Ask { form, fields, problem, sent, .. }) = self.layers.last_mut() else { return Vec::new() };
         let values: Vec<String> = fields.iter().map(Field::value).collect();
         if values.iter().any(String::is_empty) {
             *problem = "This cannot be empty".into();
@@ -700,11 +762,12 @@ impl App {
             Ok(act) => {
                 // Forms whose answer may be refused stay open, so nothing typed is lost.
                 let stays = matches!(act, Act::LinkRoom { .. } | Act::FindGithub(_) | Act::Network(_));
-                if !stays {
+                if stays {
+                    *sent = true;
+                } else {
                     self.layers.pop();
                 }
-                self.busy = waiting_for(&act);
-                vec![act]
+                self.begin(act)
             }
         }
     }
@@ -722,12 +785,15 @@ fn waiting_for(act: &Act) -> Option<&'static str> {
         Act::Join(_) => Some("Connecting to the other computer"),
         Act::FindGithub(_) => Some("Asking GitHub"),
         Act::Network(_) => Some("Restarting"),
+        Act::LinkRoom { .. } => Some("Linking the folder"),
+        Act::Read(_) => Some("Opening"),
+        Act::Start => Some("Starting"),
         _ => None,
     }
 }
 
 fn ask(form: Form, title: &'static str, hint: &str, fields: Vec<Field>) -> Layer {
-    Layer::Ask { form, title, hint: hint.into(), fields, at: 0, problem: String::new() }
+    Layer::Ask { form, title, hint: hint.into(), fields, at: 0, problem: String::new(), sent: false }
 }
 
 fn welcome() -> Layer {
@@ -765,43 +831,45 @@ fn folder_for(room: String) -> Layer {
         fields: vec![Field::new("Folder", &here().display().to_string())],
         at: 0,
         problem: String::new(),
+        sent: false,
     }
 }
 
-/// `whose` is the person and whether it is the user's own, when `who` is a computer.
-fn levels(who: &str, current: Level, whose: Option<(&str, bool)>) -> Layer {
-    let agent = whose.is_none();
-    let guest = whose.filter(|(_, mine)| !mine).map(|(person, _)| person.to_string());
-    let labels = match agent {
-        true => ["Lead: decides how shared work is split and done", "Member: level with the others", "Helper: follows leads and members"],
-        false => ["As much as their user gives them, up to lead", "Members at most", "Always helpers"],
+fn level_menu(address: &str, text: String, current: Level) -> Layer {
+    let session = address.split('@').next().unwrap_or_default();
+    let options = [
+        (Level::Lead, "Lead: decides how shared work is split and done"),
+        (Level::Member, "Member: level with the others"),
+        (Level::Helper, "Helper: follows leads and members"),
+    ];
+    let at = options.iter().position(|(level, _)| *level == current).unwrap_or(1);
+    let items = options.map(|(level, label)| (label.to_string(), Choice::Do(Act::SetLevel(session.into(), level)))).into();
+    Layer::Menu { title: address.into(), text, items, at, chosen: Some(at) }
+}
+
+fn trust_menu(computer: &str, person: &str, mine: bool, current: Option<Level>) -> Layer {
+    let set = |level: Option<Level>| Choice::Do(Act::SetTrust(computer.into(), level));
+    let sure = |level: Level| match mine {
+        true => set(Some(level)),
+        false => Choice::Open(Box::new(Layer::Menu {
+            chosen: None,
+            title: format!("Give agents of {person} more say?"),
+            text: crate::node::more_say(person, level),
+            items: vec![("No, keep it as it is".into(), Choice::Close), ("Allow it".into(), set(Some(level)))],
+            at: 0,
+        })),
     };
-    let items = [Level::Lead, Level::Member, Level::Helper]
-        .into_iter()
-        .zip(labels)
-        .map(|(level, label)| {
-            let act = Choice::Do(Act::SetLevel(who.into(), level));
-            let choice = match (&guest, level) {
-                (Some(person), Level::Lead) => Choice::Open(Box::new(Layer::Menu {
-                    title: format!("Let {person} pick a lead?"),
-                    text: "Agents they make a lead could decide what your agents do in the shared rooms, and take over their file locks. \
-                           They still could not approve anything for you."
-                        .into(),
-                    items: vec![("No, keep it as it is".into(), Choice::Close), ("Allow it".into(), act)],
-                    at: 0,
-                })),
-                _ => act,
-            };
-            (label.to_string(), choice)
-        })
-        .collect();
-    let at = match current {
-        Level::Lead => 0,
-        Level::Member => 1,
-        Level::Helper => 2,
-    };
-    let text = if agent { "" } else { "The most say agents of this computer can have over yours." };
-    Layer::Menu { title: who.into(), text: text.into(), items, at }
+    let mut options = vec![
+        (Some(Level::Lead), "Up to lead, as their user decides", sure(Level::Lead)),
+        (Some(Level::Member), "Up to member: more say than helpers here", sure(Level::Member)),
+        (Some(Level::Helper), "Always helpers", set(Some(Level::Helper))),
+    ];
+    if !mine {
+        options.insert(0, (None, "Never more say than mine (usual)", set(None)));
+    }
+    let at = options.iter().position(|(level, ..)| *level == current).unwrap_or(0);
+    let items = options.into_iter().map(|(_, label, choice)| (label.to_string(), choice)).collect();
+    Layer::Menu { title: computer.into(), text: "How much say its agents can have here.".into(), items, at, chosen: Some(at) }
 }
 
 fn join_question(invite: &Invite, code: String) -> Layer {
@@ -822,7 +890,12 @@ fn join_question(invite: &Invite, code: String) -> Layer {
             "Pair",
         ),
     };
-    Layer::Menu { title, text, items: vec![("No".into(), Choice::Close), (yes.into(), Choice::Do(Act::Join(code)))], at: 0 }
+    Layer::Menu { title, text, items: vec![("No".into(), Choice::Close), (yes.into(), Choice::Do(Act::Join(code)))], at: 0, chosen: None }
+}
+
+fn sentence(text: String) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn copy(text: &str) {
@@ -912,10 +985,9 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             Ok(Event::Letter(letter.context("that message is gone")?))
         }
         Act::SetLevel(who, level) => {
-            let text: String = ipc::call(home, &Request::SetLevel { who, level }).await?;
-            let mut chars = text.chars();
-            done(chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default())
+            done(sentence(ipc::call(home, &Request::SetLevel { session: who, level }).await?))
         }
+        Act::SetTrust(computer, level) => done(sentence(ipc::call(home, &Request::SetTrust { computer, level }).await?)),
         Act::Name { device, person } => {
             configure("device", &device).await?;
             configure("person", &person).await?;
@@ -948,6 +1020,8 @@ pub async fn open(home: Home) -> Result<()> {
     // Reading keys blocks, so it has a thread of its own, which ends with the program.
     std::thread::spawn(move || while event::read().is_ok_and(|input| keys.send(Event::Input(input)).is_ok()) {});
     let mut app = App::new();
+    // Quitting must not leave a change half done, such as a restart.
+    let mut finishing = tokio::task::JoinSet::new();
     fetch(&home, &tx);
     let mut fetching = true;
     let mut tick = tokio::time::interval(REFRESH);
@@ -972,14 +1046,19 @@ pub async fn open(home: Home) -> Result<()> {
             }
         };
         let Some(event) = event else { break Ok(()) };
-        let changed = matches!(event, Event::Done(_) | Event::Linked { .. } | Event::Joined(_));
+        let changed = matches!(event, Event::Answer(..));
         fetching &= !matches!(event, Event::Data(_));
         for act in app.on(event) {
-            let (home, tx) = (home.clone(), tx.clone());
-            tokio::spawn(async move {
+            let (home, tx, ticket) = (home.clone(), tx.clone(), app.ticket(&act));
+            let must_finish = !matches!(act, Act::Join(_) | Act::FindGithub(_) | Act::Invite { .. } | Act::Read(_));
+            let work = async move {
                 let event = perform(&home, act).await.unwrap_or_else(|error| Event::Done(Err(error)));
-                let _ = tx.send(event);
-            });
+                let _ = tx.send(Event::Answer(ticket, Box::new(event)));
+            };
+            match must_finish {
+                true => drop(finishing.spawn(work)),
+                false => drop(tokio::spawn(work)),
+            }
         }
         if changed && !fetching {
             fetching = true;
@@ -988,6 +1067,7 @@ pub async fn open(home: Home) -> Result<()> {
     };
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
+    let _ = tokio::time::timeout(Duration::from_secs(15), async { while finishing.join_next().await.is_some() {} }).await;
     result
 }
 

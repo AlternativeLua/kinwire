@@ -13,7 +13,7 @@ fn peer(name: &str, person: &str, mine: bool, online: bool) -> PeerStatus {
         person: person.into(),
         mine,
         rooms: if mine { vec![] } else { vec!["game".into()] },
-        trust: Level::Member,
+        trust: mine.then_some(Level::Lead),
         paused: false,
         online,
         agents: 1,
@@ -125,6 +125,11 @@ fn press(app: &mut App, keys: &[KeyCode]) -> Vec<Act> {
     keys.iter().flat_map(|k| app.on(Event::Input(Input::Key(KeyEvent::new(*k, KeyModifiers::NONE))))).collect()
 }
 
+/// The answer to what the person is waiting for.
+fn answer(app: &App, event: Event) -> Event {
+    Event::Answer(app.busy.expect("nothing is waited for").1, Box::new(event))
+}
+
 fn write(app: &mut App, text: &str) {
     app.on(Event::Input(Input::Paste(text.into())));
 }
@@ -136,7 +141,7 @@ fn the_overview_shows_everything_at_once() {
     let app = app(full());
     for (width, height) in [(130, 30), (80, 34)] {
         let text = screen(&app, width, height);
-        for part in ["› mac", "this computer", "api", "lead", "arch", "Ben", "online, 24.1 ms", "desk", "offline", "Locked files", "src/net/mod.rs", "12 min left", "session.rs", "7777", "waiting for that computer"] {
+        for part in ["› mac", "this computer", "api", "lead", "arch", "Ben", "● online", "24 ms", "desk", "○ offline", "Locked files", "free in", "src/net/mod.rs", "12 min", "session.rs", "7777", "● waits for that computer"] {
             assert!(text.contains(part), "{width} wide, no {part}:\n{text}");
         }
     }
@@ -207,7 +212,7 @@ fn a_new_user_is_led_from_the_name_to_a_code() {
     press(&mut app, &[Char('a'), Down, Enter]);
     assert!(screen(&app, 90, 30).contains("Link a project folder"));
     assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::LinkRoom { then_invite: true, .. }]));
-    let next = app.on(Event::Linked { room: "game".into(), then_invite: true });
+    let next = app.on(answer(&app, Event::Linked { room: "game".into(), then_invite: true }));
     assert!(matches!(&next[..], [Act::Invite { mine: false, rooms }] if rooms == &["game"]));
     app.on(Event::Invited { code: format!("kinwire-{}", "A".repeat(300)), mine: false, rooms: vec!["game".into()] });
     let text = screen(&app, 90, 30);
@@ -258,10 +263,20 @@ fn risky_choices_start_on_the_safe_answer() {
     press(&mut app, &[Down, Down, Down, Down, Enter]);
     assert!(screen(&app, 90, 30).contains("› Keep it"));
     assert!(press(&mut app, &[Enter]).is_empty());
-    press(&mut app, &[KeyCode::Up, KeyCode::Up, Enter, KeyCode::Up, Enter]);
+    press(&mut app, &[KeyCode::Up, KeyCode::Up, Enter]);
     let text = screen(&app, 90, 30);
-    assert!(text.contains("Let Ben pick a lead?") && text.contains("› No, keep it"), "{text}");
-    assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::SetLevel(who, Level::Lead)] if who == "arch"));
+    assert!(text.contains("Never more say than mine (usual)") && text.contains("✓"), "{text}");
+    for (down, level) in [(1, Level::Lead), (2, Level::Member)] {
+        press(&mut app, &vec![Down; down]);
+        press(&mut app, &[Enter]);
+        let text = screen(&app, 90, 30);
+        assert!(text.contains("Give agents of Ben more say?") && text.contains("› No, keep it"), "{text}");
+        if level == Level::Member {
+            assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::SetTrust(who, Some(Level::Member))] if who == "arch"));
+        } else {
+            press(&mut app, &[Enter, KeyCode::Up]);
+        }
+    }
 }
 
 #[test]
@@ -269,7 +284,7 @@ fn settings_change_in_place() {
     let mut app = app(full());
     press(&mut app, &[Char('3')]);
     let text = screen(&app, 100, 34);
-    for part in ["Your name", "#game", "File locks", "Automatic", "Others name me as", "Not shared", "Ben (arch)", "Not named, as 7+ben@"] {
+    for part in ["Your name", "#game", "File locks", "Automatic", "Others name me as", "Not shared", "Ben on arch", "not named, as 7+ben@"] {
         assert!(text.contains(part), "no {part}:\n{text}");
     }
     let mut change = |row: Set, keys: &[KeyCode]| {
@@ -286,9 +301,10 @@ fn settings_change_in_place() {
     change(Set::Me, &[Enter, Enter]);
     write(&mut app, "ben");
     assert!(matches!(&press(&mut app, &[Enter])[..], [Act::FindGithub(name)] if name == "ben"));
-    app.on(Event::Done(Err(anyhow::anyhow!("GitHub has no account called ben"))));
+    app.on(answer(&app, Event::Done(Err(anyhow::anyhow!("GitHub has no account called ben")))));
     assert!(screen(&app, 100, 34).contains("no account called ben"));
-    app.on(Event::Github(Credit { name: "Ann".into(), email: "1+ann@users.noreply.github.com".into() }));
+    press(&mut app, &[Enter]);
+    app.on(answer(&app, Event::Github(Credit { name: "Ann".into(), email: "1+ann@users.noreply.github.com".into() })));
     assert!(screen(&app, 100, 34).contains("Share this name?"));
 }
 
@@ -296,9 +312,9 @@ fn settings_change_in_place() {
 fn trouble_is_said_and_can_be_fixed() {
     let mut app = app(full());
     app.on(Event::Data(Err(anyhow::anyhow!("kinwire is not running"))));
-    assert!(screen(&app, 100, 30).contains("Not connected: kinwire is not running. Press s"));
+    assert!(screen(&app, 100, 30).contains("! kinwire is not running. Press s"));
     assert!(matches!(press(&mut app, &[Char('s')])[..], [Act::Start]));
-    app.on(Event::Done(Err(anyhow::anyhow!("no room"))));
+    app.on(answer(&app, Event::Done(Err(anyhow::anyhow!("no room")))));
     app.on(Event::Data(Ok(Box::new(full()))));
     assert!(screen(&app, 100, 30).contains("Not done: no room"));
     press(&mut app, &[Char('2'), Enter]);
@@ -307,4 +323,94 @@ fn trouble_is_said_and_can_be_fixed() {
     assert!(screen(&app, 100, 30).contains("word"));
     press(&mut app, &[Esc, Char('q')]);
     assert!(app.quit);
+}
+
+/// The columns at which texts start, over all lines from `top` to `end`.
+fn starts(text: &str, wanted: &[&str]) -> Vec<Option<usize>> {
+    wanted.iter().map(|w| text.lines().find_map(|l| l.find(w).map(|at| l[..at].chars().count()))).collect()
+}
+
+#[test]
+fn everything_stands_on_the_same_lines() {
+    let mut app = app(full());
+    app.on(Event::Done(Ok("Changed something".into())));
+    for (width, height) in [(130, 32), (80, 34)] {
+        let text = screen(&app, width, height);
+        let at = |wanted: &[&str]| {
+            let found = starts(&text, wanted);
+            assert!(found.windows(2).all(|w| w[0] == w[1] && w[0].is_some()), "{wanted:?} at {found:?}:\n{text}");
+            found[0].unwrap()
+        };
+        assert_eq!(at(&["Kinwire", "mac   ", "arch   ", "desk   ", "Locked files", "Changed something", "↑↓ Move"]), 2);
+        assert_eq!(at(&["api ", "web ", "net ", "src/net/mod.rs"]), 4);
+        assert_eq!(at(&["this computer", "Ben", "yours", "#game", "#site"]), 20);
+        assert_eq!(at(&["● online", "○ offline", "lead"]), 34);
+        assert_eq!(at(&["›", "✓"]), 0);
+        let end = |wanted: &str| text.lines().find_map(|l| l.find(wanted).map(|at| l[..at].chars().count() + wanted.chars().count())).unwrap();
+        assert!(["24 ms", "free in", "12 min"].windows(2).all(|w| end(w[0]) == end(w[1])), "{text}");
+    }
+    let before = |app: &App| starts(&screen(app, 100, 40), &["mac", "Automatic", "Off", "Not shared"]);
+    app.go(Tab::Settings);
+    let still = before(&app);
+    assert_eq!(still[1..], [Some(28); 3]);
+    app.row[2] = Some(Row::Set(Set::Locks));
+    app.settle();
+    let text = screen(&app, 100, 40);
+    assert!(text.contains("‹ Automatic ›") && before(&app) == still, "a value moved:\n{text}");
+}
+
+#[test]
+fn dialogs_stand_in_the_middle_with_one_left_edge() {
+    let mut app = app(full());
+    press(&mut app, &[Char('a')]);
+    for (width, height) in [(90, 30), (91, 31), (120, 40)] {
+        let text = screen(&app, width, height);
+        let line = |mark: char| text.lines().find(|l| l.contains(mark)).unwrap().chars().collect::<Vec<_>>();
+        let top = line('╭');
+        let (left, right) = (top.iter().position(|c| *c == '╭').unwrap(), top.iter().position(|c| *c == '╮').unwrap());
+        assert_eq!(left, width as usize - 1 - right, "{text}");
+        let first = text.lines().position(|l| l.contains('╭')).unwrap();
+        let last = text.lines().position(|l| l.contains('╰')).unwrap();
+        assert!(first.abs_diff(height as usize - 1 - last) <= 1, "{text}");
+        let found = starts(&text, &["Add a computer ─", "One of mine", "I was sent"]);
+        assert!(found[0].is_some() && found.windows(2).all(|w| w[0] == w[1]), "{found:?}\n{text}");
+    }
+}
+
+#[test]
+fn a_late_answer_changes_nothing_on_screen() {
+    let mut app = app(full());
+    app.go(Tab::Settings);
+    app.row[2] = Some(Row::Set(Set::Me));
+    app.settle();
+    press(&mut app, &[Enter, Enter]);
+    write(&mut app, "ann");
+    assert_eq!(press(&mut app, &[Enter]).len(), 1);
+    assert!(press(&mut app, &[Enter]).is_empty(), "a second press while waiting");
+    let late = answer(&app, Event::Github(Credit { name: "Ann".into(), email: "1+ann@users.noreply.github.com".into() }));
+    press(&mut app, &[Esc, Esc]);
+    app.row[2] = Some(Row::Set(Set::Person));
+    app.settle();
+    press(&mut app, &[Enter]);
+    app.on(late);
+    assert!(matches!(app.layers.last(), Some(Layer::Ask { form: Form::Person, .. })));
+    assert!(press(&mut app, &[Char(' '), Char('S')]).is_empty());
+
+    // What was typed is still there after leaving the form.
+    write(&mut app, "am");
+    press(&mut app, &[Esc, Enter]);
+    assert!(screen(&app, 90, 30).contains("Ann Sam"));
+}
+
+#[test]
+fn rows_that_look_the_same_do_not_hold_the_cursor() {
+    let mut twice = full();
+    for _ in 0..5 {
+        twice.agents.insert(0, agent("api@mac", "game", Level::Member, ""));
+    }
+    let mut app = app(twice.clone());
+    press(&mut app, &[Down; 5]);
+    app.on(Event::Data(Ok(Box::new(twice))));
+    press(&mut app, &[Down; 2]);
+    assert_eq!(app.selected(), Some(&Row::Agent("web@mac".into())));
 }

@@ -1,5 +1,4 @@
 use super::{App, Field, Layer, Row, Set, Tab};
-use crate::mcp;
 use crate::node::{Letter, Overview, Settings};
 use crate::wire::{Level, now};
 use ratatui::Frame;
@@ -9,7 +8,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// The terminal's own colours, so it fits light and dark themes alike.
+/// Where all text begins. What marks a line hangs in this margin, so it never moves the text.
+const EDGE: u16 = 2;
+/// The lines everything on the overview stands on.
+const INDENT: usize = 2;
+const SECOND: usize = 18;
+const THIRD: usize = 32;
+const FOURTH: usize = 40;
+const VALUE: usize = 26;
+
+/// The terminal's own colours, so it fits light and dark themes alike. The accent is for focus only.
 #[derive(Clone, Copy)]
 struct Look {
     color: bool,
@@ -20,7 +28,7 @@ impl Look {
         if self.color { Style::new().fg(color) } else { Style::new() }
     }
     fn accent(self) -> Style {
-        self.tint(Color::Cyan).add_modifier(Modifier::BOLD)
+        self.tint(Color::Magenta)
     }
     fn good(self) -> Style {
         self.tint(Color::Green)
@@ -33,10 +41,26 @@ impl Look {
     }
 }
 
+const PLAIN: Style = Style::new();
 const QUIET: Style = Style::new().add_modifier(Modifier::DIM);
 const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
 
-type Item = (Option<Row>, Line<'static>);
+/// One line of a list: what it is about, its text from the left edge, and what ends at the right edge.
+struct Item {
+    row: Option<Row>,
+    left: Vec<Span<'static>>,
+    right: Option<Span<'static>>,
+}
+
+impl Item {
+    fn gap() -> Self {
+        Self { row: None, left: Vec::new(), right: None }
+    }
+
+    fn heading(text: &str) -> Self {
+        Self { row: None, left: vec![strong(text)], right: None }
+    }
+}
 
 fn plain(text: impl Into<String>) -> Span<'static> {
     Span::raw(text.into())
@@ -70,10 +94,46 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
-fn column(text: &str, width: usize) -> String {
-    let text = fit(text, width.saturating_sub(1));
-    let gap = width.saturating_sub(text.width());
-    text + &" ".repeat(gap)
+/// Paths are cut in the middle, so the name of the file and its ending stay.
+fn middle(path: &str, width: usize) -> String {
+    if path.width() <= width {
+        return path.to_string();
+    }
+    let end = width.saturating_sub(1) * 2 / 3;
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 0;
+    for c in path.chars().rev() {
+        used += c.width().unwrap_or(0);
+        if used > end {
+            break;
+        }
+        kept.push(c);
+    }
+    let start = fit(path, width.saturating_sub(kept.iter().map(|c| c.width().unwrap_or(0)).sum()));
+    start.chars().chain(kept.into_iter().rev()).collect()
+}
+
+/// Puts each text at its own column and cuts it before the next one.
+fn cells(width: usize, texts: Vec<(usize, Span<'static>)>) -> Vec<Span<'static>> {
+    let starts: Vec<usize> = texts.iter().map(|(at, _)| *at).collect();
+    let mut out = Vec::new();
+    let mut used = 0;
+    for (n, (at, span)) in texts.into_iter().enumerate() {
+        if at >= width || span.content.is_empty() {
+            continue;
+        }
+        let end = starts.get(n + 1).map_or(width, |next| next.saturating_sub(1)).min(width);
+        let text = fit(&span.content, end.saturating_sub(at));
+        out.push(plain(" ".repeat(at.saturating_sub(used))));
+        used = at.max(used) + text.width();
+        out.push(Span::styled(text, span.style));
+    }
+    out
+}
+
+/// A state is a dot in its colour and a word.
+fn state(dot: &'static str, color: Style, word: impl Into<String>) -> Vec<Span<'static>> {
+    vec![Span::styled(dot, color), quiet(format!(" {}", word.into()))]
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -139,63 +199,77 @@ fn network_name(mode: &str) -> String {
 
 pub fn draw(app: &App, frame: &mut Frame) {
     let look = Look { color: app.color };
-    let area = frame.area().inner(Margin::new(2, 0));
+    let full = frame.area();
+    let edge = u16::from(full.height >= 24);
+    let area = full.inner(Margin::new(EDGE, edge));
+    // Space gets smaller from outside to inside: the page, its parts, then groups.
+    let part = if full.height >= 30 { 2 } else { 1 };
     let [head, _, body, status, foot] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(part),
         Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(part),
         Constraint::Length(1),
     ])
     .areas(area);
-    header(app, look, frame, head);
+    header(app, frame, head);
     match &app.data {
         Some(data) => match app.tab {
-            Tab::Overview => overview(app, data, look, frame, body),
+            Tab::Overview => overview(app, data, look, frame, body, part),
             Tab::Messages => messages(app, data, look, frame, body),
             Tab::Settings => settings(app, data, look, frame, body),
         },
         None if app.problem.is_none() => frame.render_widget(quiet("Connecting to the background program…"), body),
         None => {}
     }
-    let line = match (&app.problem, app.busy, &app.toast) {
-        (Some(problem), ..) => Line::from(vec![Span::styled("Not connected: ", look.bad()), plain(problem.clone()), quiet(". Press s to start kinwire")]),
-        (_, Some(busy), _) => Line::from(quiet(format!("{busy}…"))),
-        (_, _, Some((good, text, _))) if !text.is_empty() => {
-            let style = if *good { look.good() } else { look.bad() };
-            Line::from(Span::styled(if *good { text.clone() } else { format!("Not done: {text}") }, style))
-        }
-        _ => Line::default(),
+    let status = Rect { y: status.y + status.height.saturating_sub(1), height: status.height.min(1), ..status };
+    let (mark, text) = match (&app.problem, app.busy, &app.toast) {
+        (Some(problem), ..) => (Span::styled("!", look.bad()), format!("{problem}. Press s to start it")),
+        (_, Some((busy, _)), _) => (plain(""), format!("{busy}…")),
+        (_, _, Some((true, text, _))) if !text.is_empty() => (Span::styled("✓", look.good()), text.clone()),
+        (_, _, Some((false, text, _))) => (Span::styled("!", look.bad()), format!("Not done: {text}")),
+        _ => (plain(""), String::new()),
     };
-    frame.render_widget(line, status);
+    if !text.is_empty() {
+        hang(mark, frame, status);
+        frame.render_widget(plain(fit(&text, status.width as usize)), status);
+    }
     frame.render_widget(keys(hints(app)), foot);
     if let Some(layer) = app.layers.last() {
         for part in [head, body, status] {
+            let part = Rect { x: full.x, width: full.width, ..part };
             frame.buffer_mut().set_style(part, QUIET);
         }
         dialog(layer, app, look, frame);
     }
 }
 
-fn header(app: &App, look: Look, frame: &mut Frame, area: Rect) {
+/// Draws a mark in the margin before a line.
+fn hang(mark: Span<'static>, frame: &mut Frame, line: Rect) {
+    if line.x >= EDGE && line.height > 0 {
+        frame.render_widget(mark, Rect { x: line.x - EDGE, width: 1, height: 1, ..line });
+    }
+}
+
+fn header(app: &App, frame: &mut Frame, area: Rect) {
     let mut left = vec![strong("Kinwire"), plain("    ")];
     for tab in Tab::ALL {
-        let style = if tab == app.tab { look.accent().add_modifier(Modifier::UNDERLINED) } else { QUIET };
-        left.push(Span::styled(tab.name(), style));
-        left.push(plain("   "));
+        left.push(Span::styled(tab.name(), if tab == app.tab { PLAIN } else { QUIET }));
+        left.push(plain("    "));
     }
     frame.render_widget(Line::from(left), area);
-    if let Some(d) = &app.data
-        && area.width > 70
-    {
-        frame.render_widget(Line::from(quiet(format!("{} · {}", d.device, d.person))).right_aligned(), area);
+    if let Some(d) = &app.data {
+        let who = format!("{} · {}", d.device, d.person);
+        if area.width as usize > 46 + who.width() {
+            frame.render_widget(Line::from(quiet(who)).right_aligned(), area);
+        }
     }
 }
 
 fn keys(hints: Vec<(&'static str, &'static str)>) -> Line<'static> {
     let mut spans = Vec::new();
     for (key, what) in hints {
-        spans.push(strong(key));
+        spans.push(plain(key));
         spans.push(quiet(format!(" {what}    ")));
     }
     Line::from(spans)
@@ -210,186 +284,191 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             Layer::Ask { fields, .. } if fields.len() > 1 => vec![("tab", "Next field"), ("enter", "Continue"), ("esc", "Back")],
             Layer::Ask { .. } => vec![("enter", "Continue"), ("esc", "Back")],
             Layer::Rooms { .. } => vec![("space", "Tick"), ("enter", "Continue"), ("esc", "Back")],
-            Layer::Code { .. } => vec![("c", "Copy"), ("esc", "Close; the code keeps working")],
+            Layer::Code { .. } => vec![("c", "Copy"), ("esc", "Close, the code keeps working")],
         };
     }
     let what = match app.selected() {
         Some(Row::Here) => "Settings",
-        Some(Row::Agent(_)) => "Details",
         Some(Row::Letter(_)) => "Read",
         Some(Row::Set(_)) => "Change",
-        _ => "Actions",
+        _ => "Open",
     };
-    vec![("↑↓", "Move"), ("enter", what), ("a", "Add computer"), ("tab", "Next page"), ("?", "Help"), ("q", "Quit")]
+    vec![("↑↓", "Move"), ("enter", what), ("a", "Add computer"), ("tab", "Next page"), ("?", "Keys"), ("q", "Quit")]
 }
 
 /// Draws a list so that the chosen row is always in sight.
 fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, area: Rect) {
     let height = area.height as usize;
-    let at = items.iter().position(|(row, _)| row.is_some() && row.as_ref() == chosen).unwrap_or(0);
+    let at = items.iter().position(|i| i.row.is_some() && i.row.as_ref() == chosen).unwrap_or(0);
     let skip = if items.len() <= height { 0 } else { at.saturating_sub(height * 2 / 3).min(items.len() - height) };
-    for (n, (row, line)) in items.into_iter().skip(skip).take(height).enumerate() {
-        let here = row.is_some() && row.as_ref() == chosen;
-        let mut spans = vec![Span::styled(if here { "› " } else { "  " }, look.accent())];
-        spans.extend(line.spans);
-        let line = Line::from(spans);
-        let line = if here { line.patch_style(STRONG) } else { line };
-        frame.render_widget(line, Rect { y: area.y + n as u16, height: 1, ..area });
+    for (n, item) in items.into_iter().skip(skip).take(height).enumerate() {
+        let line = Rect { y: area.y + n as u16, height: 1, ..area };
+        let here = item.row.is_some() && item.row.as_ref() == chosen;
+        // The chosen row takes the full colour of the text, and nothing in it moves.
+        let lit = |span: Span<'static>| {
+            let style = if here { span.style.remove_modifier(Modifier::DIM) } else { span.style };
+            Span::styled(span.content, style)
+        };
+        if here {
+            hang(Span::styled("›", look.accent()), frame, line);
+        }
+        frame.render_widget(Line::from(item.left.into_iter().map(lit).collect::<Vec<_>>()), line);
+        if let Some(right) = item.right {
+            frame.render_widget(Line::from(lit(right)).right_aligned(), line);
+        }
     }
 }
 
-fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, part: u16) {
     let (left, right) = if area.width >= 100 {
         let [left, _, right] =
-            Layout::horizontal([Constraint::Percentage(54), Constraint::Length(4), Constraint::Min(20)]).areas(area);
+            Layout::horizontal([Constraint::Percentage(55), Constraint::Length(6), Constraint::Min(20)]).areas(area);
         (left, Some(right))
-    } else if area.height >= 20 {
+    } else if area.height >= 17 && !d.letters.is_empty() {
         let [top, _, bottom] =
-            Layout::vertical([Constraint::Min(8), Constraint::Length(1), Constraint::Length(area.height / 3)]).areas(area);
+            Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length(area.height / 3)]).areas(area);
         (top, Some(bottom))
     } else {
         (area, None)
     };
-    list(overview_items(d, look, (left.width as usize).saturating_sub(2)), app.selected(), look, frame, left);
-    if let Some(right) = right {
+    list(overview_items(d, look, left.width as usize, part), app.selected(), look, frame, left);
+    if let Some(right) = right.filter(|_| !d.letters.is_empty()) {
         recent(d, look, frame, right);
     }
 }
 
-fn overview_items(d: &Overview, look: Look, width: usize) -> Vec<Item> {
-    let gap = || (None, Line::default());
+/// `direct, 24.1 ms` as a whole number of milliseconds, which is as exact as anyone needs here.
+fn speed(path: &str) -> String {
+    let (kind, time) = path.rsplit_once(", ").unwrap_or(("", path));
+    let ms: f64 = time.trim_end_matches(" ms").parse().unwrap_or(0.0);
+    let time = if ms < 1.0 { "1 ms".to_string() } else { format!("{ms:.0} ms") };
+    if kind == "direct" { time } else { format!("relayed, {time}") }
+}
+
+fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item> {
     let agents = |at: &str| {
         let end = format!("@{at}");
         d.agents
             .iter()
             .filter(|a| a.address.ends_with(&end))
             .map(|a| {
-                let room = a.agent.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default();
                 let level = match a.agent.level {
-                    Level::Member => "",
-                    other => other.name(),
+                    Level::Lead => plain("lead"),
+                    Level::Member => plain(""),
+                    Level::Helper => quiet("helper"),
                 };
-                let used = 2 + 16 + 14 + 8;
-                let line = Line::from(vec![
-                    plain("  "),
-                    plain(column(&a.agent.name, 16)),
-                    quiet(column(&room, 14)),
-                    Span::styled(column(level, 8), if a.agent.level == Level::Lead { look.accent() } else { QUIET }),
-                    quiet(fit(a.agent.working_on.as_deref().unwrap_or_default(), width.saturating_sub(used))),
-                ]);
-                (Some(Row::Agent(a.address.clone())), line)
+                let texts = vec![
+                    (INDENT, plain(a.agent.name.clone())),
+                    (SECOND, quiet(a.agent.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default())),
+                    (THIRD, level),
+                    (FOURTH, quiet(a.agent.working_on.clone().unwrap_or_default())),
+                ];
+                Item { row: Some(Row::Agent(a.address.clone())), left: cells(width, texts), right: None }
             })
             .collect::<Vec<Item>>()
     };
-    let mut items: Vec<Item> = vec![(Some(Row::Here), Line::from(vec![strong(column(&d.device, 18)), quiet("this computer")]))];
+    let here = cells(width, vec![(0, strong(d.device.clone())), (SECOND, quiet("this computer"))]);
+    let mut items = vec![Item { row: Some(Row::Here), left: here, right: None }];
     let own = agents(&d.device);
     if own.is_empty() {
-        items.push((None, Line::from(quiet("  No sessions are open here"))));
+        items.push(Item { row: None, left: cells(width, vec![(INDENT, quiet("No sessions are open"))]), right: None });
     }
     items.extend(own);
     for p in &d.peers {
-        items.push(gap());
+        items.push(Item::gap());
         let whose = if p.mine { "yours".to_string() } else { p.person.clone() };
-        let (state, style) = match (p.paused, p.online, &p.problem) {
-            (true, ..) => ("paused".to_string(), look.warn()),
-            (_, true, _) => (p.path.as_ref().map_or("online".into(), |path| format!("online, {}", path.trim_start_matches("direct, "))), look.good()),
-            (_, _, Some(problem)) => (format!("offline, {problem}"), look.warn()),
-            _ => ("offline".into(), QUIET),
+        let (dot, color, word) = match (p.paused, p.online, &p.problem) {
+            (true, ..) => ("●", look.warn(), "paused".to_string()),
+            (_, true, _) => ("●", look.good(), "online".into()),
+            (_, _, Some(problem)) => ("●", look.warn(), problem.clone()),
+            _ => ("○", QUIET, "offline".into()),
         };
-        let state = fit(&state, width.saturating_sub(18 + 14));
-        items.push((
-            Some(Row::Computer(p.name.clone())),
-            Line::from(vec![strong(column(&p.name, 18)), quiet(column(&whose, 14)), Span::styled(state, style)]),
-        ));
+        let texts = vec![(0, strong(p.name.clone())), (SECOND, quiet(whose)), (THIRD, Span::styled(dot, color)), (THIRD + 2, quiet(word))];
+        let right = p.path.as_deref().filter(|_| p.online).map(|path| quiet(speed(path)));
+        let room = width.saturating_sub(right.as_ref().map_or(0, |r| r.content.width() + 2));
+        items.push(Item { row: Some(Row::Computer(p.name.clone())), left: cells(room, texts), right });
         items.extend(agents(&p.name));
     }
     if d.peers.is_empty() {
-        items.push(gap());
-        items.push((None, Line::from(vec![plain("No other computers yet. Press "), strong("a"), plain(" to add one")])));
+        items.push(Item::gap());
+        items.push(Item { row: None, left: vec![quiet("No other computers yet. Press "), plain("a"), quiet(" to add one")], right: None });
     }
-    items.push(gap());
-    items.push((None, Line::from(strong("Locked files"))));
     if d.locks.is_empty() {
-        items.push((None, Line::from(quiet("  None"))));
+        return items;
     }
-    let wide = width.saturating_sub(2 + 20 + 12).max(12);
+    items.extend((0..part).map(|_| Item::gap()));
+    items.push(Item { right: Some(quiet("free in")), ..Item::heading("Locked files") });
+    let longest = d.locks.iter().map(|l| l.path.width()).max().unwrap_or(0);
+    let holder = if longest > THIRD - INDENT - 1 && width >= FOURTH + 24 { FOURTH } else { THIRD };
     items.extend(d.locks.iter().map(|l| {
-        let left = if l.ignored { "ignored here".to_string() } else { mcp::left(l) };
-        let line = Line::from(vec![plain("  "), plain(column(&tail(&l.path, wide - 1), wide)), quiet(column(&l.holder, 20)), quiet(fit(&left, 12))]);
-        (Some(Row::Lock(l.id.clone())), line)
+        let right = if l.ignored { "ignored".to_string() } else { format!("{} min", ((l.until - now()).max(0) as u64).div_ceil(60_000)) };
+        let path = middle(&l.path, holder.min(width).saturating_sub(INDENT + 1));
+        let texts = vec![(INDENT, plain(path)), (holder, quiet(l.holder.clone()))];
+        Item { row: Some(Row::Lock(l.id.clone())), left: cells(width.saturating_sub(right.width() + 2), texts), right: Some(quiet(right)) }
     }));
     items
 }
 
-/// The end of a path says more than its beginning.
-fn tail(path: &str, width: usize) -> String {
-    if path.width() <= width {
-        return path.to_string();
-    }
-    let mut kept: Vec<char> = Vec::new();
-    let mut used = 1;
-    for c in path.chars().rev() {
-        used += c.width().unwrap_or(0);
-        if used > width {
-            break;
-        }
-        kept.push(c);
-    }
-    std::iter::once('…').chain(kept.into_iter().rev()).collect()
-}
-
-fn state_of(l: &Letter, look: Look) -> Option<Span<'static>> {
+fn state_of(l: &Letter, look: Look) -> Option<Vec<Span<'static>>> {
     match l.state.as_str() {
-        "queued" => Some(Span::styled("waiting for that computer", look.warn())),
-        "waiting" => Some(Span::styled("waiting for a session", look.warn())),
-        "refused" => Some(Span::styled("refused", look.bad())),
-        "stored" => Some(Span::styled("waits there for a session", look.warn())),
+        "queued" => Some(state("●", look.warn(), "waits for that computer")),
+        "waiting" | "stored" => Some(state("●", look.warn(), "waits for a session")),
+        "refused" => Some(state("●", look.bad(), "refused")),
         _ => None,
     }
 }
 
 fn recent(d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     let width = area.width as usize;
-    let mut lines = vec![Line::from(strong("Messages"))];
-    if d.letters.is_empty() {
-        lines.push(Line::from(quiet("None yet")));
-    }
-    let room = (area.height as usize).saturating_sub(1);
-    let count = (room / 3).max(1);
+    frame.render_widget(strong("Messages"), area);
+    let count = (area.height as usize / 3).max(1);
+    let mut y = area.y + 1;
     for l in d.letters.iter().skip(d.letters.len().saturating_sub(count)) {
-        let who = fit(&format!("{} → {}", l.from, l.to), width.saturating_sub(34).max(20));
-        let mut head = vec![plain(who), quiet(format!("  {}", ago(l.sent_at)))];
-        if let Some(state) = state_of(l, look) {
-            head.extend([plain("  "), state]);
+        if y >= area.bottom() {
+            break;
         }
-        lines.push(Line::from(head));
-        lines.push(Line::from(quiet(fit(&l.text, width))));
-        lines.push(Line::default());
+        let line = Rect { y, height: 1, ..area };
+        let time = ago(l.sent_at);
+        let mut head = vec![plain(fit(&format!("{} → {}", l.from, l.to), width.saturating_sub(time.width() + 2)))];
+        if let Some(state) = state_of(l, look) {
+            let taken: usize = head.iter().chain(&state).map(|s| s.content.width()).sum();
+            if taken + time.width() + 4 <= width {
+                head.push(plain("  "));
+                head.extend(state);
+            }
+        }
+        frame.render_widget(Line::from(head), line);
+        frame.render_widget(Line::from(quiet(time)).right_aligned(), line);
+        if y + 1 < area.bottom() {
+            frame.render_widget(quiet(fit(&l.text, width)), Rect { y: y + 1, ..line });
+        }
+        y += 3;
     }
-    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn messages(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     if d.letters.is_empty() {
-        let text = vec![Line::from("No messages yet"), Line::from(quiet("Ask a session: \"Who is on kinwire? Say hello to them.\""))];
-        frame.render_widget(Paragraph::new(text), area);
+        frame.render_widget(quiet("No messages yet. Ask a session “Who is on kinwire?”"), area);
         return;
     }
-    let width = (area.width as usize).saturating_sub(2);
-    let who = (width / 3).clamp(18, 44);
+    let width = area.width as usize;
+    let text_at = (width / 3).clamp(20, 46);
     let items = d
         .letters
         .iter()
         .rev()
         .map(|l| {
-            let mut spans = vec![quiet(column(&ago(l.sent_at), 8)), plain(column(&format!("{} → {}", l.from, l.to), who))];
-            let state = state_of(l, look);
-            let taken = state.as_ref().map_or(0, |s| s.content.width() + 2);
-            if let Some(state) = state {
-                spans.extend([state, plain("  ")]);
+            let time = ago(l.sent_at);
+            let room = width.saturating_sub(time.width() + 2);
+            let mut texts = vec![(0, plain(format!("{} → {}", l.from, l.to)))];
+            let mut at = text_at;
+            for span in state_of(l, look).into_iter().flatten() {
+                let wide = span.content.width();
+                texts.push((at, span));
+                at += wide + 1;
             }
-            spans.push(quiet(fit(&l.text, width.saturating_sub(8 + who + taken))));
-            (Some(Row::Letter(l.seq)), Line::from(spans))
+            texts.push((if at > text_at { at + 1 } else { at }, quiet(l.text.clone())));
+            Item { row: Some(Row::Letter(l.seq)), left: cells(room, texts), right: Some(quiet(time)) }
         })
         .collect();
     list(items, app.selected(), look, frame, area);
@@ -398,95 +477,135 @@ fn messages(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
 fn settings(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     let [top, _, about] = Layout::vertical([Constraint::Min(4), Constraint::Length(1), Constraint::Length(2)]).areas(area);
     let s = &d.settings;
-    let chosen = app.selected().cloned();
-    let width = (area.width as usize).saturating_sub(2);
+    let chosen = app.selected();
+    let width = area.width as usize;
     let mut items: Vec<Item> = Vec::new();
-    let mut add = |heading: Option<&str>, set: Set, label: &str, value: String, steps: bool| {
+    for row in app.rows() {
+        let Row::Set(set) = &row else { continue };
+        let (heading, label, value, steps) = match set {
+            Set::Device => (Some("This computer"), "Name".to_string(), d.device.clone(), false),
+            Set::Person => (None, "Your name".into(), d.person.clone(), false),
+            Set::Network => (None, "Connections".into(), network_name(&s.network), false),
+            Set::Room(name) => {
+                let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
+                let first = d.rooms.first().is_some_and(|(n, _)| n == name);
+                (first.then_some("Rooms"), format!("#{name}"), middle(&path, width.saturating_sub(VALUE)), false)
+            }
+            Set::AddRoom => (d.rooms.is_empty().then_some("Rooms"), "Link a project folder".into(), String::new(), false),
+            Set::Level => (Some("Agents"), "New sessions start as".into(), s.level.name().into(), true),
+            Set::Locks => (None, "File locks".into(), locks_name(&s.locks).into(), true),
+            Set::LockMinutes => (None, "Locked after an edit".into(), format!("{} min", s.lock_minutes), true),
+            Set::Coauthor => (Some("Co-authors in commits"), "Who is named".into(), coauthor_name(&s.coauthor).into(), true),
+            Set::CoauthorHours => (None, "Help counts for".into(), format!("{} h", s.coauthor_hours), true),
+            Set::Me => (None, "Others name me as".into(), me_name(s), false),
+            Set::Credit(computer) => {
+                let Some(c) = d.credits.iter().find(|c| c.computer == *computer) else { continue };
+                let state = if c.allowed { "named" } else { "not named" };
+                (None, format!("{} on {computer}", c.credit.name), format!("{state}, as {}", c.credit.email), true)
+            }
+        };
         if let Some(heading) = heading {
             if !items.is_empty() {
-                items.push((None, Line::default()));
+                items.push(Item::gap());
             }
-            items.push((None, Line::from(strong(heading.to_string()))));
+            items.push(Item::heading(heading));
         }
-        let row = Some(Row::Set(set));
-        let value = fit(&value, width.saturating_sub(30));
-        let value = if steps && row == chosen { format!("‹ {value} ›") } else { value };
-        let value = if row == chosen { Span::styled(value, look.accent()) } else { plain(value) };
-        items.push((row, Line::from(vec![plain("  "), plain(column(label, 26)), value])));
-    };
-    add(Some("This computer"), Set::Device, "Name", d.device.clone(), false);
-    add(None, Set::Person, "Your name", d.person.clone(), false);
-    add(None, Set::Network, "Connections", network_name(&s.network), false);
-    for (n, (name, path)) in d.rooms.iter().enumerate() {
-        add((n == 0).then_some("Rooms"), Set::Room(name.clone()), &format!("#{name}"), tail(&path.display().to_string(), width.saturating_sub(30)), false);
+        let here = chosen == Some(&row);
+        let value = fit(&value, width.saturating_sub(VALUE + 2));
+        let end = VALUE + value.width() + 1;
+        let mut texts = vec![(0, quiet(label))];
+        // The arrows stand around the value, which itself stays where it is.
+        if steps && here {
+            texts.push((VALUE - 2, Span::styled("‹", look.accent())));
+        }
+        texts.push((VALUE, plain(value)));
+        if steps && here {
+            texts.push((end, Span::styled("›", look.accent())));
+        }
+        items.push(Item { row: Some(row), left: cells(width, texts), right: None });
     }
-    add(d.rooms.is_empty().then_some("Rooms"), Set::AddRoom, "Link a project folder", String::new(), false);
-    add(Some("Agents"), Set::Level, "New sessions start as", s.level.name().into(), true);
-    add(None, Set::Locks, "File locks", locks_name(&s.locks).into(), true);
-    add(None, Set::LockMinutes, "Locked after an edit for", format!("{} min", s.lock_minutes), true);
-    add(Some("Co-authors in commits"), Set::Coauthor, "Who is named", coauthor_name(&s.coauthor).into(), true);
-    add(None, Set::CoauthorHours, "Help counts for", format!("{} h", s.coauthor_hours), true);
-    add(None, Set::Me, "Others name me as", me_name(s), false);
-    for c in &d.credits {
-        let state = if c.allowed { "Named" } else { "Not named" };
-        add(None, Set::Credit(c.computer.clone()), &format!("{} ({})", c.credit.name, c.computer), format!("{state}, as {}", c.credit.email), true);
-    }
-    list(items, chosen.as_ref(), look, frame, top);
-    let text = match &chosen {
+    list(items, chosen, look, frame, top);
+    let text = match chosen {
         Some(Row::Set(set)) => match set {
             Set::Device => "Part of each address, such as api@laptop.",
             Set::Person => "Shown to people you pair with.",
             Set::Network => "Public servers help two computers find each other. They cannot read messages, but see addresses and times.",
             Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
             Set::AddRoom => "A room is one project folder that you can share with other people.",
-            Set::Level => "Leads decide how shared work is split, and can take over file locks. Set one session's level on the overview page.",
+            Set::Level => "Leads decide how shared work is split, and can take over file locks. One session’s level is set on the overview.",
             Set::Locks => "Automatic: a file is locked for the others while an agent edits it. Their locks stop edits here as well.",
             Set::LockMinutes => "Counts from the last edit. Agents can also lock files by name for longer.",
-            Set::Coauthor => "Adds Co-authored-by lines, which GitHub shows. Only people you agree to below are ever named.",
+            Set::Coauthor => "Adds Co-authored-by lines, which GitHub shows. Only people you agree to are ever named.",
             Set::CoauthorHours => "Someone helped when their agent wrote to the session that makes the commit.",
-            Set::Me => "What you share so that others can name you. Needed on each side.",
+            Set::Me => "What you share so that others can name you.",
             Set::Credit(_) => "Agree only if the name and address are really theirs. A change on their side asks you again.",
         },
         _ => "",
     };
-    let lines: Vec<Line> = wrap(text, width).into_iter().map(|l| Line::from(quiet(format!("  {l}")))).collect();
+    let lines: Vec<Line> = wrap(text, width.min(100)).into_iter().map(|l| Line::from(quiet(l))).collect();
     frame.render_widget(Paragraph::new(lines), about);
+}
+
+/// A line in a dialog, with what hangs before it in the margin.
+struct Said {
+    mark: Option<Span<'static>>,
+    line: Line<'static>,
+    right: Option<Span<'static>>,
+}
+
+impl From<Line<'static>> for Said {
+    fn from(line: Line<'static>) -> Self {
+        Self { mark: None, line, right: None }
+    }
 }
 
 fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     let full = frame.area();
-    let width = full.width.saturating_sub(4).min(if matches!(layer, Layer::Reading { .. }) { 100 } else { 74 });
-    let inside = width.saturating_sub(6) as usize;
+    let mut width = full.width.saturating_sub(4).min(if matches!(layer, Layer::Reading { .. }) { 104 } else { 76 });
+    // The same space at both sides, to the cell.
+    width -= (full.width - width) % 2 * u16::from(width > 0);
+    let inside = width.saturating_sub(8) as usize;
     let mut cursor = None;
     let (title, lines, scroll) = content(layer, app, look, inside, &mut cursor);
-    let height = (lines.len() as u16 + 4).min(full.height.saturating_sub(2));
-    let area = Rect { x: full.x + (full.width - width) / 2, y: full.y + (full.height - height) / 2, width, height };
-    let shown = height.saturating_sub(4);
-    let furthest = (lines.len() as u16).saturating_sub(shown);
+    let count = lines.len().min(60_000) as u16;
+    let mut height = (count + 4).min(full.height.saturating_sub(2));
+    if (full.height - height) % 2 == 1 && height > count + 3 {
+        height += 1;
+    }
+    let area = Rect { x: full.x + (full.width - width) / 2, y: full.y + (full.height - height) / 2, width, height }.intersection(full);
+    let body = area.inner(Margin::new(4, 2));
     // Follows the cursor when a small window cannot show the whole form.
-    let scroll = cursor.map_or(scroll, |(_, y): (u16, u16)| y.saturating_sub(shown.saturating_sub(1))).min(furthest);
+    let furthest = count.saturating_sub(body.height);
+    let scroll = cursor.map_or(scroll, |(_, y): (u16, u16)| y.saturating_sub(body.height.saturating_sub(1))).min(furthest);
     frame.render_widget(Clear, area);
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(QUIET).title(Span::styled(format!(" {title} "), STRONG.remove_modifier(Modifier::DIM)));
-    frame.render_widget(block, area);
-    let body = area.inner(Margin::new(3, 2));
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);
-    if let Some((x, y)) = cursor {
-        frame.set_cursor_position(Position::new(body.x + x.min(body.width.saturating_sub(1)), body.y + y - scroll));
+    let title = Span::styled(format!(" {title} "), STRONG.remove_modifier(Modifier::DIM));
+    let title = Line::from(vec![Span::styled("──", QUIET), title]);
+    frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(QUIET).title(title), area);
+    for (n, said) in lines.into_iter().skip(scroll as usize).take(body.height as usize).enumerate() {
+        let line = Rect { y: body.y + n as u16, height: 1, ..body };
+        if let Some(mark) = said.mark {
+            hang(mark, frame, line);
+        }
+        frame.render_widget(said.line, line);
+        if let Some(right) = said.right {
+            frame.render_widget(Line::from(right).right_aligned(), line);
+        }
+    }
+    if let Some((x, y)) = cursor
+        && body.width > 0
+        && body.height > 0
+    {
+        frame.set_cursor_position(Position::new(body.x + x.min(body.width - 1), body.y + (y - scroll).min(body.height - 1)));
     }
 }
 
-fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Option<(u16, u16)>) -> (String, Vec<Line<'static>>, u16) {
-    let text = |text: &str| wrap(text, width).into_iter().map(Line::from).collect::<Vec<_>>();
-    let options = |labels: Vec<String>, at: usize| {
-        labels
-            .into_iter()
-            .enumerate()
-            .map(|(n, label)| {
-                let here = n == at;
-                let style = if here { STRONG } else { Style::new() };
-                Line::from(vec![Span::styled(if here { "› " } else { "  " }, look.accent()), Span::styled(fit(&label, width.saturating_sub(2)), style)])
-            })
-            .collect::<Vec<_>>()
+fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Option<(u16, u16)>) -> (String, Vec<Said>, u16) {
+    let text = |text: &str| wrap(text, width).into_iter().map(|l| Line::from(l).into()).collect::<Vec<Said>>();
+    let blank = || Said::from(Line::default());
+    let option = |label: &str, here: bool, chosen: bool| Said {
+        mark: here.then(|| Span::styled("›", look.accent())),
+        line: Line::from(Span::styled(fit(label, width.saturating_sub(3)), if here { PLAIN } else { QUIET })),
+        right: chosen.then(|| plain("✓")),
     };
     match layer {
         Layer::Help => {
@@ -497,25 +616,25 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 ("tab, 1 2 3", "Go to another page"),
                 ("a", "Add a computer"),
                 ("esc", "Close or go back"),
-                ("q", "Quit; kinwire keeps running"),
+                ("q", "Quit, kinwire keeps running"),
             ];
-            let lines = rows.iter().map(|(key, what)| Line::from(vec![strong(column(key, 14)), plain(*what)])).collect();
+            let lines = rows.iter().map(|(key, what)| Line::from(cells(width, vec![(0, plain(*key)), (14, quiet(*what))])).into()).collect();
             ("Keys".into(), lines, 0)
         }
-        Layer::Note { title, text: body } => (title.clone(), text(body), 0),
+        Layer::Note { title, text: body } => (fit(title, width), text(body), 0),
         Layer::Paired { name, person } => {
             let whose = if person.is_empty() { format!("{name} is now one of your computers.") } else { format!("{name} belongs to {person}.") };
-            let mut lines = vec![Line::from(Span::styled(whose, look.good())), Line::default()];
-            lines.extend(text("Open new Claude Code sessions in the project on both computers. Then ask one of them: \"Who is on kinwire?\""));
+            let mut lines = vec![Said { mark: Some(Span::styled("✓", look.good())), line: Line::from(whose), right: None }, blank()];
+            lines.extend(text("Open new Claude Code sessions in the project on both computers. Then ask one of them “Who is on kinwire?”"));
             ("Paired".into(), lines, 0)
         }
-        Layer::Menu { title, text: body, items, at } => {
+        Layer::Menu { title, text: body, items, at, chosen } => {
             let mut lines = Vec::new();
             if !body.is_empty() {
                 lines.extend(text(body));
-                lines.push(Line::default());
+                lines.push(blank());
             }
-            lines.extend(options(items.iter().map(|(label, _)| label.clone()).collect(), *at));
+            lines.extend(items.iter().enumerate().map(|(n, (label, _))| option(label, n == *at, *chosen == Some(n))));
             (fit(title, width), lines, 0)
         }
         Layer::Rooms { items, at, peer } => {
@@ -523,12 +642,12 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 Some(_) => "Tick the rooms their agents can reach.",
                 None => "Which rooms may they reach? They see nothing else on this computer.",
             });
-            lines.push(Line::default());
-            let mut labels: Vec<String> = items.iter().map(|(name, on)| format!("[{}] #{name}", if *on { "x" } else { " " })).collect();
+            lines.push(blank());
+            lines.extend(items.iter().enumerate().map(|(n, (name, on))| option(&format!("[{}] #{name}", if *on { "x" } else { " " }), n == *at, false)));
             if peer.is_none() {
-                labels.push("Link another folder".into());
+                lines.push(blank());
+                lines.push(option("Link another folder", *at == items.len(), false));
             }
-            lines.extend(options(labels, *at));
             (peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}")), lines, 0)
         }
         Layer::Code { code, mine, rooms, expires, copied, .. } => {
@@ -536,50 +655,62 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 true => "Run this on your other computer. It will reach every session here, so do not give it to anyone.".to_string(),
                 false => format!("Send this to the other person privately. It lets their agents into #{}.", rooms.join(" and #")),
             });
-            lines.push(Line::default());
-            lines.extend(wrap(&format!("kinwire join {code}"), width).into_iter().map(|l| Line::from(Span::styled(l, look.accent()))));
-            lines.push(Line::default());
-            let left = (expires - now()).max(0) / 60_000 + 1;
-            let state = match (*expires > now(), copied) {
-                (false, _) => Span::styled("This code has expired. Close it and make a new one", look.warn()),
-                (_, true) => Span::styled(format!("Copied. Works once, for {left} more min. Waiting for the other computer…"), look.good()),
-                _ => quiet(format!("Works once, for {left} more min. Waiting for the other computer…")),
+            lines.push(blank());
+            lines.extend(text(&format!("kinwire join {code}")));
+            lines.push(blank());
+            let left = ((expires - now()).max(0) as u64).div_ceil(60_000);
+            let (mark, words) = match (*expires > now(), copied) {
+                (false, _) => (Some(Span::styled("!", look.warn())), "This code has expired. Close it and make a new one".to_string()),
+                (_, true) => (Some(Span::styled("✓", look.good())), format!("Copied. Works once, for {left} more min. Waiting for the other computer…")),
+                _ => (None, format!("Works once, for {left} more min. Waiting for the other computer…")),
             };
-            lines.extend(wrap(&state.content, width).into_iter().map(|l| Line::from(Span::styled(l, state.style))));
+            for (n, l) in wrap(&words, width).into_iter().enumerate() {
+                lines.push(Said { mark: mark.clone().filter(|_| n == 0), line: Line::from(quiet(l)), right: None });
+            }
             ("Pair a computer".into(), lines, 0)
         }
         Layer::Ask { title, hint, fields, at, problem, .. } => {
             let mut lines = text(hint);
             for (n, field) in fields.iter().enumerate() {
-                lines.push(Line::default());
-                lines.push(Line::from(if n == *at { strong(field.label) } else { quiet(field.label) }));
+                let here = n == *at;
+                lines.push(blank());
+                lines.push(Line::from(if here { plain(field.label) } else { quiet(field.label) }).into());
                 let (shown, x) = window(field, width);
-                if n == *at {
+                if here {
                     *cursor = Some((x as u16, lines.len() as u16));
                 }
-                let blank = width.saturating_sub(shown.width());
-                lines.push(Line::from(Span::styled(shown + &" ".repeat(blank), Style::new().add_modifier(Modifier::UNDERLINED))));
+                let rest = width.saturating_sub(shown.width());
+                lines.push(Line::from(Span::styled(shown + &" ".repeat(rest), Style::new().add_modifier(Modifier::UNDERLINED))).into());
             }
-            lines.push(Line::default());
+            lines.push(blank());
             match (problem.is_empty(), app.busy) {
-                (false, _) => lines.extend(wrap(problem, width).into_iter().map(|l| Line::from(Span::styled(l, look.bad())))),
-                (_, Some(busy)) => lines.push(Line::from(quiet(format!("{busy}…")))),
-                _ => lines.push(Line::default()),
+                (false, _) => lines.extend(wrap(problem, width).into_iter().enumerate().map(|(n, l)| Said {
+                    mark: (n == 0).then(|| Span::styled("!", look.bad())),
+                    line: Line::from(l),
+                    right: None,
+                })),
+                (_, Some((busy, _))) => lines.push(Line::from(quiet(format!("{busy}…"))).into()),
+                _ => lines.push(blank()),
             }
             ((*title).into(), lines, 0)
         }
         Layer::Reading { letter: l, scroll } => {
+            let time = match ago(l.sent_at).as_str() {
+                "now" => "Just now".to_string(),
+                time => format!("{time} ago"),
+            };
             let place = l.room.as_ref().map(|r| format!(", in #{r}")).unwrap_or_default();
             let person = l.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
-            let mut head = vec![quiet(format!("{} ago{place}", ago(l.sent_at)).replace("now ago", "Just now"))];
+            let mut head = vec![quiet(format!("{time}{place}"))];
             if let Some(state) = state_of(l, look) {
-                head.extend([plain("  "), state]);
+                head.push(plain("  "));
+                head.extend(state);
             }
-            let mut lines = vec![Line::from(head)];
+            let mut lines = vec![Said::from(Line::from(head))];
             if !l.note.is_empty() {
-                lines.extend(wrap(&l.note, width).into_iter().map(|t| Line::from(quiet(t))));
+                lines.extend(wrap(&l.note, width).into_iter().map(|t| Said::from(Line::from(quiet(t)))));
             }
-            lines.push(Line::default());
+            lines.push(blank());
             lines.extend(text(&l.text.replace('\t', "    ")));
             (fit(&format!("{}{person} → {}", l.from, l.to), width), lines, *scroll)
         }

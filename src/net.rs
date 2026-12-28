@@ -1,4 +1,4 @@
-use crate::guard;
+use crate::guard::{self, Limit};
 use crate::node::{Node, Outcome, free_name, lock};
 use crate::store::Peer;
 use crate::wire::{Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, now, random};
@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -109,8 +110,8 @@ pub struct PeerStatus {
     pub person: String,
     pub mine: bool,
     pub rooms: Vec<String>,
-    /// The most say its agents can have here.
-    pub trust: Level,
+    /// The most say its agents can have here. `None` is undecided: never more than anyone here.
+    pub trust: Option<Level>,
     pub paused: bool,
     pub online: bool,
     pub agents: usize,
@@ -253,6 +254,7 @@ impl Node {
 
     /// Sends what is due: who is here, then queued messages in order. Returns when to try again if some must wait.
     async fn work(&self, link: &Link, peer: &Peer, conn: &Connection) -> Result<Option<Duration>> {
+        let mut later: Option<u64> = None;
         if link.hello_due.swap(false, Ordering::Relaxed) {
             let hello = Frame::Hello {
                 agents: self.visible_to(peer),
@@ -260,18 +262,25 @@ impl Node {
                 locks: self.locks_for(peer),
                 credit: self.my_credit()?,
             };
-            if let Err(error) = ask(conn, &hello).await {
-                link.hello_due.store(true, Ordering::Relaxed);
-                return Err(error);
+            match ask(conn, &hello).await {
+                Ok(Answer::Later { seconds }) => {
+                    link.hello_due.store(true, Ordering::Relaxed);
+                    later = Some(seconds.clamp(5, 900));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    link.hello_due.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
             }
         }
         loop {
             let queued = lock(&self.0.store).queued(peer.id)?;
             if queued.is_empty() {
-                return Ok(None);
+                return Ok(later.map(Duration::from_secs));
             }
             let mut held: Vec<(Option<String>, Option<String>)> = Vec::new();
-            let mut again: Option<u64> = None;
+            let mut again: Option<u64> = later;
             for mail in queued {
                 // Access may have been taken away while the message was waiting.
                 let Some(now) = self.known(peer.id).filter(|p| !p.paused) else { return Ok(None) };
@@ -352,13 +361,18 @@ impl Node {
                 Answer::Later { seconds: 60 }
             }),
             Ok(Frame::Hello { agents, addr, locks, credit }) => {
+                let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
+                if !lock(&self.0.rates).allow(&[limit]) {
+                    return Answer::Later { seconds: 20 };
+                }
+                let mut seen = HashSet::new();
                 let agents = agents
                     .into_iter()
                     .take(MAX_AGENTS)
                     .filter(|a| guard::is_slug(&a.name) && peer.may_use(a.room.as_deref()))
-                    .filter(|a| a.room.as_deref().is_none_or(guard::is_slug))
+                    .filter(|a| a.room.as_deref().is_none_or(guard::is_slug) && seen.insert(a.name.clone()))
                     .map(|a| Agent {
-                        working_on: a.working_on.map(|t| guard::one_line(&t, 200)),
+                        working_on: a.working_on.map(|t| guard::quotable(&t, 200)),
                         files: a.files.iter().take(MAX_FILES).map(|f| guard::file_name(f)).collect(),
                         ..a
                     })
@@ -572,7 +586,7 @@ impl Node {
                     path: conn.as_ref().and_then(path_of).map(|(kind, rtt)| format!("{kind}, {:.1} ms", rtt.as_secs_f64() * 1000.0)),
                     problem: link.and_then(|l| lock(&l.problem).clone()),
                     fingerprint: p.id.fmt_short().to_string(),
-                    trust: lock(&self.0.store).trust(&p).ok().flatten().unwrap_or_default(),
+                    trust: lock(&self.0.store).trust(&p).ok().flatten(),
                     name: p.name,
                     person: p.person,
                     mine: p.mine,

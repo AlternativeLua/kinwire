@@ -42,11 +42,12 @@ pub enum Request {
     BeforeEdit { caller: Caller, file: String },
     Locks,
     BreakLock { id: String },
-    SetLevel { who: String, level: Level },
+    SetLevel { session: String, level: Level },
+    SetTrust { computer: String, level: Option<Level> },
     Settings,
     SetCredit { credit: Option<Credit> },
     Credits,
-    AllowCredit { computer: String, allowed: bool },
+    AllowCredit { computer: String, credit: Credit, allowed: bool },
     CreditFor { top: PathBuf, caller: Option<Caller> },
     Overview,
     Stop,
@@ -105,7 +106,8 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Lock { caller, files, why, minutes, take_over } => {
             json(node.lock_files(&caller, &files, why, minutes, take_over).await?)
         }
-        Request::SetLevel { who, level } => json(node.set_level(&who, level)?),
+        Request::SetLevel { session, level } => json(node.set_level(&session, level)?),
+        Request::SetTrust { computer, level } => json(node.set_trust(&computer, level)?),
         Request::Unlock { caller, files } => json(node.unlock_files(&caller, files.as_deref())?),
         Request::BeforeEdit { caller, file } => json(node.before_edit(&caller, &file).await?),
         Request::Locks => json(node.locks()?),
@@ -113,7 +115,7 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Settings => json(node.settings()?),
         Request::SetCredit { credit } => json(node.set_credit(credit.as_ref())?),
         Request::Credits => json(node.credits()?),
-        Request::AllowCredit { computer, allowed } => json(node.allow_credit(&computer, allowed)?),
+        Request::AllowCredit { computer, credit, allowed } => json(node.allow_credit(&computer, &credit, allowed)?),
         Request::CreditFor { top, caller } => json(node.credit_for(&top, caller.as_ref())?),
         Request::Overview => json(node.overview()?),
         Request::Stop => {

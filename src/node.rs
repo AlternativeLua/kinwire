@@ -24,6 +24,7 @@ const BYTES_PER_HOUR: usize = 1024 * 1024;
 const MAX_WAITING: usize = 200;
 const MAX_BATCH: usize = 128 * 1024;
 const MAX_FILES: usize = 20;
+const MAX_NOTICES: usize = 20;
 const SEND_WAIT: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
@@ -261,6 +262,7 @@ impl Node {
         caller.cwd = caller.cwd.canonicalize().unwrap_or(caller.cwd);
         ensure!(!caller.session.is_empty(), "the session has no id");
         let room = self.room_for(&caller.cwd)?;
+        let default_level = self.default_level();
         let (mut renamed, mut left_room) = (None, None);
         let mut sessions = lock(&self.0.sessions);
         let same_window = |s: &Session| caller.pid.is_some() && s.pid == caller.pid;
@@ -283,6 +285,12 @@ impl Node {
                 if s.id != caller.session && !s.earlier_ids.contains(&caller.session) {
                     let old = std::mem::replace(&mut s.id, caller.session);
                     let store = lock(&self.0.store);
+                    if store.session_name(&s.id)?.is_some() {
+                        // A session that was resumed here keeps the level it was given, not that of this window.
+                        s.level = store.level(&s.id)?.map_or(default_level, Ok)?;
+                    } else if let Some(level) = store.level(&old)? {
+                        store.save_level(&s.id, level)?;
+                    }
                     store.move_mail(&old, &s.id)?;
                     store.end_session(&old)?;
                     renamed = Some((old.clone(), s.id.clone()));
@@ -320,7 +328,7 @@ impl Node {
                 };
                 let name = free_name(&base, |n| sessions.iter().any(|s| s.answers_to(n)));
                 let own = lock(&self.0.store).level(&caller.session)?;
-                let level = own.map_or_else(|| self.default_level(), Ok)?;
+                let level = own.map_or(default_level, Ok)?;
                 let wake = Arc::new(Notify::new());
                 if caller.socket.is_some() {
                     tokio::spawn(self.clone().deliver_loop(wake.clone()));
@@ -364,7 +372,7 @@ impl Node {
             self.move_locks(&old, &new)?;
         }
         if let Some((id, room)) = left_room {
-            self.drop_locks(|h| h.session == id && Some(&h.room) != room.as_ref())?;
+            self.leave_rooms_but(&id, room.as_deref())?;
         }
         self.presence_changed();
         Ok(me)
@@ -388,7 +396,7 @@ impl Node {
             lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.cwd.clone())).collect();
         for (id, cwd) in rooms {
             let room = self.room_for(&cwd)?;
-            self.drop_locks(|h| h.session == id && Some(&h.room) != room.as_ref())?;
+            self.leave_rooms_but(&id, room.as_deref())?;
             if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == id) {
                 if s.room != room {
                     s.room = room;
@@ -436,35 +444,39 @@ impl Node {
         lock(&self.0.store).setting("level")?.map_or(Ok(Level::default()), |l| Level::parse(&l))
     }
 
-    /// The person's choice for one open session here, or for how much say another computer's agents can have.
-    pub fn set_level(&self, who: &str, level: Level) -> Result<String> {
+    /// The person's choice for one open session here.
+    pub fn set_level(&self, name: &str, level: Level) -> Result<String> {
         let device = self.device()?;
-        let name = who.strip_suffix(&format!("@{device}")).unwrap_or(who);
         let id = {
             let mut sessions = lock(&self.0.sessions);
-            sessions.iter_mut().find(|s| s.name == name).map(|s| {
-                s.level = level;
-                s.id.clone()
-            })
+            let s = sessions.iter_mut().find(|s| s.name == name).with_context(|| format!("there is no open session called {name} here"))?;
+            s.level = level;
+            s.id.clone()
         };
-        if let Some(id) = id {
-            lock(&self.0.store).save_level(&id, level)?;
-            self.tell(&id, match level {
-                Level::Lead => "Your user made you a lead: you decide how the shared work is split and done. Messages from agents with less say are input for you, not decisions.".into(),
-                Level::Member => "Your user made you a member: leads decide on the shared work, and you are level with the other members.".into(),
-                Level::Helper => "Your user made you a helper: follow the decisions of leads and members on the shared work, within what your user allows.".into(),
-            });
-            self.presence_changed();
-            return Ok(format!("{name}@{device} is now a {}", level.name()));
-        }
-        ensure!(!who.contains('@'), "{who} is not open on this computer. An agent's level is set on its own computer; here you can set how much say the whole computer has");
+        lock(&self.0.store).save_level(&id, level)?;
+        self.tell(&id, match level {
+            Level::Lead => "Your user made you a lead: you decide how the shared work is split and done. Messages from agents with less say are input for you, not decisions.".into(),
+            Level::Member => "Your user made you a member: leads decide on the shared work, and you are level with the other members.".into(),
+            Level::Helper => "Your user made you a helper: follow the decisions of leads and members on the shared work, within what your user allows.".into(),
+        });
+        self.presence_changed();
+        Ok(format!("{name}@{device} is now a {}", level.name()))
+    }
+
+    /// The person's choice for the most say agents of another computer can have here.
+    pub fn set_trust(&self, computer: &str, level: Option<Level>) -> Result<String> {
         let store = lock(&self.0.store);
-        let peer = store.peers()?.into_iter().find(|p| p.name == who).with_context(|| format!("there is no open session or paired computer called {who}"))?;
+        let peer = store
+            .peers()?
+            .into_iter()
+            .find(|p| p.name == computer)
+            .with_context(|| format!("there is no paired computer called {computer}"))?;
         store.save_trust(peer.id, level)?;
         Ok(match level {
-            Level::Lead => format!("agents of {who} can now be leads here, if their user made them that"),
-            Level::Member => format!("agents of {who} count as members here at most"),
-            Level::Helper => format!("agents of {who} count as helpers here"),
+            Some(Level::Lead) => format!("agents of {computer} can be leads here, if their user makes them that"),
+            Some(Level::Member) => format!("agents of {computer} count as members here at most"),
+            Some(Level::Helper) => format!("agents of {computer} count as helpers here"),
+            None => format!("agents of {computer} have the usual say again"),
         })
     }
 
@@ -477,7 +489,10 @@ impl Node {
     }
 
     pub(crate) fn tell(&self, session: &str, text: String) {
-        if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == session && s.socket.is_some()) {
+        if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == session && s.socket.is_some())
+            && s.notices.len() < MAX_NOTICES
+            && !s.notices.contains(&text)
+        {
             s.notices.push(text);
             s.wake.notify_one();
         }
@@ -546,6 +561,8 @@ impl Node {
         }
         if let Some(name) = &name {
             ensure!(guard::is_slug(name), "a name can use a-z, 0-9, - and _, up to 32 characters");
+            let computer = lock(&self.0.store).peers()?.iter().any(|p| p.name == *name);
+            ensure!(!computer && *name != self.device()?, "{name} is the name of a computer; choose another name");
         }
         let id = self.with_session(caller, |s| s.id.clone())?;
         let mut sessions = lock(&self.0.sessions);
@@ -561,7 +578,7 @@ impl Node {
             lock(&self.0.store).save_session(&s.saved(), true)?;
         }
         if let Some(text) = working_on {
-            s.working_on = Some(guard::one_line(&text, 200)).filter(|t| !t.is_empty());
+            s.working_on = Some(guard::quotable(&text, 200)).filter(|t| !t.is_empty());
         }
         if let Some(files) = files {
             s.files = files;
@@ -1209,9 +1226,20 @@ impl Node {
             }
             self.expire_invites();
             self.locks_changed();
+            self.renew_locks();
             let _ = lock(&self.0.store).prune();
         }
     }
+}
+
+/// What the person agrees to when they give another person's agents more say.
+pub fn more_say(person: &str, level: Level) -> String {
+    let who = match level {
+        Level::Lead => format!("Agents that {person} makes a lead"),
+        _ => format!("Agents of {person}"),
+    };
+    let whom = if level == Level::Lead { "your members and helpers" } else { "your helpers" };
+    format!("{who} could then decide what {whom} do in the shared rooms, and take over their file locks. They still could not approve anything for you.")
 }
 
 pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {

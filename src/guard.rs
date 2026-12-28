@@ -59,6 +59,11 @@ pub fn one_line(text: &str, max: usize) -> String {
     line.chars().take(max.saturating_sub(1)).chain(['…']).collect()
 }
 
+/// Someone else's words, for use inside double quotes: they must not be able to end the quote.
+pub fn quotable(text: &str, max: usize) -> String {
+    one_line(text, max).replace(['"', '“', '”', '„', '«', '»', '`'], "'")
+}
+
 pub fn secret_in(text: &str) -> Option<&'static str> {
     static KINDS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [

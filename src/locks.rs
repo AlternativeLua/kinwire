@@ -20,6 +20,9 @@ const CLAIM_WAIT: Duration = Duration::from_secs(2);
 /// Longer than a claim can take, so a promise outlives the gap until the lock itself is announced.
 const PROMISE_MS: i64 = 10_000;
 const REMEMBER_MS: i64 = 2 * 3600 * 1000;
+const DENIED_MS: i64 = 10 * 60_000;
+/// Longer than the pause between two looks at what is due, so others hear of a renewal before their copy ends.
+const RENEW_MS: i64 = 45_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Held {
@@ -35,6 +38,8 @@ pub struct Held {
 }
 
 struct Theirs {
+    /// Given here. The id they sent is only good for telling their own locks apart.
+    key: String,
     lock: Lock,
     holder: String,
     since: i64,
@@ -60,6 +65,36 @@ struct Promise {
     until: i64,
 }
 
+/// Files that sessions here give up once the computer that asked for them has really locked them.
+struct Takeover {
+    peer: EndpointId,
+    room: String,
+    paths: Vec<String>,
+    sessions: Vec<String>,
+    until: i64,
+}
+
+/// What an agent here was turned away for, kept so that the person can see it and go past it.
+struct Denied {
+    key: String,
+    peer: EndpointId,
+    room: String,
+    path: String,
+    holder: String,
+    why: Option<String>,
+    elsewhere: bool,
+    at: i64,
+    until: i64,
+}
+
+/// The person here chose to work past what a computer says about this path.
+struct Ignored {
+    peer: EndpointId,
+    room: String,
+    path: String,
+    until: i64,
+}
+
 struct Waiting {
     session: String,
     room: String,
@@ -82,9 +117,13 @@ pub(crate) struct Table {
     promised: Vec<Promise>,
     waiting: Vec<Waiting>,
     recent: Vec<Recent>,
-    /// Locks of others that the person here chose to work past.
-    ignored: HashSet<String>,
-    published: HashMap<String, i64>,
+    takeovers: Vec<Takeover>,
+    denied: Vec<Denied>,
+    ignored: Vec<Ignored>,
+    /// Until when each computer believes each lock here lasts.
+    published: HashMap<(EndpointId, String), i64>,
+    /// Which sessions were told already that a computer has the same file, by the lock they hold.
+    warned: HashSet<(EndpointId, String)>,
 }
 
 enum Clash {
@@ -133,7 +172,26 @@ impl Table {
         self.recent.retain(|r| now - r.at < REMEMBER_MS);
         let extra = self.recent.len().saturating_sub(300);
         self.recent.drain(..extra);
-        self.published.retain(|id, _| self.held.iter().any(|h| h.id == *id));
+        self.takeovers.retain(|t| t.until > now);
+        self.denied.retain(|d| d.until > now);
+        self.ignored.retain(|i| i.until > now);
+        self.published.retain(|(_, id), _| self.held.iter().any(|h| h.id == *id));
+        self.warned.retain(|(_, id)| self.held.iter().any(|h| h.id == *id));
+    }
+
+    fn ignores(&self, peer: EndpointId, room: &str, path: &str) -> bool {
+        self.ignored.iter().any(|i| i.peer == peer && i.room == room && covers(&i.path, path))
+    }
+
+    fn deny(&mut self, peer: EndpointId, lock: &Lock, holder: String) {
+        let until = now() + (lock.left_seconds as i64 * 1000).clamp(2 * 60_000, DENIED_MS);
+        let same = |d: &Denied| d.peer == peer && d.room == lock.room && d.path == lock.path;
+        let key = self.denied.iter().find(|d| same(d)).map_or_else(|| new_id("d"), |d| d.key.clone());
+        self.denied.retain(|d| !same(d));
+        if self.denied.len() < 200 {
+            let (room, path, why) = (lock.room.clone(), lock.path.clone(), lock.why.clone());
+            self.denied.push(Denied { key, peer, room, path, holder, why, elsewhere: lock.elsewhere, at: now(), until });
+        }
     }
 
     /// Everything that stands in the way of `path`, except what `session` or `asking` has itself.
@@ -149,13 +207,13 @@ impl Table {
         }
         for (peer, list) in self.theirs.iter().filter(|(peer, _)| allowed(peer)) {
             for t in list {
-                if !self.ignored.contains(&t.lock.id) && clash(room, path, &t.lock.room, &t.lock.path) {
+                if clash(room, path, &t.lock.room, &t.lock.path) && !self.ignores(*peer, room, &t.lock.path) {
                     found.push(Clash::There { peer: *peer, lock: t.lock.clone(), left: t.until - now() });
                 }
             }
         }
         for p in self.promised.iter().filter(|p| allowed(&p.peer)) {
-            if p.paths.iter().any(|other| clash(room, path, &p.room, other)) {
+            if p.paths.iter().any(|other| clash(room, path, &p.room, other) && !self.ignores(p.peer, room, other)) {
                 found.push(Clash::Promised { peer: p.peer, agent: p.agent.clone(), why: p.why.clone(), left: p.left });
             }
         }
@@ -268,7 +326,7 @@ impl Node {
         if let Some(kind) = why.as_deref().and_then(guard::secret_in) {
             bail!("not locked: the reason looks like it contains {kind}");
         }
-        let why = why.map(|w| guard::one_line(&w, 120)).filter(|w| !w.is_empty());
+        let why = why.map(|w| guard::quotable(&w, 120)).filter(|w| !w.is_empty());
         self.take(&place, paths, why, lease.unwrap_or(60).clamp(1, MAX_MINUTES), How::Named { over }).await
     }
 
@@ -310,30 +368,28 @@ impl Node {
         let peers = lock(&self.0.store).peers()?;
         let claim = Claim { id: new_id("c"), room: room.clone(), agent: name.clone(), paths: paths.clone(), why: why.clone(), left_seconds: lease as u64 / 1000, over };
         let mut found: Vec<(String, Vec<Clash>)> = Vec::new();
+        let mut asked_over: Vec<(EndpointId, String, Clash)> = Vec::new();
         {
             let mut table = lock(&self.0.locks);
             table.expire();
-            let mut missing = false;
-            let mut tell = false;
-            for path in &paths {
-                let own = table.held.iter().position(|h| h.session == *session && h.room == *room && covers(&h.path, path));
-                match own {
-                    Some(at) => {
-                        let h = &mut table.held[at];
-                        if !auto && h.path.eq_ignore_ascii_case(path) {
-                            (h.auto, h.lease) = (false, lease);
-                            h.why = why.clone().or(h.why.take());
-                            tell = true;
-                        }
-                        h.until = h.until.max(now() + h.lease);
-                        let (id, lease) = (h.id.clone(), h.lease);
-                        // Others only need to hear when their copy of the end time gets old.
-                        tell |= table.published.get(&id).is_none_or(|at| now() - at > lease / 4);
+            let own = |path: &String| {
+                table.held.iter().position(|h| h.session == *session && h.room == *room && covers(&h.path, path))
+            };
+            let owned: Option<Vec<usize>> = paths.iter().map(own).collect();
+            if let Some(owned) = owned {
+                let mut tell = false;
+                for (path, at) in paths.iter().zip(owned) {
+                    let h = &mut table.held[at];
+                    if !auto && h.path.eq_ignore_ascii_case(path) {
+                        (h.auto, h.lease) = (false, lease);
+                        h.why = why.clone().or(h.why.take());
+                        tell = true;
                     }
-                    None => missing = true,
+                    h.until = h.until.max(now() + h.lease);
+                    // Others only need to hear when their copy of the end time gets old.
+                    let (id, late) = (h.id.clone(), h.until - h.lease / 4);
+                    tell |= table.published.iter().any(|((_, known), until)| *known == id && *until < late);
                 }
-            }
-            if !missing {
                 lock(&self.0.store).save_locks(&table.held)?;
                 drop(table);
                 if tell {
@@ -352,14 +408,15 @@ impl Node {
             for path in &paths {
                 let mut clashes = table.against(room, path, session, None, &peers);
                 if over {
-                    clashes.retain(|c| match c {
-                        Clash::Here(h) => !below(&h.session),
-                        // Their own computer decides whether this session has more say.
-                        Clash::There { peer, .. } | Clash::Promised { peer, .. } => {
-                            self.link(*peer).and_then(|l| l.live()).is_none()
-                        }
-                        Clash::Taking { .. } => true,
-                    });
+                    clashes.retain(|c| !matches!(c, Clash::Here(h) if below(&h.session)));
+                    // Their own computer decides whether this session has more say, and only its yes counts.
+                    let theirs = |c: &Clash| match c {
+                        Clash::There { peer, .. } | Clash::Promised { peer, .. } => self.link(*peer).and_then(|l| l.live()).map(|_| *peer),
+                        _ => None,
+                    };
+                    let (decided_there, rest): (Vec<_>, Vec<_>) = clashes.into_iter().partition(|c| theirs(c).is_some());
+                    clashes = rest;
+                    asked_over.extend(decided_there.into_iter().filter_map(|c| Some((theirs(&c)?, path.clone(), c))));
                 }
                 if !clashes.is_empty() {
                     found.push((path.clone(), clashes));
@@ -375,8 +432,17 @@ impl Node {
                     lost: false,
                 });
             } else {
-                for (path, _) in &found {
+                for (path, clashes) in &found {
                     table.wait_for(session, room, path);
+                    for clash in clashes {
+                        if let Clash::Promised { peer, agent, why, left } = clash
+                            && let Some(p) = peers.iter().find(|p| p.id == *peer)
+                        {
+                            let (room, path, why) = (room.clone(), path.clone(), why.clone());
+                            let lock = Lock { room, path, why, left_seconds: (*left).max(0) as u64 / 1000, ..Lock::default() };
+                            table.deny(*peer, &lock, format!("{agent}@{}", p.name));
+                        }
+                    }
                 }
             }
         }
@@ -388,12 +454,18 @@ impl Node {
             return Ok(taken);
         }
 
-        let (refusals, unasked) = self.ask_everyone(&claim, &peers).await;
+        let Answers { refusals, unasked, agreed } = self.ask_everyone(&claim, &peers).await;
         let mut taken = Taken { unasked, ..Taken::default() };
+        let mut silent: Vec<(String, Clash)> = Vec::new();
+        for (peer, path, clash) in asked_over {
+            if !agreed.contains(&peer) && !refusals.iter().any(|(p, _)| p.id == peer) {
+                silent.push((path, clash));
+            }
+        }
         let mut table = lock(&self.0.locks);
         let lost = table.pending.iter().position(|p| p.id == claim.id).is_none_or(|at| table.pending.remove(at).lost);
         for (peer, lock) in refusals {
-            if table.ignored.contains(&lock.id) {
+            if table.ignores(peer.id, room, &lock.path) {
                 continue;
             }
             let path = paths.iter().find(|p| clash(room, p, &lock.room, &lock.path)).unwrap_or(&paths[0]).clone();
@@ -401,13 +473,14 @@ impl Node {
                 true => format!("{} on a computer paired with {}", lock.agent, peer.name),
                 false => format!("{}@{}", lock.agent, peer.name),
             };
+            table.deny(peer.id, &lock, holder.clone());
             // Kept until their own list arrives, so the file does not look free in between.
             if !lock.elsewhere {
                 let until = now() + (lock.left_seconds as i64 * 1000).min(PROMISE_MS);
                 let promise = Promise {
                     peer: peer.id,
                     room: room.clone(),
-                    paths: vec![path.clone()],
+                    paths: vec![lock.path.clone()],
                     agent: lock.agent.clone(),
                     why: lock.why.clone(),
                     left: lock.left_seconds as i64 * 1000,
@@ -426,7 +499,7 @@ impl Node {
                 path,
             });
         }
-        if lost && taken.blocked.is_empty() {
+        if lost && taken.blocked.is_empty() && silent.is_empty() {
             let clashes: Vec<_> = paths.iter().map(|p| (p.clone(), table.against(room, p, session, None, &peers))).collect();
             for (path, _) in clashes.iter().filter(|(_, c)| !c.is_empty()) {
                 table.wait_for(session, room, path);
@@ -437,6 +510,13 @@ impl Node {
             }
             if taken.blocked.is_empty() {
                 bail!("someone else asked for the same files at the same moment; try again");
+            }
+            return Ok(taken);
+        }
+        if !silent.is_empty() {
+            drop(table);
+            for (path, clash) in silent {
+                taken.blocked.extend(self.blocks(place, &path, vec![clash], &peers)?);
             }
             return Ok(taken);
         }
@@ -496,8 +576,9 @@ impl Node {
         }
     }
 
-    async fn ask_everyone(&self, claim: &Claim, peers: &[Peer]) -> (Vec<(Peer, Lock)>, Vec<(String, String)>) {
+    async fn ask_everyone(&self, claim: &Claim, peers: &[Peer]) -> Answers {
         let mut asking = tokio::task::JoinSet::new();
+        let mut agreed = HashSet::new();
         let mut unasked = Vec::new();
         for peer in peers.iter().filter(|p| !p.paused && p.may_use(Some(&claim.room))).cloned() {
             match self.link(peer.id).and_then(|l| l.live()) {
@@ -514,9 +595,10 @@ impl Node {
         let mut refusals = Vec::new();
         while let Some(Ok((peer, answer))) = asking.join_next().await {
             match answer {
-                Some(Answer::Ok) => {}
+                Some(Answer::Ok) => drop(agreed.insert(peer.id)),
                 Some(Answer::Held { by }) => {
-                    let by = by.into_iter().filter_map(cleaned).take(5).collect::<Vec<_>>();
+                    let about = |l: &Lock| claim.paths.iter().any(|p| clash(&claim.room, p, &l.room, &l.path));
+                    let by = by.into_iter().filter_map(cleaned).filter(about).take(5).collect::<Vec<_>>();
                     match by.is_empty() {
                         true => unasked.push((peer.name, "gave an answer that makes no sense".into())),
                         false => refusals.extend(by.into_iter().map(|lock| (peer.clone(), lock))),
@@ -527,7 +609,7 @@ impl Node {
                 None => unasked.push((peer.name, "did not answer in time".into())),
             }
         }
-        (refusals, unasked)
+        Answers { refusals, unasked, agreed }
     }
 
     /// Another computer wants to lock files. Saying yes is also a promise not to take them ourselves meanwhile.
@@ -588,7 +670,7 @@ impl Node {
             by.push(Lock {
                 id: "taking".into(),
                 room: claim.room.clone(),
-                path: p.paths[0].clone(),
+                path: p.paths.iter().find(|a| claim.paths.iter().any(|b| clash(&claim.room, b, &p.room, a))).unwrap_or(&p.paths[0]).clone(),
                 agent: names.get(&p.session).cloned().unwrap_or_else(|| "agent".into()),
                 left_seconds: 60,
                 ..Lock::default()
@@ -601,42 +683,35 @@ impl Node {
         for p in table.pending.iter_mut().filter(|p| rival(p)) {
             p.lost = true;
         }
-        let (yielded, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.held)
-            .into_iter()
-            .partition(|h| stronger.contains(&h.session) && claim.paths.iter().any(|p| clash(&claim.room, p, &h.room, &h.path)));
-        table.held = kept;
-        for h in &yielded {
-            table.wait_for(&h.session, &h.room, &h.path);
+        // Another computer may still say no, so nothing is given up until their lock is announced.
+        let giving = |h: &&Held| stronger.contains(&h.session) && claim.paths.iter().any(|p| clash(&claim.room, p, &h.room, &h.path));
+        let sessions: Vec<String> = table.held.iter().filter(giving).map(|h| h.session.clone()).collect();
+        if !sessions.is_empty() {
+            let until = now() + 2 * 60_000;
+            table.takeovers.push(Takeover { peer: peer.id, room: claim.room.clone(), paths: claim.paths.clone(), sessions, until });
         }
-        if !yielded.is_empty() {
-            lock(&self.0.store).save_locks(&table.held)?;
-        }
-        let who = format!("{}@{}", claim.agent, peer.name);
         table.promised.push(Promise {
             peer: peer.id,
             room: claim.room,
             paths: claim.paths,
             agent: claim.agent,
-            why: claim.why.map(|w| guard::one_line(&w, 120)),
+            why: claim.why.map(|w| guard::quotable(&w, 120)),
             left: claim.left_seconds.min(MAX_MINUTES * 60) as i64 * 1000,
             until: now() + PROMISE_MS,
         });
-        drop(table);
-        if !yielded.is_empty() {
-            self.presence_changed();
-            self.tell_yielded(yielded, &who);
-        }
         Ok(Answer::Ok)
     }
 
     /// The full list of what a computer has locked replaces what was known about it.
     pub(crate) fn heard_locks(&self, peer: &Peer, locks: Vec<Lock>) {
-        let fresh: Vec<Theirs> = locks
+        let mut seen = HashSet::new();
+        let mut fresh: Vec<Theirs> = locks
             .into_iter()
             .take(MAX_THEIRS)
             .filter_map(cleaned)
-            .filter(|l| peer.may_use(Some(&l.room)))
+            .filter(|l| peer.may_use(Some(&l.room)) && seen.insert(l.id.clone()))
             .map(|lock| Theirs {
+                key: new_id("p"),
                 since: now() - lock.age_seconds as i64 * 1000,
                 until: now() + lock.left_seconds as i64 * 1000,
                 holder: format!("{}@{}", lock.agent, peer.name),
@@ -644,10 +719,17 @@ impl Node {
             })
             .collect();
         let mut notices: Vec<(String, String)> = Vec::new();
+        let mut yielded: Vec<(String, Held)> = Vec::new();
         {
             let mut table = lock(&self.0.locks);
             table.expire();
+            table.denied.retain(|d| d.peer != peer.id || d.elsewhere || now() - d.at < 60_000);
             let before = table.theirs.remove(&peer.id).unwrap_or_default();
+            for t in &mut fresh {
+                if let Some(old) = before.iter().find(|old| old.lock.id == t.lock.id) {
+                    t.key = old.key.clone();
+                }
+            }
             for old in &before {
                 if !fresh.iter().any(|t| t.lock.id == old.lock.id) {
                     table.recent.push(Recent {
@@ -660,7 +742,23 @@ impl Node {
             }
             for new in fresh.iter().filter(|t| !before.iter().any(|old| old.lock.id == t.lock.id)) {
                 table.promised.retain(|p| p.peer != peer.id || !p.paths.contains(&new.lock.path));
-                for h in table.held.iter().filter(|h| clash(&h.room, &h.path, &new.lock.room, &new.lock.path)) {
+                let given = |h: &Held, table: &Table| {
+                    table.takeovers.iter().any(|t| {
+                        t.peer == peer.id && t.room == new.lock.room && t.paths.contains(&new.lock.path) && t.sessions.contains(&h.session)
+                    })
+                };
+                let hit: Vec<Held> =
+                    table.held.iter().filter(|h| clash(&h.room, &h.path, &new.lock.room, &new.lock.path)).cloned().collect();
+                for h in hit {
+                    if given(&h, &table) {
+                        table.held.retain(|other| other.id != h.id);
+                        table.wait_for(&h.session, &h.room, &h.path);
+                        yielded.push((new.holder.clone(), h));
+                        continue;
+                    }
+                    if !table.warned.insert((peer.id, h.id.clone())) {
+                        continue;
+                    }
                     notices.push((
                         h.session.clone(),
                         format!(
@@ -673,6 +771,17 @@ impl Node {
                 }
             }
             table.theirs.insert(peer.id, fresh);
+            if !yielded.is_empty()
+                && let Err(error) = lock(&self.0.store).save_locks(&table.held)
+            {
+                tracing::error!("could not save the locks: {error:#}");
+            }
+        }
+        if !yielded.is_empty() {
+            self.presence_changed();
+        }
+        for (who, held) in yielded {
+            self.tell_yielded(vec![held], &who);
         }
         for (session, text) in notices {
             self.tell(&session, text);
@@ -748,7 +857,32 @@ impl Node {
         for p in table.pending.iter_mut().filter(|p| p.session == from) {
             p.session = to.into();
         }
+        for session in table.takeovers.iter_mut().flat_map(|t| &mut t.sessions).filter(|s| *s == from) {
+            *session = to.into();
+        }
         lock(&self.0.store).save_locks(&table.held)
+    }
+
+    /// Files of the room a session was in no longer concern it.
+    pub(crate) fn leave_rooms_but(&self, session: &str, room: Option<&str>) -> Result<()> {
+        lock(&self.0.locks).waiting.retain(|w| w.session != session || Some(w.room.as_str()) == room);
+        self.drop_locks(|h| h.session == session && Some(h.room.as_str()) != room).map(drop)
+    }
+
+    /// Announces renewed locks again before the other computers' copies of them run out.
+    pub(crate) fn renew_locks(&self) {
+        let soon = now() + RENEW_MS;
+        let due = {
+            let table = lock(&self.0.locks);
+            table.published.iter().any(|((peer, id), until)| {
+                *until < soon
+                    && table.held.iter().any(|h| h.id == *id && h.until > *until + 1000)
+                    && self.link(*peer).and_then(|l| l.live()).is_some()
+            })
+        };
+        if due {
+            self.presence_changed();
+        }
     }
 
     pub(crate) fn forget_locks_of(&self, peer: EndpointId) {
@@ -756,6 +890,9 @@ impl Node {
             let mut table = lock(&self.0.locks);
             table.theirs.remove(&peer);
             table.promised.retain(|p| p.peer != peer);
+            table.takeovers.retain(|t| t.peer != peer);
+            table.denied.retain(|d| d.peer != peer);
+            table.ignored.retain(|i| i.peer != peer);
         }
         self.locks_changed();
     }
@@ -793,7 +930,16 @@ impl Node {
                 self.tell(&h.session, format!("Your user released your lock on {}.", h.path));
             }
         } else {
-            lock(&self.0.locks).ignored.insert(id.into());
+            {
+                let mut table = lock(&self.0.locks);
+                let theirs = table.theirs.iter().find_map(|(peer, list)| {
+                    list.iter().find(|t| t.key == id).map(|t| (*peer, t.lock.room.clone(), t.lock.path.clone()))
+                });
+                let denied = || table.denied.iter().find(|d| d.key == id).map(|d| (d.peer, d.room.clone(), d.path.clone()));
+                let (peer, room, path) = theirs.or_else(denied).context("that lock is gone already")?;
+                let until = view.until.max(now() + 3_600_000);
+                table.ignored.push(Ignored { peer, room, path, until });
+            }
             self.locks_changed();
         }
         Ok(view)
@@ -824,7 +970,7 @@ impl Node {
         for peer in peers.iter().filter(|p| !p.paused) {
             for t in table.theirs.get(&peer.id).into_iter().flatten().filter(|t| peer.may_use(Some(&t.lock.room))) {
                 views.push(LockView {
-                    id: t.lock.id.clone(),
+                    id: t.key.clone(),
                     room: t.lock.room.clone(),
                     path: guard::file_name(&t.lock.path),
                     holder: format!("{}@{}", t.lock.agent, peer.name),
@@ -834,7 +980,25 @@ impl Node {
                     since: t.since,
                     until: t.until,
                     auto: false,
-                    ignored: table.ignored.contains(&t.lock.id),
+                    ignored: table.ignores(peer.id, &t.lock.room, &t.lock.path),
+                });
+            }
+            let listed = |d: &Denied| {
+                table.theirs.get(&peer.id).into_iter().flatten().any(|t| t.lock.room == d.room && covers(&t.lock.path, &d.path))
+            };
+            for d in table.denied.iter().filter(|d| d.peer == peer.id && peer.may_use(Some(&d.room)) && !listed(d)) {
+                views.push(LockView {
+                    id: d.key.clone(),
+                    room: d.room.clone(),
+                    path: guard::file_name(&d.path),
+                    holder: d.holder.clone(),
+                    person: (!peer.mine).then(|| peer.person.clone()),
+                    here: false,
+                    why: d.why.clone(),
+                    since: d.at,
+                    until: d.until,
+                    auto: false,
+                    ignored: table.ignores(peer.id, &d.room, &d.path),
                 });
             }
         }
@@ -849,9 +1013,9 @@ impl Node {
         let names = self.session_names();
         let mut table = lock(&self.0.locks);
         table.expire();
-        let ids: Vec<String> = table.held.iter().map(|h| h.id.clone()).collect();
-        table.published.extend(ids.into_iter().map(|id| (id, now())));
-        table.held.iter().filter(|h| peer.may_use(Some(&h.room))).take(MAX_THEIRS).map(|h| public(h, &names)).collect()
+        let shared: Vec<Held> = table.held.iter().filter(|h| peer.may_use(Some(&h.room))).take(MAX_THEIRS).cloned().collect();
+        table.published.extend(shared.iter().map(|h| ((peer.id, h.id.clone()), h.until)));
+        shared.iter().map(|h| public(h, &names)).collect()
     }
 
     fn blocks(&self, place: &Place, path: &str, clashes: Vec<Clash>, peers: &[Peer]) -> Result<Vec<Block>> {
@@ -879,6 +1043,12 @@ impl Node {
             })
             .collect())
     }
+}
+
+struct Answers {
+    refusals: Vec<(Peer, Lock)>,
+    unasked: Vec<(String, String)>,
+    agreed: HashSet<EndpointId>,
 }
 
 struct Place {
@@ -922,7 +1092,7 @@ fn public(h: &Held, names: &HashMap<String, String>) -> Lock {
 fn cleaned(lock: Lock) -> Option<Lock> {
     let sound = valid_id(&lock.id) && guard::is_slug(&lock.room) && guard::is_slug(&lock.agent) && valid_path(&lock.path);
     sound.then(|| Lock {
-        why: lock.why.map(|w| guard::one_line(&w, 120)).filter(|w| !w.is_empty()),
+        why: lock.why.map(|w| guard::quotable(&w, 120)).filter(|w| !w.is_empty()),
         age_seconds: lock.age_seconds.min(30 * 24 * 3600),
         left_seconds: lock.left_seconds.min(MAX_MINUTES * 60),
         ..lock

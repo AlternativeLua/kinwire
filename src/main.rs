@@ -6,7 +6,7 @@ use kinwire::ipc::{self, Request};
 use kinwire::locks::{LockView, Taken};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
-use kinwire::node::{Caller, Node, Overview, Settings};
+use kinwire::node::{more_say, Caller, Node, Overview, Settings};
 use kinwire::wire::{Credit, Invite, Level};
 use serde::Deserialize;
 use serde_json::json;
@@ -50,7 +50,7 @@ enum Cmd {
     Level {
         /// An open session here, or a paired computer (for the most say its agents can have here)
         who: Option<String>,
-        /// lead, member or helper
+        /// lead, member or helper; for another person's computer also `default`, which never puts them above yours
         #[arg(requires = "who")]
         level: Option<String>,
     },
@@ -246,17 +246,32 @@ async fn run(command: Cmd) -> Result<()> {
             }
         }
         Cmd::Level { who: Some(who), level: Some(level) } => {
-            let level = Level::parse(&level)?;
-            let peers: ipc::Peers = ipc::call(&home, &Request::Peers).await?;
-            if let Some(p) = peers.iter().find(|p| p.name == who && !p.mine && level == Level::Lead) {
-                println!("Agents that {} makes a lead could then decide what your agents do in #{}, and take over their", p.person, p.rooms.join(" #"));
-                println!("file locks. They still could not approve anything for you.");
-                if !confirm("Allow it?")? {
-                    println!("Nothing was changed.");
-                    return Ok(());
+            let level = if level == "default" { None } else { Some(Level::parse(&level)?) };
+            let all: Overview = ipc::call(&home, &Request::Overview).await?;
+            let own = format!("@{}", all.device);
+            let session = who.strip_suffix(&own).unwrap_or(&who);
+            let is_session = !who.starts_with('@') && all.agents.iter().any(|a| a.address == format!("{session}{own}"));
+            let peer = all.peers.iter().find(|p| p.name == who.strip_prefix('@').unwrap_or(&who));
+            let done: String = match (is_session, peer) {
+                (true, Some(_)) if session == who => {
+                    bail!("{who} is a session here and also a computer; write {who}{own} for the session, or @{who} for the computer")
                 }
-            }
-            let done: String = ipc::call(&home, &Request::SetLevel { who, level }).await?;
+                (true, _) => {
+                    let Some(level) = level else { bail!("a session is a lead, member or helper") };
+                    ipc::call(&home, &Request::SetLevel { session: session.into(), level }).await?
+                }
+                (false, Some(p)) => {
+                    if let Some(level) = level.filter(|l| !p.mine && *l != Level::Helper) {
+                        println!("{}", more_say(&p.person, level));
+                        if !confirm("Allow it?")? {
+                            println!("Nothing was changed.");
+                            return Ok(());
+                        }
+                    }
+                    ipc::call(&home, &Request::SetTrust { computer: p.name.clone(), level }).await?
+                }
+                _ => bail!("there is no open session or paired computer called {who}. The level of another computer's agent is set over there"),
+            };
             println!("Done: {done}.");
         }
         Cmd::Level { who, .. } => {
@@ -272,7 +287,10 @@ async fn run(command: Cmd) -> Result<()> {
             }
             println!("\nNew sessions here start as {}. Change that with: kinwire set level <level>", all.settings.level.name());
             for p in all.peers.iter().filter(|p| !p.mine) {
-                println!("Agents of {} ({}) count here as {} at most.", p.name, p.person, p.trust.name());
+                match p.trust {
+                    None => println!("Agents of {} ({}) never have more say than yours.", p.name, p.person),
+                    Some(level) => println!("Agents of {} ({}) count here as {} at most.", p.name, p.person, level.name()),
+                }
             }
         }
         Cmd::Coauthor(command) => coauthor(&home, command, &status).await?,
@@ -501,15 +519,30 @@ async fn coauthor(home: &Home, command: CoauthorCmd, status: &ipc::Status) -> Re
             hooks(home, mode != "off").await?;
         }
         CoauthorCmd::Allow { computer } => {
-            let c: CreditView = ipc::call(home, &Request::AllowCredit { computer, allowed: true }).await?;
+            let credit = shown(home, &computer).await?;
+            println!("Your commits, which may be public, will name {} <{}>.", credit.name, credit.email);
+            if !confirm("Agree?")? {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+            let c: CreditView = ipc::call(home, &Request::AllowCredit { computer, credit, allowed: true }).await?;
             println!("Your commits may now name {} <{}>.", c.credit.name, c.credit.email);
         }
         CoauthorCmd::Deny { computer } => {
-            let c: CreditView = ipc::call(home, &Request::AllowCredit { computer, allowed: false }).await?;
+            let credit = shown(home, &computer).await?;
+            let c: CreditView = ipc::call(home, &Request::AllowCredit { computer, credit, allowed: false }).await?;
             println!("Your commits no longer name {}.", c.credit.name);
         }
     }
     Ok(())
+}
+
+async fn shown(home: &Home, computer: &str) -> Result<Credit> {
+    let credits: Vec<CreditView> = ipc::call(home, &Request::Credits).await?;
+    match credits.into_iter().find(|c| c.computer == computer) {
+        Some(c) => Ok(c.credit),
+        None => bail!("{computer} has not said how to be named in commits; they run: kinwire coauthor me <GitHub username>"),
+    }
 }
 
 /// The session a command was started from, if there is one.

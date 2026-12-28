@@ -41,7 +41,7 @@ async fn only_agreed_people_who_helped_are_named() {
 
     b.say(&ben_window, "#game", "hello everyone").await.unwrap();
     ann.next().await;
-    a.node.allow_credit("arch", true).unwrap();
+    a.node.allow_credit("arch", &ben(), true).unwrap();
     assert!(named(Some(&ann)).is_empty(), "a greeting to all is not help");
     b.say(&ben_window, "game@mac", "the bug is in line 7").await.unwrap();
     ann.next().await;
@@ -53,15 +53,16 @@ async fn only_agreed_people_who_helped_are_named() {
     assert_eq!(named(Some(&other)), [ben()]);
     assert!(a.node.credit_for(&a.folder("private"), None).unwrap().is_empty());
 
-    a.node.allow_credit("arch", false).unwrap();
+    a.node.allow_credit("arch", &ben(), false).unwrap();
     assert!(named(Some(&ann)).is_empty());
-    a.node.allow_credit("arch", true).unwrap();
+    a.node.allow_credit("arch", &ben(), true).unwrap();
     b.node.set_credit(Some(&Credit { name: "Linus".into(), ..ben() })).unwrap();
     until("the new name arrives", || a.node.credits().unwrap()[0].credit.name == "Linus").await;
+    assert!(a.node.allow_credit("arch", &ben(), true).unwrap_err().to_string().contains("changed just now"));
     assert!(named(Some(&ann)).is_empty(), "a changed name needs a new yes");
     b.node.set_credit(None).unwrap();
     until("ben takes it back", || a.node.credits().unwrap().is_empty()).await;
-    assert!(a.node.allow_credit("arch", true).unwrap_err().to_string().contains("has not said"));
+    assert!(a.node.allow_credit("arch", &ben(), true).unwrap_err().to_string().contains("has not said"));
     a.node.change_peer("arch", PeerChange::Remove).unwrap();
     assert!(a.node.configure("coauthor", "maybe").is_err());
 }
@@ -88,6 +89,24 @@ fn names_go_into_real_messages_and_nowhere_else() {
 }
 
 #[test]
+fn settled_authors_stay_and_a_number_sign_is_no_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    repository(dir.path());
+    let program = env!("CARGO_BIN_EXE_kinwire");
+    assert!(Path::new(program).exists());
+    let file = dir.path().join("MSG");
+    let add = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        credit::add_to_message(dir.path(), &file, &[ben()]).unwrap();
+        std::fs::read_to_string(&file).unwrap()
+    };
+    git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "Same words"]);
+    assert_eq!(add("Same words\n"), "Same words\n", "an amended commit keeps its authors");
+    assert!(add("Other words\n").contains("Ben"));
+    assert_eq!(add("# only a comment\n"), "# only a comment\n");
+}
+
+#[test]
 fn hooks_of_others_are_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let make = |name: &str| {
@@ -108,6 +127,14 @@ fn hooks_of_others_are_left_alone() {
     assert!(lines[3].contains("not a git repository"));
     assert!(credit::sync_hooks(&rooms[..1], true).is_empty());
     assert!(std::fs::read_to_string(plain.join(".git/hooks/commit-msg")).unwrap().contains("Added by kinwire"));
+    let hook = plain.join(".git/hooks/commit-msg");
+    let ours = std::fs::read_to_string(&hook).unwrap();
+    let edited = ours.replace("exit 0", "./check.sh \"$1\" || exit 1\nexit 0");
+    std::fs::write(&hook, &edited).unwrap();
+    credit::sync_hooks(&rooms[..1], true);
+    assert!(credit::sync_hooks(&rooms[..1], false)[0].contains("your own commit-msg hook"));
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), edited, "a check the user added is gone");
+    std::fs::write(&hook, ours.replace("'/", "'/moved/")).unwrap();
     credit::sync_hooks(&rooms, false);
     assert!(!plain.join(".git/hooks/commit-msg").exists());
     assert_eq!(std::fs::read_to_string(own.join(".git/hooks/commit-msg")).unwrap(), "#!/bin/sh\necho mine\n");

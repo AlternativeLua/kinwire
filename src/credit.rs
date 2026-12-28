@@ -76,12 +76,14 @@ impl Node {
             .collect())
     }
 
-    pub fn allow_credit(&self, computer: &str, allowed: bool) -> Result<CreditView> {
+    /// `credit` is what the person was shown, so that a yes cannot land on something else.
+    pub fn allow_credit(&self, computer: &str, credit: &Credit, allowed: bool) -> Result<CreditView> {
         let view = self
             .credits()?
             .into_iter()
             .find(|c| c.computer == computer)
             .with_context(|| format!("{computer} has not said how to be named in commits; they run: kinwire coauthor me"))?;
+        ensure!(view.credit == *credit, "the name or address changed just now to {} <{}>; look again", view.credit.name, view.credit.email);
         let store = lock(&self.0.store);
         let peer = store.peers()?.into_iter().find(|p| p.name == computer).context("that computer is gone")?;
         store.save_credit(peer.id, Some(&view.credit), allowed)?;
@@ -162,6 +164,16 @@ pub fn sync_hooks(rooms: &[(String, PathBuf)], on: bool) -> Vec<String> {
     lines
 }
 
+fn script(program: &str) -> String {
+    format!("#!/bin/sh\n{MARK}\n[ -x {program} ] && {program} hook commit \"$1\"\nexit 0\n")
+}
+
+/// Exactly what kinwire wrote, perhaps from another place. With one more line in it, it belongs to the user.
+fn is_ours(text: &str) -> bool {
+    let program = text.lines().nth(2).and_then(|l| l.strip_prefix("[ -x ")).and_then(|l| l.split_once(" ] && ")).map(|(p, _)| p);
+    program.is_some_and(|p| script(p) == text)
+}
+
 fn sync_hook(folder: &Path, on: bool) -> Result<Option<String>> {
     let program = quoted(&std::env::current_exe()?);
     let by_hand = format!("this repository has its own commit-msg hook. To credit people here, add this line to it: {program} hook commit \"$1\"");
@@ -171,18 +183,23 @@ fn sync_hook(folder: &Path, on: bool) -> Result<Option<String>> {
         Place::Hook(hook) => hook,
     };
     let current = std::fs::read_to_string(&hook).ok();
-    let ours = current.as_ref().is_some_and(|text| text.contains(MARK));
+    let ours = current.as_deref().is_some_and(is_ours);
+    let calls = current.as_ref().is_some_and(|text| text.contains("hook commit \"$1\""));
     if !on {
         if ours {
             std::fs::remove_file(&hook)?;
             return Ok(Some("removed the commit hook".into()));
         }
+        // Without a setting that names people, the line does nothing, so it can stay until they remove it.
+        return Ok(calls.then(|| format!("your own commit-msg hook also calls kinwire; that line does nothing now, and you can remove it from {}", hook.display())));
+    }
+    if !ours && calls {
         return Ok(None);
     }
     if !ours && std::fs::symlink_metadata(&hook).is_ok() {
         return Ok(Some(by_hand));
     }
-    let script = format!("#!/bin/sh\n{MARK}\n[ -x {program} ] && {program} hook commit \"$1\"\nexit 0\n");
+    let script = script(&program);
     if current.as_deref() == Some(script.as_str()) {
         return Ok(None);
     }
@@ -190,7 +207,8 @@ fn sync_hook(folder: &Path, on: bool) -> Result<Option<String>> {
     let mut file = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o755).open(&hook)?;
     file.write_all(script.as_bytes())?;
     file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
-    Ok(Some("commits here can now name co-authors".into()))
+    let top = git(folder, &["rev-parse", "--show-toplevel"]).unwrap_or_else(|| folder.display().to_string());
+    Ok(Some(format!("commits in {top} can now name co-authors")))
 }
 
 /// The repository a commit is being made in, unless git is replaying or merging commits that exist already.
@@ -205,9 +223,12 @@ pub fn new_commit_in(folder: &Path) -> Option<PathBuf> {
 
 pub fn add_to_message(folder: &Path, file: &Path, credits: &[Credit]) -> Result<()> {
     let text = std::fs::read_to_string(file)?;
+    // Git says so when no editor was open. Then a line that starts with # is part of the message.
+    let typed = std::env::var("GIT_EDITOR").is_ok_and(|editor| editor == ":");
     let written: String = text.lines().take_while(|l| !l.contains("------------------------ >8 ---")).map(|l| format!("{l}\n")).collect();
     let mut strip = Command::new("git")
-        .args(["stripspace", "--strip-comments"])
+        .arg("stripspace")
+        .args((!typed).then_some("--strip-comments"))
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -218,8 +239,21 @@ pub fn add_to_message(folder: &Path, file: &Path, credits: &[Credit]) -> Result<
     if written.trim().is_empty() {
         return Ok(());
     }
-    let author = git(folder, &["var", "GIT_AUTHOR_IDENT"]).unwrap_or_default().to_lowercase();
+    let ident = |who: &str| {
+        let ident = git(folder, &["var", who]).unwrap_or_default().to_lowercase();
+        ident.rsplit_once('>').map(|(ident, _)| format!("{ident}>")).unwrap_or_default()
+    };
+    let address = |ident: &str| ident.rsplit_once('<').map(|(_, address)| address.to_string());
+    let author = ident("GIT_AUTHOR_IDENT");
+    // Someone else's commit being amended, or the same commit made again: its authors are settled.
+    let again = git(folder, &["log", "-1", "--format=%B"]).is_some_and(|last| last.to_lowercase().trim() == written.trim());
+    if again || address(&author) != address(&ident("GIT_COMMITTER_IDENT")) {
+        return Ok(());
+    }
     let mut command = Command::new("git");
+    if typed && let Some(mark) = [";", "%", "|", "~", "^", "&"].into_iter().find(|m| !text.lines().any(|l| l.starts_with(m))) {
+        command.args(["-c", &format!("core.commentChar={mark}")]);
+    }
     command.current_dir(folder).args(["interpret-trailers", "--in-place", "--no-divider", "--if-exists", "addIfDifferent"]);
     let mut any = false;
     for credit in credits.iter().filter(|c| valid(c)) {
