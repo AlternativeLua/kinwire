@@ -23,5 +23,5 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --prerelease --title "$GITHUB_REF_NAME" --notes "Early version. See the README for setup and limits." || true
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "Early version. Setup and limits: https://alternativelua.github.io/kinwire/" || true
           gh release upload "$GITHUB_REF_NAME" kinwire-${{ matrix.name }}.tar.gz* --clobber
