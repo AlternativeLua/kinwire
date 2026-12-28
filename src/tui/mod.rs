@@ -219,6 +219,8 @@ pub struct App {
     waiting: Vec<(u64, &'static str)>,
     started: u64,
     pub quit: bool,
+    /// Quitting was asked for once already, right before.
+    leaving: bool,
     pub color: bool,
     welcomed: bool,
     /// What was typed in forms that were left with escape.
@@ -240,6 +242,7 @@ impl App {
             waiting: Vec::new(),
             started: 0,
             quit: false,
+            leaving: false,
             color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
             welcomed: false,
             begun: Vec::new(),
@@ -353,7 +356,9 @@ impl App {
     }
 
     fn say(&mut self, good: bool, text: impl Into<String>) {
-        self.toast = Some((good, text.into(), Instant::now()));
+        let text = text.into();
+        let text = if good { text } else { format!("Not done: {text}") };
+        self.toast = Some((good, text, Instant::now()));
     }
 
     pub fn busy(&self) -> Option<&'static str> {
@@ -499,6 +504,7 @@ impl App {
 
     fn key(&mut self, key: KeyEvent) -> Vec<Act> {
         let before = self.layers.len();
+        self.leaving &= matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) && before == 0;
         let acts = self.press(key);
         if self.layers.len() > before
             && let Some(Layer::Ask { form, fields, first, .. }) = self.layers.last_mut()
@@ -525,7 +531,7 @@ impl App {
             return vec![Act::Start];
         }
         match key.code {
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('q') | KeyCode::Esc => self.leave(),
             KeyCode::Char('?') => self.layers.push(Layer::Help),
             KeyCode::Char('1') => self.go(Tab::Overview),
             KeyCode::Char('2') => self.go(Tab::Messages),
@@ -559,6 +565,19 @@ impl App {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Quits, but not over a message that was typed and not sent, unless asked twice.
+    fn leave(&mut self) {
+        let unsent = self.drafts.iter().find(|d| d.sent.is_none()).map(|d| d.to.clone());
+        match unsent.filter(|_| !std::mem::replace(&mut self.leaving, true)) {
+            Some(to) => {
+                let who = self.data.as_ref().map_or(to.clone(), |d| view::name_of(d, &to));
+                let text = format!("Your message to {who} is not sent. Press esc again to quit without it");
+                self.toast = Some((false, text, Instant::now()));
+            }
+            None => self.quit = true,
+        }
     }
 
     fn go(&mut self, tab: Tab) {

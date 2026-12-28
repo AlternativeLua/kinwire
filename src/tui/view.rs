@@ -277,14 +277,14 @@ pub fn draw(app: &App, frame: &mut Frame) {
         (Some(problem), ..) => (Span::styled("!", look.bad()), format!("{problem}. Press s to start it")),
         (_, Some(busy), _) => (plain(""), format!("{busy}…")),
         (_, _, Some((true, text, _))) if !text.is_empty() => (Span::styled("✓", look.good()), text.clone()),
-        (_, _, Some((false, text, _))) => (Span::styled("!", look.bad()), format!("Not done: {text}")),
+        (_, _, Some((false, text, _))) => (Span::styled("!", look.bad()), text.clone()),
         _ => (plain(""), String::new()),
     };
     if !text.is_empty() {
         hang(mark, frame, status);
         frame.render_widget(plain(fit(&text, status.width as usize)), status);
     }
-    frame.render_widget(keys(hints(app)), foot);
+    frame.render_widget(keys(hints(app), foot.width as usize), foot);
     if let Some(layer) = app.layers.last() {
         for part in [head, body, status] {
             let part = Rect { x: full.x, width: full.width, ..part };
@@ -320,11 +320,19 @@ fn header(app: &App, look: Look, frame: &mut Frame, area: Rect) {
     }
 }
 
-fn keys(hints: Vec<(&'static str, &'static str)>) -> Line<'static> {
+/// The last hint says how to get out, so it is the one that always stays.
+fn keys(mut hints: Vec<(&'static str, &'static str)>, width: usize) -> Line<'static> {
+    let long = |hints: &[(&str, &str)], gap: usize| {
+        hints.iter().map(|(key, what)| key.width() + 1 + what.width()).sum::<usize>() + gap * hints.len().saturating_sub(1)
+    };
+    let gap = if long(&hints, 4) <= width { 4 } else { 2 };
+    while hints.len() > 1 && long(&hints, gap) > width {
+        hints.remove(hints.len() - 2);
+    }
     let mut spans = Vec::new();
     for (key, what) in hints {
         spans.push(plain(key));
-        spans.push(quiet(format!(" {what}    ")));
+        spans.push(quiet(format!(" {what}{}", " ".repeat(gap))));
     }
     Line::from(spans)
 }
@@ -348,11 +356,11 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         };
     }
     match app.selected() {
-        Some(Row::Letter(_)) => vec![("↑↓", "Move"), ("enter", "Read"), ("r", "Reply"), ("m", "Write"), ("d", "Delete"), ("?", "Keys")],
-        Some(Row::Set(_)) => vec![("↑↓", "Move"), ("enter", "Change"), ("tab", "Next page"), ("?", "Keys"), ("q", "Quit")],
+        Some(Row::Letter(_)) => vec![("enter", "Read"), ("r", "Reply"), ("m", "Write"), ("d", "Delete"), ("?", "Keys"), ("esc", "Quit")],
+        Some(Row::Set(_)) => vec![("↑↓", "Move"), ("enter", "Change"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")],
         row => {
             let open = if row == Some(&Row::Here) { "Settings" } else { "Open" };
-            vec![("↑↓", "Move"), ("enter", open), ("m", "Write"), ("a", "Add computer"), ("tab", "Next page"), ("?", "Keys")]
+            vec![("enter", open), ("m", "Write"), ("a", "Add computer"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]
         }
     }
 }
@@ -700,8 +708,9 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 ("r", "Reply to a message"),
                 ("d", "Delete a message"),
                 ("a", "Add a computer"),
-                ("esc", "Close or go back"),
-                ("q", "Quit, kinwire keeps running"),
+                ("esc", "Go back, or quit"),
+                ("q", "Quit"),
+                ("", "Kinwire keeps running after you quit"),
             ];
             let lines = rows.iter().map(|(key, what)| Line::from(cells(width, vec![(0, plain(*key)), (14, quiet(*what))])).into()).collect();
             ("Keys".into(), lines, 0)

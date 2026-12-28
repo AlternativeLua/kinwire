@@ -366,7 +366,7 @@ fn everything_stands_on_the_same_lines() {
             assert!(found.windows(2).all(|w| w[0] == w[1] && w[0].is_some()), "{wanted:?} at {found:?}:\n{text}");
             found[0].unwrap()
         };
-        assert_eq!(at(&["Kinwire", "mac   ", "arch   ", "desk   ", "Locked files", "Changed something", "↑↓ Move"]), 2);
+        assert_eq!(at(&["Kinwire", "mac   ", "arch   ", "desk   ", "Locked files", "Changed something", "enter Settings"]), 2);
         assert_eq!(at(&["api ", "web ", "net ", "src/net/mod.rs"]), 4);
         assert_eq!(at(&["this computer", "Ben", "yours", "#game", "#site"]), 20);
         assert_eq!(at(&["● online", "○ offline", "lead"]), 34);
@@ -712,4 +712,29 @@ fn a_short_code_is_typed_and_a_long_one_survives_messy_copying() {
     let acts = app.on(Event::Invited { code: ipc::Code { short: None, long: long.clone() }, mine: true, rooms: vec![] });
     assert!(matches!(&acts[..], [Act::Copy(line)] if *line == format!("kinwire join {long}")));
     assert!(screen(&app, 90, 30).contains("✓ Copied"));
+}
+
+#[test]
+fn escape_goes_back_and_then_quits() {
+    let mut app = app(full());
+    press(&mut app, &[Char('?')]);
+    press(&mut app, &[Esc]);
+    assert!(!app.quit && app.layers.is_empty());
+    assert!(screen(&app, 130, 32).contains("esc Quit") && screen(&app, 60, 24).contains("esc Quit") && screen(&app, 24, 24).contains("esc Quit"));
+    app.go(Tab::Settings);
+    assert!(screen(&app, 80, 24).contains("esc Quit"));
+    press(&mut app, &[Esc]);
+    assert!(app.quit);
+}
+
+#[test]
+fn quitting_does_not_throw_away_a_message() {
+    let mut app = app(full());
+    select(&mut app, Row::Agent("net@arch".into()));
+    press(&mut app, &[Char('m'), Char('h'), Char('i'), Esc, Esc]);
+    assert!(!app.quit && screen(&app, 110, 32).contains("! Your message to net@arch is not sent. Press esc again"));
+    press(&mut app, &[Down, Esc]);
+    assert!(!app.quit, "asked once, then something else was done");
+    press(&mut app, &[Esc]);
+    assert!(app.quit);
 }
