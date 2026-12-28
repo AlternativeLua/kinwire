@@ -82,7 +82,7 @@
 <h3>History</h3>
 <p>Messages are kept for 30 days. Choose from 1 to 365 with <code>kinwire set keep-days 7</code>. Press <code>d</code> on a message to delete it, or delete many at once:</p>
 <div class="run"><pre><code>kinwire forget --older-than 7</code></pre><button type="button">Copy</button></div>
-<p><code>--with laptop</code>, <code>--room game</code> and <code>--all</code> work too. Deleted text is overwritten on your disk. The other side keeps its own copy.</p>
+<p><code>--with laptop</code>, <code>--room game</code> and <code>--all</code> work too. Deleted text is wiped from Kinwire’s files on this computer. The other side keeps its own copy. Messages that were not delivered yet stay, for up to 90 days.</p>
 </section>
 <section id="locks">
 <h2>File locks</h2>
@@ -96,7 +96,7 @@
 <h3>Per room and per branch</h3>
 <p>Every room can have its own settings: open it under <em>Settings</em>, or add <code>--room</code> to a command.</p>
 <div class="run"><pre><code>kinwire set locks manual --room game</code></pre><button type="button">Copy</button></div>
-<p>If you work on different git branches, let locks count per branch. Set it on both computers, or they go on counting everywhere:</p>
+<p>If you work on different git branches, let locks count per branch. Set it on both computers, or they go on counting everywhere. They also count everywhere during a rebase, and for a repository inside the project.</p>
 <div class="run"><pre><code>kinwire set lock-scope branch</code></pre><button type="button">Copy</button></div>
 <h3>Going past a lock</h3>
 <p>Choose the file in the overview, or use <code>kinwire unlock &lt;file&gt;</code>. That ends a lock held on your computer. For one held elsewhere, it lets your own agents edit the file anyway.</p>

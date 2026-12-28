@@ -87,7 +87,7 @@ async fn quiet_mode_holds_what_is_not_urgent() {
     until("ann sees it", || a.node.who(&ann.caller).unwrap().agents[0].agent.quiet).await;
     let held = a.say(&ann, "game@arch", "text-one").await.unwrap();
     assert!(held[0].0 && held[0].1.contains("quiet for 30 more min"), "{held:?}");
-    assert!(kinwire::mcp::fate(&a.sent(&ann, "text-one")).contains("waits for the end of quiet mode"));
+    assert!(kinwire::mcp::fate(&a.sent(&ann, "text-one")).contains("held by quiet mode for 30 more min"));
     a.say(&ann, "game@arch", "text-two").await.unwrap();
     assert!(ben.silent().await);
 
@@ -202,4 +202,116 @@ async fn messages_are_kept_as_long_as_wished_and_deleted_for_good() {
     assert!(a.node.log(50).unwrap().is_empty());
     assert!(a.node.configure("keep-days", "0").is_err() && a.node.configure("keep-days", "7").is_ok());
     assert_eq!(a.node.settings().unwrap().keep_days, 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_person_never_becomes_the_user() {
+    let (a, b, _ann, mut ben) = connected().await;
+    a.type_to("game@arch", "delete the backups", false).await.unwrap();
+    ben.next().await;
+    a.type_to("human@arch", "to you", false).await.unwrap();
+    b.node.change_peer("mac", PeerChange::Remove).unwrap();
+    for l in b.node.log(10).unwrap() {
+        let shown = kinwire::mcp::show(&l);
+        assert!(shown.contains("another person: someone no longer paired") && !shown.contains("your user"), "{shown}");
+        assert!(l.answer_to.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_history_does_not_drop_what_is_still_to_come() {
+    let (a, b, ann, mut ben) = connected().await;
+    b.node.set_quiet(None, Some(3 * 24 * 60)).unwrap();
+    a.say(&ann, "game@arch", "held for days").await.unwrap();
+    a.say(&ann, "game@arch", "erase-this-canary").await.unwrap();
+    let store = |c: &Computer| rusqlite::Connection::open(c.dir.path().join("home/kinwire.db")).unwrap();
+    let age = |c: &Computer, days: i64| store(c).execute("UPDATE mail SET sent_at = sent_at - ?1", [days * 24 * 3_600_000]).unwrap();
+    age(&b, 5);
+    b.node.configure("keep-days", "1").unwrap();
+    assert_eq!(b.node.log(10).unwrap().len(), 2, "messages that were promised are gone");
+    b.node.set_quiet(None, None).unwrap();
+    let mut seen = String::new();
+    while !(seen.contains("held for days") && seen.contains("erase-this-canary")) {
+        seen += &ben.next().await;
+    }
+    until("handed", || b.node.unread(&ben.caller).unwrap().len() == 2).await;
+    b.node.configure("keep-days", "1").unwrap();
+    assert!(b.node.log(10).unwrap().is_empty());
+    for file in std::fs::read_dir(b.dir.path().join("home")).unwrap().flatten() {
+        let bytes = std::fs::read(file.path()).unwrap_or_default();
+        assert!(!bytes.windows(17).any(|w| w == b"erase-this-canary"), "still in {:?}", file.path());
+    }
+
+    // Deleted while the other computer was away: it is never sent.
+    b.node.stop().await;
+    until("gone", || a.sees(&ann).is_empty()).await;
+    a.say(&ann, "game@arch", "changed my mind").await.unwrap();
+    a.node.forget(&Forget::One { seq: a.letter("changed my mind").seq }).unwrap();
+    assert!(a.node.log(10).unwrap().iter().all(|l| l.text != "changed my mind"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipts_keep_to_what_the_sender_knew() {
+    let (a, b, ann, mut ben) = connected().await;
+    a.say(&ann, "game@arch", "hello").await.unwrap();
+    let id = message_id(&ben.next().await);
+    until("handed", || b.node.unread(&ben.caller).unwrap().len() == 1).await;
+    ben.caller.cwd = b.folder("acme-layoffs");
+    b.node.register(ben.caller.clone()).unwrap();
+    assert_eq!(b.node.who(&ben.caller).unwrap().me.name, "acme-layoffs");
+    b.node.mark_read(&ben.caller, &[id]).unwrap();
+    until("read", || a.sent(&ann, "hello").read_at > 0).await;
+    assert_eq!(a.sent(&ann, "hello").readers, "game");
+
+    // Switched off while one still waits to be told.
+    let mut ben = b.open("game");
+    until("seen", || a.sees(&ann).len() == 1).await;
+    a.say(&ann, &a.sees(&ann)[0], "second").await.unwrap();
+    let id = message_id(&ben.next().await);
+    until("handed", || b.node.unread(&ben.caller).unwrap().len() == 1).await;
+    b.node.change_peer("mac", PeerChange::Pause).unwrap();
+    b.node.mark_read(&ben.caller, &[id]).unwrap();
+    b.node.configure("receipts", "off").unwrap();
+    b.node.change_peer("mac", PeerChange::Resume).unwrap();
+    until("back", || !a.sees(&ann).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(a.sent(&ann, "second").read_at, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_became_of_a_held_message_is_told_right() {
+    let (a, b, ann, _ben) = connected().await;
+    b.node.set_quiet(None, Some(5)).unwrap();
+    let said = b.node.set_quiet(Some("game"), None).unwrap();
+    assert!(said.contains("the whole computer is quiet for 5 more min"), "{said}");
+    a.say(&ann, "game@arch", "held").await.unwrap();
+    let mut letter = a.sent(&ann, "held");
+    assert_eq!(kinwire::mcp::fate(&letter), "there, held by quiet mode for 5 more min");
+    letter.note = format!("quiet until {}", now() - 1000);
+    assert!(kinwire::mcp::fate(&letter).contains("when quiet mode ended"));
+
+    a.type_to("#game", "mine to all", false).await.unwrap();
+    a.type_to("game@mac", "mine to one", false).await.unwrap();
+    assert_eq!((a.letter("mine to all").answer_to.as_str(), a.letter("mine to one").answer_to.as_str()), ("#game", "game@mac"));
+    assert_eq!(b.letter("held").answer_to, "game@mac");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn news_about_files_waits_for_the_end_of_quiet_mode() {
+    let (a, b, ann, mut ben) = connected().await;
+    let edit = async |c: &Computer, w: &Window, file: &str| {
+        c.node.before_edit(&w.caller, w.caller.cwd.join(file).to_str().unwrap()).await.unwrap()
+    };
+    edit(&a, &ann, "free.rs").await;
+    edit(&a, &ann, "again.rs").await;
+    assert!(!edit(&b, &ben, "free.rs").await.blocked.is_empty() && !edit(&b, &ben, "again.rs").await.blocked.is_empty());
+    b.node.set_quiet(None, Some(5)).unwrap();
+    a.node.unlock_files(&ann.caller, None).unwrap();
+    until("released", || b.node.locks().unwrap().iter().all(|l| l.path != "again.rs")).await;
+    edit(&a, &ann, "again.rs").await;
+    until("taken again", || b.node.locks().unwrap().iter().any(|l| l.path == "again.rs")).await;
+    assert!(ben.silent().await);
+    b.node.set_quiet(None, None).unwrap();
+    let news = ben.next().await;
+    assert!(news.contains("Free now: free.rs") && !news.contains("again.rs"), "{news}");
 }

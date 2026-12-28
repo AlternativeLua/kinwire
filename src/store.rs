@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
 pub const KEEP_DAYS: i64 = 30;
+/// How long a message waits for its reader at most.
+const UNDELIVERED_DAYS: i64 = 90;
+const DONE: &str = "state NOT IN ('queued', 'waiting', 'handing')";
 /// Raise when a table changes, with a step that carries what is saved over.
 const VERSION: i64 = 3;
 pub const LOCAL: &str = "local";
@@ -130,6 +133,7 @@ impl Store {
             // 1 while the sender still has to be told that it was read.
             ("mail", "receipt INTEGER NOT NULL DEFAULT 0"),
             ("locks", "branch TEXT"),
+            ("locks", "tree TEXT"),
         ] {
             let name = column.split(' ').next().unwrap_or_default();
             let known: i64 =
@@ -137,6 +141,10 @@ impl Store {
             if known == 0 {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column};"))?;
             }
+        }
+        if (1..3).contains(&version) {
+            // Earlier versions left deleted text behind in the file.
+            db.execute_batch("VACUUM;")?;
         }
         db.pragma_update(None, "user_version", VERSION)?;
         let store = Self(db);
@@ -147,7 +155,14 @@ impl Store {
 
     pub fn prune(&self) -> Result<()> {
         let days = self.setting("keep-days")?.and_then(|d| d.parse().ok()).unwrap_or(KEEP_DAYS);
-        self.0.execute("DELETE FROM mail WHERE sent_at < ?1", [now() - days * DAY_MS])?;
+        // What was promised to arrive is not dropped just because the history is short.
+        let gone = self.0.execute(
+            &format!("DELETE FROM mail WHERE sent_at < ?2 OR (sent_at < ?1 AND {DONE})"),
+            [now() - days * DAY_MS, now() - days.max(UNDELIVERED_DAYS) * DAY_MS],
+        )?;
+        if gone > 0 {
+            self.scrub()?;
+        }
         self.0.execute("DELETE FROM sessions WHERE live = 0 AND seen < ?1", [now() - KEEP_DAYS * DAY_MS])?;
         self.0.execute("DELETE FROM quiets WHERE until < ?1", [now()])?;
         self.0.execute("DELETE FROM levels WHERE session NOT IN (SELECT id FROM sessions)", [])?;
@@ -220,9 +235,8 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes for good: the freed pages are overwritten, and so is the journal.
+    /// Deletes for good: the text is wiped from the database and its journal.
     pub fn forget(&self, what: &Forget) -> Result<usize> {
-        const DONE: &str = "state NOT IN ('queued', 'waiting', 'handing')";
         let count = match what {
             Forget::All => self.0.execute(&format!("DELETE FROM mail WHERE {DONE}"), [])?,
             Forget::OlderThan { days } => {
@@ -239,8 +253,20 @@ impl Store {
                 [seq],
             )?,
         };
-        self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.scrub()?;
         Ok(count)
+    }
+
+    /// Empties the journal, which still holds what was deleted from the database itself.
+    fn scrub(&self) -> Result<()> {
+        for _ in 0..10 {
+            let busy: i64 = self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        anyhow::bail!("deleted, but the text may still be in the journal; delete once more in a moment")
     }
 
     /// Marks what this session was handed as read. The sender hears of it if `tell`.
@@ -248,7 +274,8 @@ impl Store {
         let mut count = 0;
         for id in ids {
             count += self.0.execute(
-                "UPDATE mail SET read_at = ?3, readers = ?4, receipt = (peer != 'local' AND ?5)
+                // By the name the sender wrote to: the session may be somewhere else by now.
+                "UPDATE mail SET read_at = ?3, readers = CASE target WHEN '' THEN ?4 ELSE target END, receipt = (peer != 'local' AND ?5)
                  WHERE id = ?1 AND session = ?2 AND incoming = 1 AND state IN ('handed', 'handing') AND read_at = 0",
                 params![id, session, now(), by, tell],
             )?;
@@ -272,6 +299,11 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn no_receipts(&self) -> Result<()> {
+        self.0.execute("UPDATE mail SET receipt = 0 WHERE receipt = 1", [])?;
+        Ok(())
+    }
+
     pub fn receipts_told(&self, seqs: &[i64]) -> Result<()> {
         for seq in seqs {
             self.0.execute("UPDATE mail SET receipt = 2 WHERE seq = ?1", [seq])?;
@@ -284,8 +316,9 @@ impl Store {
         self.0.execute(
             "UPDATE mail SET read_at = CASE read_at WHEN 0 THEN ?3 ELSE read_at END,
                  readers = CASE WHEN readers = '' THEN ?4 WHEN length(readers) > 300 OR ', ' || readers || ', ' LIKE '%, ' || ?4 || ', %'
-                     THEN readers ELSE readers || ', ' || ?4 END
-             WHERE wire_id = ?1 AND peer = ?2 AND incoming = 0 AND state IN ('sent', 'stored')",
+                     THEN readers ELSE readers || ', ' || ?4 END,
+                 state = CASE state WHEN 'queued' THEN 'sent' ELSE state END
+             WHERE wire_id = ?1 AND peer = ?2 AND incoming = 0 AND state IN ('sent', 'stored', 'queued')",
             params![mark.id, peer, now(), mark.by],
         )?;
         Ok(())
@@ -302,7 +335,7 @@ impl Store {
     }
 
     pub fn locks(&self) -> Result<Vec<Held>> {
-        let mut query = self.0.prepare_cached("SELECT id, session, room, path, why, since, until, lease, auto, branch FROM locks")?;
+        let mut query = self.0.prepare_cached("SELECT id, session, room, path, why, since, until, lease, auto, branch, tree FROM locks")?;
         let rows = query.query_map([], |r| {
             Ok(Held {
                 id: r.get(0)?,
@@ -315,6 +348,7 @@ impl Store {
                 lease: r.get(7)?,
                 auto: r.get(8)?,
                 branch: r.get(9)?,
+                tree: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -324,8 +358,8 @@ impl Store {
         let all = self.0.unchecked_transaction()?;
         all.execute("DELETE FROM locks", [])?;
         for h in held {
-            all.prepare_cached("INSERT INTO locks(id, session, room, path, why, since, until, lease, auto, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
-                .execute(params![h.id, h.session, h.room, h.path, h.why, h.since, h.until, h.lease, h.auto, h.branch])?;
+            all.prepare_cached("INSERT INTO locks(id, session, room, path, why, since, until, lease, auto, branch, tree) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")?
+                .execute(params![h.id, h.session, h.room, h.path, h.why, h.since, h.until, h.lease, h.auto, h.branch, h.tree])?;
         }
         Ok(all.commit()?)
     }
@@ -595,12 +629,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn already_received(&self, peer: &str, id: &str) -> Result<bool> {
-        Ok(self
-            .0
-            .query_row("SELECT 1 FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1 LIMIT 1", [id, peer], |_| Ok(()))
-            .optional()?
-            .is_some())
+    /// Whether a message came before, and if so whether anyone here has it by now.
+    pub fn already_received(&self, peer: &str, id: &str) -> Result<Option<bool>> {
+        let query = "SELECT MAX(state NOT IN ('waiting', 'handing')) FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1";
+        Ok(self.0.query_row(query, [id, peer], |r| r.get(0))?)
+    }
+
+    pub fn still_queued(&self, seq: i64) -> Result<bool> {
+        Ok(self.0.query_row("SELECT 1 FROM mail WHERE seq = ?1 AND state = 'queued'", [seq], |_| Ok(())).optional()?.is_some())
     }
 
     pub fn received(&self, session: &str, id: &str) -> Result<Option<Mail>> {

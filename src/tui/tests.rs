@@ -51,6 +51,7 @@ fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str) -> Letter {
         incoming: true,
         human: None,
         to_human: false,
+        answer_to: if from.contains('@') { from.into() } else { to.into() },
         urgent: false,
         read_at: 0,
         readers: String::new(),
@@ -549,7 +550,7 @@ fn a_person_writes_answers_and_deletes() {
     let text = screen(&app, 90, 30);
     assert!(text.contains("Everyone in #game") && text.contains("Ben on arch") && text.contains("api@mac"), "{text}");
     press(&mut app, &[Down, Down, Enter]);
-    assert!(screen(&app, 90, 30).contains("To Ben"));
+    assert!(screen(&app, 90, 30).contains("To Ben on arch"));
     press(&mut app, &[Esc]);
 
     app.go(Tab::Messages);
@@ -610,4 +611,39 @@ fn long_messages_wrap_while_typing_and_draw_at_any_size() {
     let text = screen(&app, 80, 40);
     assert!(text.lines().filter(|l| l.contains('│')).all(|l| !l.contains("wor │") && !l.contains("wo │")), "{text}");
     press(&mut app, &[KeyCode::Home, KeyCode::Left, KeyCode::End, KeyCode::Backspace]);
+}
+
+#[test]
+fn drafts_go_to_the_right_person_and_are_never_lost() {
+    let mut d = full();
+    d.peers.push(peer("evil", "Ben", false, true));
+    let mut app = app(d);
+    for computer in ["arch", "evil"] {
+        select(&mut app, Row::Computer(computer.into()));
+        press(&mut app, &[Enter, Enter]);
+        assert!(screen(&app, 90, 30).contains(&format!("To Ben on {computer}")));
+        let Some(Layer::Write { text, .. }) = app.layers.last() else { panic!() };
+        assert!(text.text.is_empty(), "a draft for the other Ben");
+        press(&mut app, &[Char('h'), Char('i'), Esc]);
+    }
+
+    // Escape while it is being sent: kept until it has arrived.
+    select(&mut app, Row::Agent("net@arch".into()));
+    let text = |app: &mut App| {
+        press(app, &[Char('m')]);
+        let Some(Layer::Write { text, .. }) = app.layers.last() else { panic!() };
+        let text = text.value();
+        press(app, &[Esc]);
+        text
+    };
+    press(&mut app, &[Char('m'), Char('y'), Char('o'), Enter]);
+    let failed = answer(&app, Event::Done(Err(anyhow::anyhow!("too many messages"))));
+    press(&mut app, &[Esc]);
+    app.on(failed);
+    assert_eq!(text(&mut app), "yo");
+    press(&mut app, &[Char('m'), Enter]);
+    let sent = answer(&app, Event::Done(Ok("delivered".into())));
+    press(&mut app, &[Esc]);
+    app.on(sent);
+    assert_eq!(text(&mut app), "");
 }

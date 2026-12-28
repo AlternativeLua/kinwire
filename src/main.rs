@@ -61,7 +61,7 @@ enum Cmd {
     /// Write to an agent (api@laptop), a room (#game) or a person (human@laptop) yourself
     Say {
         to: String,
-        #[arg(required = true, trailing_var_arg = true)]
+        #[arg(required = true)]
         text: Vec<String>,
         /// Get through quiet mode
         #[arg(long)]
@@ -788,8 +788,7 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     };
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
     if let Some(room) = me.room {
-        let settings: Settings = ipc::call(home, &Request::Settings).await?;
-        let locks = match settings.locks.as_str() {
+        let locks = match me.locks.as_str() {
             "auto" => " A file you edit is locked for the others for a while, and their locks stop your edits.",
             "manual" => " Files another agent locked cannot be edited; use `lock` before a larger change.",
             _ => "",

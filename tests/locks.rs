@@ -637,3 +637,45 @@ async fn each_room_can_have_its_own_lock_settings() {
     a.node.remove_room("site").unwrap();
     assert!(a.node.overview().unwrap().room_settings.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_copy_of_a_file_is_one_file_on_any_branch() {
+    let a = Computer::new("mac", "Ann").await;
+    a.room("game");
+    let game = a.folder("game");
+    git(&game, &["init", "-q", "-b", "main"]);
+    git(&game, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&game, &["worktree", "add", "-q", "-b", "other", ".claude/worktrees/w"]);
+    a.node.configure("lock-scope", "branch").unwrap();
+    let (one, two, tree) = (a.open("game"), a.open("game"), a.open("game/.claude/worktrees/w"));
+    a.edit(&one, "x.rs").await;
+    git(&game, &["checkout", "-q", "-b", "feature"]);
+    assert!(!a.edit(&two, "x.rs").await.blocked.is_empty(), "the same file was given to two sessions");
+    assert_eq!(a.edit(&one, "x.rs").await.locked, ["x.rs"]);
+    assert_eq!(a.node.locks().unwrap().len(), 1);
+    assert_eq!(a.edit(&tree, "x.rs").await.locked, ["x.rs"], "another copy on another branch");
+    a.node.configure("lock-scope", "project").unwrap();
+    assert!(a.node.locks().unwrap().is_empty(), "locks of the old kind would block their own holders");
+    assert_eq!(a.edit(&one, "x.rs").await.locked, ["x.rs"]);
+    assert!(!a.edit(&tree, "x.rs").await.blocked.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebase_and_a_repository_inside_count_everywhere() {
+    let (a, b, ann, ben) = connected().await;
+    for c in [&a, &b] {
+        let game = c.folder("game");
+        git(&game, &["init", "-q", "-b", "main"]);
+        git(&game, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        std::fs::create_dir_all(game.join("vendor/lib")).unwrap();
+        git(&game.join("vendor/lib"), &["init", "-q", "-b", "elsewhere"]);
+        c.node.configure("lock-scope", "branch").unwrap();
+    }
+    a.edit(&ann, "f.txt").await;
+    a.lock(&ann, &["vendor"]).await.unwrap();
+    git(&b.folder("game"), &["checkout", "-q", "--detach"]);
+    assert!(!b.edit(&ben, "f.txt").await.blocked.is_empty(), "in the middle of a rebase");
+    git(&b.folder("game"), &["checkout", "-q", "-b", "topic"]);
+    assert_eq!(b.edit(&ben, "f.txt").await.locked, ["f.txt"]);
+    assert!(!b.edit(&ben, "vendor/lib/x.c").await.blocked.is_empty(), "inside another repository");
+}

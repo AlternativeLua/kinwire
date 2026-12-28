@@ -1,5 +1,5 @@
 use crate::guard::{self, Limit};
-use crate::node::{Node, Outcome, free_name, lock};
+use crate::node::{Node, Outcome, QUIET_NOTE, free_name, lock};
 use crate::store::Peer;
 use crate::wire::{
     Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, ReadMark, SPEAKS, now, random, valid_id,
@@ -354,12 +354,13 @@ impl Node {
             let mut again: Option<u64> = later;
             for mail in queued {
                 // Access may have been taken away while the message was waiting.
-                let Some(now) = self.known(peer.id).filter(|p| !p.paused) else { return Ok(None) };
+                let Some(peer_now) = self.known(peer.id).filter(|p| !p.paused) else { return Ok(None) };
                 let target = (mail.envelope.to.clone(), mail.envelope.room.clone());
-                if held.contains(&target) {
+                // Deleted, or known to have arrived, since the list was read.
+                if held.contains(&target) || !lock(&self.0.store).still_queued(mail.seq)? {
                     continue;
                 }
-                let answer = if now.may_use(mail.envelope.room.as_deref()) {
+                let answer = if peer_now.may_use(mail.envelope.room.as_deref()) {
                     ask(conn, &Frame::Message(mail.envelope.clone())).await?
                 } else {
                     Answer::Refused { reason: "that room is no longer shared".into() }
@@ -378,7 +379,7 @@ impl Node {
                     Answer::Refused { reason } => lock(&self.0.store).settle(mail.seq, "refused", reason)?,
                     Answer::Stored => lock(&self.0.store).settle(mail.seq, "stored", "")?,
                     Answer::Quiet { minutes } => {
-                        let note = format!("waits for the end of quiet mode, {} min", (*minutes).min(10_080));
+                        let note = format!("{QUIET_NOTE}{}", now() + (*minutes).min(10_080) as i64 * 60_000);
                         lock(&self.0.store).settle(mail.seq, "stored", &note)?
                     }
                     _ => lock(&self.0.store).settle(mail.seq, "sent", "")?,

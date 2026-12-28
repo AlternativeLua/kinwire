@@ -212,8 +212,8 @@ pub struct App {
     welcomed: bool,
     /// What was typed in forms that were left with escape.
     begun: Vec<(Form, Vec<Field>, Vec<Field>)>,
-    /// Messages that were left with escape, by who they are for.
-    drafts: Vec<(String, Field)>,
+    /// Messages that were left with escape, by the address they are for. One that is on its way stays until it has arrived.
+    drafts: Vec<(String, Field, Option<u64>)>,
 }
 
 impl App {
@@ -306,7 +306,7 @@ impl App {
     }
 
     fn write_to(&mut self, to: &str, shown: &str, reply: Option<String>) {
-        let known = self.drafts.iter().position(|(who, _)| who == shown);
+        let known = self.drafts.iter().position(|(address, ..)| address == to);
         let text = known.map(|at| self.drafts.remove(at).1).unwrap_or_default();
         let (to, shown) = (to.into(), shown.into());
         self.layers.push(Layer::Write { to, shown, reply, text, urgent: false, on_tick: false, problem: String::new(), sent: None });
@@ -316,7 +316,11 @@ impl App {
     fn answer(&mut self, seq: i64) {
         let Some(d) = &self.data else { return };
         let Some(l) = d.letters.iter().find(|l| l.seq == seq) else { return };
-        let other = if l.incoming { l.from.clone() } else { l.to.clone() };
+        if l.answer_to.is_empty() {
+            self.say(false, "that computer is no longer paired");
+            return;
+        }
+        let other = l.answer_to.clone();
         let (shown, reply) = (view::name_of(d, &other), l.to_human.then(|| l.id.clone()));
         self.write_to(&other, &shown, reply);
     }
@@ -359,6 +363,9 @@ impl App {
 
     fn answered(&mut self, number: u64, event: Event) -> Vec<Act> {
         self.waiting.retain(|(waiting, _)| *waiting != number);
+        if matches!(event, Event::Done(Ok(_))) {
+            self.drafts.retain(|(.., sent)| *sent != Some(number));
+        }
         let form = self.layers.iter().position(|l| matches!(l, Layer::Ask { sent: Some(sent), .. } | Layer::Write { sent: Some(sent), .. } if *sent == number));
         match (event, form) {
             (Event::Done(Err(error)), Some(at)) => {
@@ -752,10 +759,9 @@ impl App {
                     self.begun.retain(|(known, ..)| *known != form);
                     self.begun.push((form, first, fields));
                 }
-                // What is on its way already is no draft any more.
-                Some(Layer::Write { shown, text, sent: None, .. }) if !text.text.is_empty() => {
-                    self.drafts.retain(|(who, _)| *who != shown);
-                    self.drafts.push((shown, text));
+                Some(Layer::Write { to, text, sent, .. }) if !text.text.is_empty() => {
+                    self.drafts.retain(|(address, ..)| *address != to);
+                    self.drafts.push((to, text, sent));
                 }
                 _ => {}
             }

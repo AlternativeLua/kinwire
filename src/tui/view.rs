@@ -1,5 +1,5 @@
 use super::{App, Field, Layer, Row, Set, Tab};
-use crate::node::{Letter, Overview, Settings};
+use crate::node::{Letter, Overview, Settings, held_until};
 use crate::wire::{Level, now};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
@@ -223,11 +223,12 @@ pub fn minutes_left(until: i64) -> u64 {
     ((until - now()).max(0) as u64).div_ceil(60_000)
 }
 
-/// People by their name, everyone else by their address.
+/// People by their name and computer, everyone else by their address.
 pub fn name_of(d: &Overview, address: &str) -> String {
     match address.strip_prefix("human@") {
-        Some(computer) if computer == d.device => d.person.clone(),
-        Some(computer) => d.peers.iter().find(|p| p.name == computer).map_or(address.into(), |p| p.person.clone()),
+        Some(computer) if computer == d.device => "you".into(),
+        // With the computer, as people choose their own names and two can choose the same.
+        Some(computer) => d.peers.iter().find(|p| p.name == computer).map_or(address.into(), |p| format!("{} on {computer}", p.person)),
         None if address == "human" => "you".into(),
         None => address.into(),
     }
@@ -474,7 +475,8 @@ fn state_of(l: &Letter, look: Look) -> Option<Vec<Span<'static>>> {
     }
     match l.state.as_str() {
         "queued" => Some(state("●", look.warn(), "waits for that computer")),
-        "stored" if l.note.contains("quiet") => Some(state("●", look.warn(), "waits for quiet mode to end")),
+        "stored" if held_until(l).is_some_and(|until| until <= now()) => None,
+        "stored" if held_until(l).is_some() => Some(state("●", look.warn(), "waits for quiet mode to end")),
         "waiting" | "stored" => Some(state("●", look.warn(), "waits for a session")),
         "refused" => Some(state("●", look.bad(), "refused")),
         _ => None,
@@ -819,7 +821,7 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 head.extend(state);
             }
             let mut lines = vec![Said::from(Line::from(head))];
-            if !l.note.is_empty() {
+            if !l.note.is_empty() && held_until(l).is_none() {
                 lines.extend(wrap(&l.note, width).into_iter().map(|t| Said::from(Line::from(quiet(t)))));
             }
             lines.push(blank());

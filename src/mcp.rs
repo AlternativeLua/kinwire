@@ -1,7 +1,7 @@
 use crate::home::Home;
 use crate::ipc::{self, Request};
 use crate::locks::{Block, LockView, Taken};
-use crate::node::{Caller, Letter};
+use crate::node::{Caller, Letter, held_until};
 use crate::wire::{Level, now};
 use anyhow::Result;
 use rmcp::handler::server::wrapper::Parameters;
@@ -145,7 +145,11 @@ pub fn fate(l: &Letter) -> String {
     }
     match l.state.as_str() {
         "queued" => "waits until that computer is connected".into(),
-        "stored" if !l.note.is_empty() => format!("there, {}", l.note),
+        "stored" if held_until(l).is_some_and(|until| until > now()) => {
+            let left = ((held_until(l).unwrap_or(0) - now()) as u64).div_ceil(60_000);
+            format!("there, held by quiet mode for {left} more min")
+        }
+        "stored" if held_until(l).is_some() => "there, handed over when quiet mode ended, not read yet".into(),
         "stored" | "waiting" => "there, waits for the session".into(),
         "refused" => format!("refused: {}", l.note),
         _ => "delivered, not read yet".into(),

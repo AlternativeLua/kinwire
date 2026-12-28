@@ -24,7 +24,9 @@ const BYTES_PER_HOUR: usize = 1024 * 1024;
 const MAX_WAITING: usize = 200;
 const MAX_BATCH: usize = 128 * 1024;
 const MAX_FILES: usize = 20;
-const MAX_NOTICES: usize = 20;
+const MAX_NOTICES: usize = 60;
+/// Before the time at which the quiet mode that holds a message ends.
+pub const QUIET_NOTE: &str = "quiet until ";
 const SEND_WAIT: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
@@ -114,6 +116,9 @@ pub struct Me {
     pub level: Level,
     /// Until when messages wait, or 0.
     pub quiet_until: i64,
+    /// How locks work in its room: auto, manual or off.
+    #[serde(default)]
+    pub locks: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +166,8 @@ pub struct Letter {
     /// The name of the person who typed it, if one did.
     pub human: Option<String>,
     pub to_human: bool,
+    /// Where to write to the other end of this message; empty when it can no longer be reached.
+    pub answer_to: String,
     pub urgent: bool,
     pub read_at: i64,
     pub readers: String,
@@ -257,7 +264,8 @@ impl Node {
         }
         let open: Vec<String> = lock(&node.0.sessions).iter().map(|s| s.id.clone()).collect();
         let held = lock(&node.0.store).locks()?.into_iter().filter(|h| open.contains(&h.session)).collect();
-        lock(&node.0.locks).load(held);
+        let waiting = lock(&node.0.store).setting("waiting-files")?;
+        lock(&node.0.locks).load(held, waiting);
         tokio::spawn(node.clone().accept_loop());
         for peer in peers {
             node.open_link(peer.id);
@@ -395,6 +403,7 @@ impl Node {
         }
         s.wake.notify_one();
         let quiet_until = lock(&self.0.store).quiet(&s.id)?.unwrap_or(0);
+        let locks = lock(&self.0.store).room_setting(s.room.as_deref().unwrap_or_default(), "locks")?.unwrap_or_else(|| "auto".into());
         let me = Me {
             name: s.name.clone(),
             device: self.device()?,
@@ -402,6 +411,7 @@ impl Node {
             wakes: s.socket.is_some(),
             level: s.level,
             quiet_until,
+            locks,
         };
         drop(sessions);
         if let Some((old, new)) = renamed {
@@ -529,7 +539,8 @@ impl Node {
             && s.notices.len() < MAX_NOTICES
             && !s.notices.contains(&text)
         {
-            s.notices.push(text);
+            let full = s.notices.len() + 1 == MAX_NOTICES;
+            s.notices.push(if full { "More happened to your locks than fits here; use the kinwire `who` tool to see them.".into() } else { text });
             s.wake.notify_one();
         }
     }
@@ -574,7 +585,7 @@ impl Node {
         }
         let locks = self.locks()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
         let quiet_until = lock(&self.0.store).quiet(&id)?.unwrap_or(0);
-        Ok(Who { me: Me { name, device, room, wakes, level, quiet_until }, agents, away, locks, people })
+        Ok(Who { me: Me { name, device, room, wakes, level, quiet_until, locks: String::new() }, agents, away, locks, people })
     }
 
     pub fn announce(
@@ -953,8 +964,8 @@ impl Node {
             return refuse("the message is malformed");
         }
         let peer_id = peer.id.to_string();
-        if lock(&self.0.store).already_received(&peer_id, &e.id)? {
-            return Ok(Answer::Ok);
+        if let Some(arrived) = lock(&self.0.store).already_received(&peer_id, &e.id)? {
+            return Ok(if arrived { Answer::Ok } else { Answer::Stored });
         }
         if !peer.may_use(e.room.as_deref()) {
             return refuse("that room is not shared with you");
@@ -1078,7 +1089,7 @@ impl Node {
         Ok((e.human || lead) && (peer.mine || lock(&self.0.rates).allow(&[limit])))
     }
 
-    fn is_quiet(&self, session: &str) -> bool {
+    pub(crate) fn is_quiet(&self, session: &str) -> bool {
         lock(&self.0.store).quiet(session).ok().flatten().is_some()
     }
 
@@ -1099,7 +1110,10 @@ impl Node {
         self.0.quiet_set.notify_one();
         Ok(match minutes {
             Some(_) => format!("messages for {who} wait until quiet mode ends"),
-            None => format!("quiet mode is off for {who}"),
+            None => match lock(&self.0.store).quiet("")?.filter(|_| !id.is_empty()) {
+                Some(until) => format!("{who} has no quiet time of its own any more, but the whole computer is quiet for {} more min", minutes_until(until)),
+                None => format!("quiet mode is off for {who}"),
+            },
         })
     }
 
@@ -1108,6 +1122,7 @@ impl Node {
             s.wake.notify_one();
         }
         self.presence_changed();
+        self.locks_changed();
     }
 
     /// Messages that really are in front of their reader now.
@@ -1259,10 +1274,19 @@ impl Node {
             None => "removed".into(),
         };
         let e = mail.envelope;
+        let mine = mail.incoming && mail.peer == LOCAL && e.human;
+        let everyone = e.room.as_ref().filter(|_| mail.everyone).map(|r| format!("#{r}"));
+        let answer_to = match (&sender, mail.incoming && !mine) {
+            (None, _) => String::new(),
+            (_, true) => format!("{}@{other}", e.from),
+            (_, false) => everyone.unwrap_or_else(|| format!("{}@{other}", e.to.as_deref().unwrap_or_default())),
+        };
         let target = e.to.filter(|_| !mail.everyone).or_else(|| e.room.as_ref().map(|r| format!("#{r}"))).unwrap_or_default();
         let human = match (e.human, &sender, mail.incoming) {
             (false, ..) => None,
             (_, Some(s), true) => Some(s.person.clone()),
+            // Never the person here, whose word counts for more.
+            (_, None, true) => Some(UNPAIRED.to_string()),
             _ => Some(self.person()?),
         };
         let (from, to) = match mail.incoming {
@@ -1273,7 +1297,11 @@ impl Node {
             seq: mail.seq,
             id: mail.id,
             from,
-            person: sender.filter(|s| !s.mine && mail.incoming).map(|s| s.person),
+            person: match sender {
+                None if mail.incoming => Some(UNPAIRED.into()),
+                sender => sender.filter(|s| !s.mine && mail.incoming).map(|s| s.person),
+            },
+            answer_to,
             to,
             room: e.room,
             reply_to: e.reply_to,
@@ -1360,8 +1388,11 @@ impl Node {
             _ => bail!("there is no setting called {key}"),
         }
         lock(&self.0.store).set(key, value)?;
-        if key == "locks" {
-            self.drop_locks_where_off()?;
+        if key == "locks" || key == "lock-scope" {
+            self.apply_lock_settings()?;
+        }
+        if (key, value) == ("receipts", "off") {
+            lock(&self.0.store).no_receipts()?;
         }
         if key == "keep-days" {
             lock(&self.0.store).prune()?;
@@ -1391,7 +1422,7 @@ impl Node {
             ensure!(fine, "{key} cannot be {value}");
         }
         lock(&self.0.store).set_room(room, key, value)?;
-        self.drop_locks_where_off()
+        self.apply_lock_settings()
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -1510,6 +1541,13 @@ impl Node {
     }
 }
 
+const UNPAIRED: &str = "someone no longer paired";
+
+/// When the quiet mode ends that a message sent from here waits for.
+pub fn held_until(l: &Letter) -> Option<i64> {
+    l.note.strip_prefix(QUIET_NOTE)?.parse().ok()
+}
+
 fn held(minutes: u32) -> String {
     format!("held: they want quiet for {minutes} more min, and get it then")
 }
@@ -1553,20 +1591,29 @@ fn absolute(file: &str, cwd: &Path) -> PathBuf {
     real(&full)
 }
 
-/// The git branch checked out where the file is, or the commit when there is none.
-pub(crate) fn branch_of(file: &str, cwd: &Path) -> Option<String> {
-    let full = absolute(file, cwd);
-    let top = full.ancestors().find(|d| d.join(".git").exists())?;
-    let git = top.join(".git");
-    let git = match git.is_dir() {
-        true => git,
-        false => real(&top.join(std::fs::read_to_string(&git).ok()?.trim().strip_prefix("gitdir:")?.trim())),
+/// Which copy of the project a file is in, and the branch checked out there. No branch when git is in the middle of something,
+/// or when the file belongs to a repository of its own inside the project: then its locks count everywhere.
+pub(crate) fn branch_of(file: &str, cwd: &Path, base: &Path) -> (Option<String>, Option<String>) {
+    let repository = |path: &Path| path.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf);
+    let git_folder = |top: &Path| {
+        let git = top.join(".git");
+        match git.is_dir() {
+            true => Some(git),
+            false => Some(real(&top.join(std::fs::read_to_string(&git).ok()?.trim().strip_prefix("gitdir:")?.trim()))),
+        }
     };
-    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
-    Some(match head.trim().strip_prefix("ref: refs/heads/") {
-        Some(branch) => branch.to_string(),
-        None => format!("commit-{}", head.trim().chars().take(12).collect::<String>()),
-    })
+    let Some(top) = repository(&absolute(file, cwd)) else { return (None, None) };
+    let tree = Some(top.to_string_lossy().into_owned());
+    let Some(git) = git_folder(&top) else { return (None, tree) };
+    if let Some(main) = repository(&real(base)).filter(|main| *main != top) {
+        let worktrees = git_folder(&main).map(|g| g.join("worktrees"));
+        if worktrees.is_none_or(|w| !git.starts_with(real(&w))) {
+            return (None, tree);
+        }
+    }
+    let head = std::fs::read_to_string(git.join("HEAD")).unwrap_or_default();
+    let branch = head.trim().strip_prefix("ref: refs/heads/").filter(|b| *b != ".invalid").map(String::from);
+    (branch, tree)
 }
 
 /// Follows links in the part that exists; a file about to be created does not yet.
