@@ -768,6 +768,7 @@ impl Node {
             if link.live().is_some() {
                 open.push((peer.id, receipts.len(), peer.mine && e.to.is_none()));
             }
+            link.call_now.store(true, std::sync::atomic::Ordering::Relaxed);
             link.wake.notify_one();
             receipts.push(Receipt {
                 id: e.id,

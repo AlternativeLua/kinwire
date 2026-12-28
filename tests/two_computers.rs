@@ -579,3 +579,49 @@ async fn a_busy_agent_does_not_keep_computers_apart() {
         sleep(Duration::from_millis(1)).await;
     }
 }
+
+/// Counts how often a computer that was turned away calls again.
+async fn calls_within(seconds: u64, polite: bool) -> usize {
+    let a = Computer::new("mac", "Ann").await;
+    a.room("game");
+    let ann = a.open("game");
+    let invite = a.node.invite(false, vec!["game".into()], 5).await.unwrap();
+    let key = SecretKey::generate();
+    let (endpoint, pairing) = raw(PAIR, &key, invite.addr.clone()).await.unwrap();
+    let port = endpoint.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+    let addr = iroh::EndpointAddr::new(key.public()).with_ip_addr(([127, 0, 0, 1], port).into());
+    let request = PairRequest { secret: invite.secret, device: "evil".into(), person: "Eve".into(), addr };
+    endpoint.set_alpns(vec![MAIN.to_vec()]);
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (listening, counted) = (endpoint.clone(), calls.clone());
+    tokio::spawn(async move {
+        while let Some(incoming) = listening.accept().await {
+            let Ok(conn) = incoming.await else { continue };
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if polite && let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                let _ = recv.read_to_end(1 << 20).await;
+                let _ = send.write_all(br#"{"answer":"ok"}"#).await;
+                let _ = send.finish();
+                sleep(Duration::from_millis(20)).await;
+            }
+            conn.close(403u32.into(), b"not paired");
+        }
+    });
+    ask(&pairing, &postcard::to_stdvec(&request).unwrap()).await.unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(seconds);
+    let mut n = 0;
+    while std::time::Instant::now() < end {
+        // News to pass on must not speed it up either.
+        n += 1;
+        a.node.announce(&ann.caller, Some(format!("step {n}")), None, None).unwrap();
+        sleep(Duration::from_millis(20)).await;
+    }
+    calls.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_was_turned_away_does_not_call_without_end() {
+    let (refused, dropped) = tokio::join!(calls_within(6, false), calls_within(6, true));
+    assert!((2..=8).contains(&refused), "{refused} calls after being refused");
+    assert!((2..=8).contains(&dropped), "{dropped} calls after an answer and a hang-up");
+}

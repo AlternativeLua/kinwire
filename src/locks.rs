@@ -130,7 +130,7 @@ enum Clash {
     Here(Held),
     Taking { session: String },
     There { peer: EndpointId, lock: Lock, left: i64 },
-    Promised { peer: EndpointId, agent: String, why: Option<String>, left: i64 },
+    Promised { peer: EndpointId, path: String, agent: String, why: Option<String>, left: i64 },
 }
 
 fn clash(room: &str, path: &str, other_room: &str, other: &str) -> bool {
@@ -207,14 +207,15 @@ impl Table {
         }
         for (peer, list) in self.theirs.iter().filter(|(peer, _)| allowed(peer)) {
             for t in list {
-                if clash(room, path, &t.lock.room, &t.lock.path) && !self.ignores(*peer, room, &t.lock.path) {
+                if clash(room, path, &t.lock.room, &t.lock.path) && !self.ignores(*peer, room, &t.lock.path) && !self.ignores(*peer, room, path) {
                     found.push(Clash::There { peer: *peer, lock: t.lock.clone(), left: t.until - now() });
                 }
             }
         }
         for p in self.promised.iter().filter(|p| allowed(&p.peer)) {
-            if p.paths.iter().any(|other| clash(room, path, &p.room, other) && !self.ignores(p.peer, room, other)) {
-                found.push(Clash::Promised { peer: p.peer, agent: p.agent.clone(), why: p.why.clone(), left: p.left });
+            let other = p.paths.iter().find(|other| clash(room, path, &p.room, other) && !self.ignores(p.peer, room, other));
+            if let Some(other) = other.filter(|_| !self.ignores(p.peer, room, path)) {
+                found.push(Clash::Promised { peer: p.peer, path: other.clone(), agent: p.agent.clone(), why: p.why.clone(), left: p.left });
             }
         }
         if asking.is_none() {
@@ -388,7 +389,10 @@ impl Node {
                     h.until = h.until.max(now() + h.lease);
                     // Others only need to hear when their copy of the end time gets old.
                     let (id, late) = (h.id.clone(), h.until - h.lease / 4);
-                    tell |= table.published.iter().any(|((_, known), until)| *known == id && *until < late);
+                    tell |= table
+                        .published
+                        .iter()
+                        .any(|((peer, known), until)| *known == id && *until < late && self.link(*peer).is_some_and(|l| l.live().is_some()));
                 }
                 lock(&self.0.store).save_locks(&table.held)?;
                 drop(table);
@@ -435,7 +439,7 @@ impl Node {
                 for (path, clashes) in &found {
                     table.wait_for(session, room, path);
                     for clash in clashes {
-                        if let Clash::Promised { peer, agent, why, left } = clash
+                        if let Clash::Promised { peer, path, agent, why, left } = clash
                             && let Some(p) = peers.iter().find(|p| p.id == *peer)
                         {
                             let (room, path, why) = (room.clone(), path.clone(), why.clone());
@@ -465,7 +469,8 @@ impl Node {
         let mut table = lock(&self.0.locks);
         let lost = table.pending.iter().position(|p| p.id == claim.id).is_none_or(|at| table.pending.remove(at).lost);
         for (peer, lock) in refusals {
-            if table.ignores(peer.id, room, &lock.path) {
+            let mut meant = paths.iter().filter(|p| clash(room, p, &lock.room, &lock.path));
+            if table.ignores(peer.id, room, &lock.path) || meant.all(|p| table.ignores(peer.id, room, p)) {
                 continue;
             }
             let path = paths.iter().find(|p| clash(room, p, &lock.room, &lock.path)).unwrap_or(&paths[0]).clone();
@@ -514,6 +519,9 @@ impl Node {
             return Ok(taken);
         }
         if !silent.is_empty() {
+            for (path, _) in &silent {
+                table.wait_for(session, room, path);
+            }
             drop(table);
             for (path, clash) in silent {
                 taken.blocked.extend(self.blocks(place, &path, vec![clash], &peers)?);
@@ -726,7 +734,8 @@ impl Node {
             table.denied.retain(|d| d.peer != peer.id || d.elsewhere || now() - d.at < 60_000);
             let before = table.theirs.remove(&peer.id).unwrap_or_default();
             for t in &mut fresh {
-                if let Some(old) = before.iter().find(|old| old.lock.id == t.lock.id) {
+                let same = |old: &&Theirs| old.lock.id == t.lock.id || (old.lock.room == t.lock.room && old.lock.path == t.lock.path);
+                if let Some(old) = before.iter().find(same) {
                     t.key = old.key.clone();
                 }
             }
@@ -889,6 +898,7 @@ impl Node {
         {
             let mut table = lock(&self.0.locks);
             table.theirs.remove(&peer);
+            table.published.retain(|(known, _), _| *known != peer);
             table.promised.retain(|p| p.peer != peer);
             table.takeovers.retain(|t| t.peer != peer);
             table.denied.retain(|d| d.peer != peer);
@@ -1037,7 +1047,7 @@ impl Node {
                     Clash::Here(h) => (name(&h.session), None, h.why, minutes(h.until - now())),
                     Clash::Taking { session } => (name(&session), None, None, 1),
                     Clash::There { peer, lock, left } => (there(peer, &lock.agent), person(peer), lock.why, minutes(left)),
-                    Clash::Promised { peer, agent, why, left } => (there(peer, &agent), person(peer), why, minutes(left)),
+                    Clash::Promised { peer, agent, why, left, .. } => (there(peer, &agent), person(peer), why, minutes(left)),
                 };
                 Block { path: path.into(), holder, person, why, minutes_left, told: place.wakes, outranked }
             })

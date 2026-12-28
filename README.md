@@ -79,6 +79,17 @@ your shell could get around it.
 
 **5. Open new Claude Code sessions** in the project on both computers, and ask one of them: *"Who is on kinwire?"*
 
+**Updating:** get the new program as in step 1, then run these and open new sessions. Computers with different versions keep
+working together, but files are only locked between those that have 0.2 or later.
+
+```bash
+claude plugin marketplace update kinwire
+```
+
+```bash
+claude plugin update kinwire@kinwire
+```
+
 ## What agents can do
 
 | Tool | Use |

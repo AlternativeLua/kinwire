@@ -127,7 +127,7 @@ fn press(app: &mut App, keys: &[KeyCode]) -> Vec<Act> {
 
 /// The answer to what the person is waiting for.
 fn answer(app: &App, event: Event) -> Event {
-    Event::Answer(app.busy.expect("nothing is waited for").1, Box::new(event))
+    Event::Answer(app.waiting.last().expect("nothing is waited for").0, Box::new(event))
 }
 
 fn write(app: &mut App, text: &str) {
@@ -157,7 +157,7 @@ fn every_size_draws_without_trouble() {
         for tab in Tab::ALL {
             let mut app = app(data.clone());
             app.go(tab);
-            for layer in [None, Some(Layer::Help), Some(app.add_computer()), Some(welcome()), Some(room_form(true))] {
+            for layer in [None, Some(Layer::Help), Some(app.add_computer()), Some(welcome()), Some(room_form(Some(vec![])))] {
                 app.layers = layer.into_iter().collect();
                 for (width, height) in [(1, 1), (5, 3), (20, 8), (40, 12), (79, 24), (200, 60)] {
                     screen(&app, width, height);
@@ -211,8 +211,8 @@ fn a_new_user_is_led_from_the_name_to_a_code() {
     // Without a room, sharing first asks for the project folder.
     press(&mut app, &[Char('a'), Down, Enter]);
     assert!(screen(&app, 90, 30).contains("Link a project folder"));
-    assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::LinkRoom { then_invite: true, .. }]));
-    let next = app.on(answer(&app, Event::Linked { room: "game".into(), then_invite: true }));
+    assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::LinkRoom { invite: Some(_), .. }]));
+    let next = app.on(answer(&app, Event::Linked { room: "game".into(), invite: Some(vec![]) }));
     assert!(matches!(&next[..], [Act::Invite { mine: false, rooms }] if rooms == &["game"]));
     app.on(Event::Invited { code: format!("kinwire-{}", "A".repeat(300)), mine: false, rooms: vec!["game".into()] });
     let text = screen(&app, 90, 30);
@@ -251,7 +251,8 @@ fn joining_shows_who_asks_and_defaults_to_no() {
     let paired = Paired { name: "arch".into(), person: "Ben".into(), mine: false, unlinked_rooms: vec!["game".into()] };
     app.on(Event::Joined(paired));
     assert!(screen(&app, 90, 30).contains("Where is your copy of #game?"));
-    app.on(Event::Linked { room: "game".into(), then_invite: false });
+    press(&mut app, &[Enter]);
+    app.on(answer(&app, Event::Linked { room: "game".into(), invite: None }));
     assert!(screen(&app, 90, 30).contains("arch belongs to Ben"));
 }
 
@@ -417,4 +418,66 @@ fn rows_that_look_the_same_do_not_hold_the_cursor() {
     app.on(Event::Data(Ok(Box::new(twice))));
     press(&mut app, &[Down; 2]);
     assert_eq!(app.selected(), Some(&Row::Agent("web@mac".into())));
+}
+
+#[test]
+fn messages_open_and_codes_show_whatever_else_was_done() {
+    let mut app = app(full());
+    press(&mut app, &[Down, Down, Down, Enter, Enter]);
+    press(&mut app, &[Char('2')]);
+    assert!(matches!(press(&mut app, &[Enter])[..], [Act::Read(58)]));
+    let number = app.ticket(&Act::Read(58));
+    assert!(number > 0);
+    app.on(Event::Answer(number, Box::new(Event::Letter(letter(58, "api", "tools@desk", "the whole text", "queued")))));
+    assert!(screen(&app, 90, 30).contains("the whole text"));
+
+    // A code arrives although help was opened and closed, and a message was read meanwhile.
+    press(&mut app, &[Esc, Char('a')]);
+    assert!(matches!(press(&mut app, &[Enter])[..], [Act::Invite { mine: true, .. }]));
+    let invite = app.waiting.last().unwrap().0;
+    press(&mut app, &[Char('?'), Esc]);
+    assert_eq!(press(&mut app, &[Enter]).len(), 1);
+    let read = app.waiting.last().unwrap().0;
+    app.on(Event::Answer(read, Box::new(Event::Letter(letter(58, "api", "x", "read", "sent")))));
+    press(&mut app, &[Esc]);
+    assert_eq!(app.busy(), Some("Making a code"));
+    app.on(Event::Answer(invite, Box::new(Event::Invited { code: "kinwire-abc".into(), mine: true, rooms: vec![] })));
+    assert!(screen(&app, 90, 30).contains("kinwire join kinwire-abc") && app.busy().is_none());
+}
+
+#[test]
+fn ticked_rooms_go_into_the_invite_with_a_new_one() {
+    let mut app = app(full());
+    press(&mut app, &[Char('a'), Down, Enter, Char(' '), Down, Down, Enter]);
+    assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::LinkRoom { invite: Some(rooms), .. }] if rooms == &["game"]));
+    let next = app.on(answer(&app, Event::Linked { room: "third".into(), invite: Some(vec!["game".into()]) }));
+    assert!(matches!(&next[..], [Act::Invite { rooms, .. }] if rooms == &["game", "third"]));
+}
+
+#[test]
+fn an_old_draft_does_not_hide_a_new_value() {
+    let mut app = app(full());
+    app.go(Tab::Settings);
+    app.row[2] = Some(Row::Set(Set::Person));
+    app.settle();
+    press(&mut app, &[Enter]);
+    write(&mut app, " Old");
+    press(&mut app, &[Esc]);
+    let mut renamed = full();
+    renamed.person = "Anna".into();
+    app.on(Event::Data(Ok(Box::new(renamed))));
+    press(&mut app, &[Enter]);
+    let Some(Layer::Ask { fields, .. }) = app.layers.last() else { panic!() };
+    assert_eq!(fields[0].value(), "Anna");
+}
+
+#[test]
+fn a_hostile_message_does_not_stall_the_screen() {
+    let mut app = app(full());
+    for text in ["e\u{301}".repeat(100) + &"\u{301}".repeat(32_000), "\n".repeat(65_500), "a ".repeat(32_000)] {
+        app.layers = vec![Layer::Reading { letter: letter(1, "net@arch", "api", &text, "handed"), scroll: 0 }];
+        let start = Instant::now();
+        screen(&app, 120, 40);
+        assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
+    }
 }

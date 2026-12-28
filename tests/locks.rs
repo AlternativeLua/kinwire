@@ -426,12 +426,14 @@ async fn a_copied_id_does_not_turn_a_choice_onto_another_lock() {
 async fn silence_is_not_a_yes_to_a_takeover() {
     let a = Computer::new("mac", "Ann").await;
     a.room("game");
-    let ann = a.open("game");
+    let mut ann = a.open("game");
     let guest = Guest::join(&a, None).await;
     guest.hello(vec![theirs("l-1", "x.rs")]).await;
     a.node.set_level("game", Level::Lead).unwrap();
     let taken = a.node.lock_files(&ann.caller, &["x.rs".into()], None, None, true).await.unwrap();
     assert!(taken.locked.is_empty() && taken.blocked[0].holder == "evil@evil", "{taken:?}");
+    guest.hello(vec![]).await;
+    while !ann.next().await.contains("Free now: x.rs") {}
     assert_eq!(a.lock(&ann, &["free.rs"]).await.unwrap().locked, ["free.rs"]);
 }
 
@@ -552,4 +554,25 @@ async fn a_lock_in_use_does_not_look_free_elsewhere() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert!(!b.edit(&ben, "x.rs").await.blocked.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn going_past_a_lock_works_for_a_claimed_folder_and_changing_ids() {
+    let a = Computer::new("mac", "Ann").await;
+    a.room("game");
+    let ann = a.open("game");
+    let guest = Guest::join(&a, Some(|_| Answer::Ok)).await;
+    assert_eq!(claim(&guest.conn, "game", &["src"]).await, Answer::Ok);
+    assert!(!a.edit(&ann, "src/a.rs").await.blocked.is_empty());
+    let shown = a.node.locks().unwrap();
+    assert_eq!((shown.len(), shown[0].path.as_str()), (1, "src"));
+    a.node.break_lock(&shown[0].id).unwrap();
+    claim(&guest.conn, "game", &["src"]).await;
+    assert_eq!(a.edit(&ann, "src/a.rs").await.locked, ["src/a.rs"]);
+
+    guest.hello(vec![theirs("l-1", "y.rs")]).await;
+    let id = |path: &str| a.node.locks().unwrap().into_iter().find(|l| l.path == path).unwrap().id;
+    let first = id("y.rs");
+    guest.hello(vec![theirs("l-2", "y.rs")]).await;
+    assert_eq!(id("y.rs"), first, "the row changed below an open menu");
 }

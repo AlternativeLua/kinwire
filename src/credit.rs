@@ -239,15 +239,20 @@ pub fn add_to_message(folder: &Path, file: &Path, credits: &[Credit]) -> Result<
     if written.trim().is_empty() {
         return Ok(());
     }
+    // `Name <address> seconds zone`
     let ident = |who: &str| {
         let ident = git(folder, &["var", who]).unwrap_or_default().to_lowercase();
-        ident.rsplit_once('>').map(|(ident, _)| format!("{ident}>")).unwrap_or_default()
+        let (person, time) = ident.rsplit_once("> ").unwrap_or_default();
+        let address = person.rsplit_once('<').map(|(_, address)| address.to_string()).unwrap_or_default();
+        (address, time.split(' ').next().unwrap_or_default().to_string())
     };
-    let address = |ident: &str| ident.rsplit_once('<').map(|(_, address)| address.to_string());
-    let author = ident("GIT_AUTHOR_IDENT");
-    // Someone else's commit being amended, or the same commit made again: its authors are settled.
-    let again = git(folder, &["log", "-1", "--format=%B"]).is_some_and(|last| last.to_lowercase().trim() == written.trim());
-    if again || address(&author) != address(&ident("GIT_COMMITTER_IDENT")) {
+    let (author, time) = ident("GIT_AUTHOR_IDENT");
+    let own = |key: &str| git(folder, &["config", "--get", key]).is_some_and(|address| address.to_lowercase() == author);
+    let someone_else = author != ident("GIT_COMMITTER_IDENT").0 && !own("user.email") && !own("author.email");
+    // An amended commit keeps its time. With the same words too, it is the same commit made again.
+    let again = git(folder, &["log", "-1", "--format=%at %B"])
+        .is_some_and(|last| last.to_lowercase().split_once(' ').is_some_and(|(at, words)| at == time && words.trim() == written.trim()));
+    if someone_else || again {
         return Ok(());
     }
     let mut command = Command::new("git");
@@ -259,7 +264,7 @@ pub fn add_to_message(folder: &Path, file: &Path, credits: &[Credit]) -> Result<
     for credit in credits.iter().filter(|c| valid(c)) {
         let address = format!("<{}>", credit.email.to_lowercase());
         let named = written.lines().any(|l| l.starts_with("co-authored-by:") && l.contains(&address));
-        if !named && !author.contains(&address) {
+        if !named && author != credit.email.to_lowercase() {
             command.arg("--trailer").arg(format!("Co-authored-by: {} <{}>", credit.name, credit.email));
             any = true;
         }

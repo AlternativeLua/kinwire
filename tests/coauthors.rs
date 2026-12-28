@@ -88,22 +88,38 @@ fn names_go_into_real_messages_and_nowhere_else() {
     assert!(verbose.starts_with(&format!("Fix\n\n{line}\n")) && verbose.contains("+x"), "{verbose}");
 }
 
+/// Real commits with a hook that adds Ben, as kinwire's own hook would.
 #[test]
-fn settled_authors_stay_and_a_number_sign_is_no_comment() {
+fn new_commits_name_people_and_settled_ones_stay() {
     let dir = tempfile::tempdir().unwrap();
     repository(dir.path());
-    let program = env!("CARGO_BIN_EXE_kinwire");
-    assert!(Path::new(program).exists());
-    let file = dir.path().join("MSG");
-    let add = |text: &str| {
+    let add = |text: &str, env: &[(&str, &str)]| {
+        // What git gives the hook about the commit being made.
+        let file = dir.path().join("MSG");
         std::fs::write(&file, text).unwrap();
-        credit::add_to_message(dir.path(), &file, &[ben()]).unwrap();
-        std::fs::read_to_string(&file).unwrap()
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "helper_adds_ben", "--ignored", "--nocapture"])
+            .env("KINWIRE_TEST_REPO", dir.path())
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        std::fs::read_to_string(&file).unwrap().contains("Co-authored-by: Ben")
     };
-    git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "Same words"]);
-    assert_eq!(add("Same words\n"), "Same words\n", "an amended commit keeps its authors");
-    assert!(add("Other words\n").contains("Ben"));
-    assert_eq!(add("# only a comment\n"), "# only a comment\n");
+    git(dir.path(), &["commit", "-q", "--allow-empty", "--date", "1700000000 +0000", "-m", "wip"]);
+    assert!(add("wip\n", &[]), "the same words again are a new commit");
+    assert!(!add("wip\n", &[("GIT_AUTHOR_DATE", "@1700000000 +0000")]), "an amended commit keeps its authors");
+    assert!(!add("New words\n", &[("GIT_AUTHOR_NAME", "Cat"), ("GIT_AUTHOR_EMAIL", "cat@example.org")]), "someone else's commit");
+    assert!(add("New words\n", &[("GIT_COMMITTER_EMAIL", "ann@work.example.org")]), "two addresses of the same person");
+    assert!(add("#12 fix\n", &[("GIT_EDITOR", ":")]) && !add("# only a comment\n", &[("GIT_EDITOR", "vim")]));
+}
+
+#[test]
+#[ignore = "run by the test above, in a process with its own environment"]
+fn helper_adds_ben() {
+    let Some(dir) = std::env::var_os("KINWIRE_TEST_REPO") else { return };
+    let dir = Path::new(&dir);
+    credit::add_to_message(dir, &dir.join("MSG"), &[ben()]).unwrap();
 }
 
 #[test]

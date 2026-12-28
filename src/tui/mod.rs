@@ -74,7 +74,7 @@ pub enum Set {
 pub enum Act {
     Call(Request, String),
     Invite { mine: bool, rooms: Vec<String> },
-    LinkRoom { name: String, folder: String, then_invite: bool },
+    LinkRoom { name: String, folder: String, invite: Option<Vec<String>> },
     RemoveRoom(String),
     Join(String),
     FindGithub(String),
@@ -93,7 +93,7 @@ pub enum Event {
     Data(Result<Box<Overview>>),
     Done(Result<String>),
     Invited { code: String, mine: bool, rooms: Vec<String> },
-    Linked { room: String, then_invite: bool },
+    Linked { room: String, invite: Option<Vec<String>> },
     Joined(Paired),
     Github(Credit),
     Letter(Letter),
@@ -101,7 +101,7 @@ pub enum Event {
     Answer(u64, Box<Event>),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Field {
     pub label: &'static str,
     pub text: Vec<char>,
@@ -151,7 +151,8 @@ pub enum Form {
     Welcome,
     Device,
     Person,
-    Room { then_invite: bool },
+    /// With the rooms ticked already, when an invite follows.
+    Room { invite: Option<Vec<String>> },
     FolderFor(String),
     Join,
     Rename(String),
@@ -172,7 +173,7 @@ pub enum Layer {
     Help,
     Note { title: String, text: String },
     Menu { title: String, text: String, items: Vec<(String, Choice)>, at: usize, chosen: Option<usize> },
-    Ask { form: Form, title: &'static str, hint: String, fields: Vec<Field>, at: usize, problem: String, sent: bool },
+    Ask { form: Form, title: &'static str, hint: String, fields: Vec<Field>, at: usize, problem: String, sent: Option<u64>, first: Vec<Field> },
     Rooms { items: Vec<(String, bool)>, at: usize, peer: Option<String> },
     Code { code: String, mine: bool, rooms: Vec<String>, expires: i64, before: Vec<String>, copied: bool },
     Paired { name: String, person: String },
@@ -187,14 +188,14 @@ pub struct App {
     pub place: [usize; 3],
     pub layers: Vec<Layer>,
     pub toast: Option<(bool, String, Instant)>,
-    /// What the person waits for, and its number. Escape gives up waiting, and a late answer then changes nothing on screen.
-    pub busy: Option<(&'static str, u64)>,
+    /// What the person waits for, by number. Leaving a form gives up on its answer, which then changes nothing on screen.
+    waiting: Vec<(u64, &'static str)>,
     started: u64,
     pub quit: bool,
     pub color: bool,
     welcomed: bool,
     /// What was typed in forms that were left with escape.
-    begun: Vec<(Form, Vec<Field>)>,
+    begun: Vec<(Form, Vec<Field>, Vec<Field>)>,
 }
 
 impl App {
@@ -207,7 +208,7 @@ impl App {
             place: [0; 3],
             layers: Vec::new(),
             toast: None,
-            busy: None,
+            waiting: Vec::new(),
             started: 0,
             quit: false,
             color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
@@ -282,10 +283,8 @@ impl App {
         self.toast = Some((good, text.into(), Instant::now()));
     }
 
-    fn begin(&mut self, act: Act) -> Vec<Act> {
-        self.started += 1;
-        self.busy = waiting_for(&act).map(|text| (text, self.started));
-        vec![act]
+    pub fn busy(&self) -> Option<&'static str> {
+        self.waiting.last().map(|(_, what)| *what)
     }
 
     /// The number an act was started under, or 0 when nobody waits for it.
@@ -293,28 +292,42 @@ impl App {
         if waiting_for(act).is_some() { self.started } else { 0 }
     }
 
-    fn late(&mut self, event: Event) {
-        match event {
-            Event::Done(Ok(text)) => self.say(true, text.replace('\n', " ")),
-            Event::Done(Err(error)) => self.say(false, format!("{error:#}")),
-            Event::Joined(paired) => self.say(true, format!("Paired with {} after all", paired.name)),
-            Event::Linked { room, .. } => self.say(true, format!("Sessions in that folder are now in #{room}")),
-            _ => {}
+    /// At most one of the acts is one to wait for.
+    pub fn on(&mut self, event: Event) -> Vec<Act> {
+        let acts = self.handle(event);
+        for what in acts.iter().filter_map(waiting_for) {
+            self.started += 1;
+            self.waiting.push((self.started, what));
+        }
+        acts
+    }
+
+    fn answered(&mut self, number: u64, event: Event) -> Vec<Act> {
+        self.waiting.retain(|(waiting, _)| *waiting != number);
+        let form = self.layers.iter().position(|l| matches!(l, Layer::Ask { sent: Some(sent), .. } if *sent == number));
+        match (event, form) {
+            (Event::Done(Err(error)), Some(at)) => {
+                if let Layer::Ask { problem, sent, .. } = &mut self.layers[at] {
+                    (*problem, *sent) = (format!("{error:#}"), None);
+                }
+                Vec::new()
+            }
+            (Event::Linked { room, .. }, None) => {
+                self.say(true, format!("Sessions in that folder are now in #{room}"));
+                Vec::new()
+            }
+            (Event::Github(_), None) => Vec::new(),
+            (event, Some(at)) => {
+                self.layers.remove(at);
+                self.handle(event)
+            }
+            (event, None) => self.handle(event),
         }
     }
 
-    pub fn on(&mut self, event: Event) -> Vec<Act> {
+    fn handle(&mut self, event: Event) -> Vec<Act> {
         match event {
-            Event::Answer(number, event) => {
-                if number > 0 && self.busy.is_none_or(|(_, waiting)| waiting != number) {
-                    self.late(*event);
-                    return Vec::new();
-                }
-                if number > 0 {
-                    self.busy = None;
-                }
-                return self.on(*event);
-            }
+            Event::Answer(number, event) => return self.answered(number, *event),
             Event::Input(Input::Key(key)) if key.kind != KeyEventKind::Release => return self.key(key),
             Event::Input(Input::Paste(text)) => {
                 if let Some(Layer::Ask { form, fields, at, problem, .. }) = self.layers.last_mut() {
@@ -334,33 +347,23 @@ impl App {
             Event::Data(Err(error)) => {
                 self.problem = Some(format!("{error:#}"));
             }
-            Event::Done(result) => {
-                match result {
-                    Ok(text) if text.contains('\n') => {
-                        let (title, text) = text.split_once('\n').unwrap_or_default();
-                        self.layers.push(Layer::Note { title: title.into(), text: text.into() });
-                    }
-                    Ok(text) => self.say(true, text),
-                    Err(error) => {
-                        let text = format!("{error:#}");
-                        match self.layers.last_mut() {
-                            Some(Layer::Ask { problem, sent: true, .. }) => *problem = text,
-                            _ => self.say(false, text),
-                        }
-                    }
-                }
+            Event::Done(Ok(text)) if text.contains('\n') => {
+                let (title, text) = text.split_once('\n').unwrap_or_default();
+                self.layers.insert(0, Layer::Note { title: title.into(), text: text.into() });
             }
+            Event::Done(Ok(text)) => self.say(true, text),
+            Event::Done(Err(error)) => self.say(false, format!("{error:#}")),
             Event::Invited { code, mine, rooms } => {
                 let before = self.data.iter().flat_map(|d| &d.peers).map(|p| p.fingerprint.clone()).collect();
                 let expires = now() + INVITE_MINUTES * 60_000;
                 // Below whatever was opened meanwhile, so nothing being typed is lost.
                 self.layers.insert(0, Layer::Code { code, mine, rooms, expires, before, copied: false });
             }
-            Event::Linked { room, then_invite } => {
-                self.layers.pop();
-                if then_invite {
+            Event::Linked { room, invite } => {
+                if let Some(mut rooms) = invite {
                     self.layers.clear();
-                    return self.begin(Act::Invite { mine: false, rooms: vec![room] });
+                    rooms.push(room);
+                    return vec![Act::Invite { mine: false, rooms }];
                 }
                 self.say(true, format!("Sessions in that folder are now in #{room}"));
             }
@@ -371,7 +374,6 @@ impl App {
                 self.layers.splice(0..0, layers);
             }
             Event::Github(credit) => {
-                self.layers.pop();
                 self.layers.push(Layer::Menu {
                     chosen: None,
                     title: "Share this name?".into(),
@@ -387,7 +389,7 @@ impl App {
                     at: 0,
                 });
             }
-            Event::Letter(letter) => self.layers.push(Layer::Reading { letter, scroll: 0 }),
+            Event::Letter(letter) => self.layers.insert(0, Layer::Reading { letter, scroll: 0 }),
         }
         Vec::new()
     }
@@ -413,10 +415,14 @@ impl App {
         let before = self.layers.len();
         let acts = self.press(key);
         if self.layers.len() > before
-            && let Some(Layer::Ask { form, fields, .. }) = self.layers.last_mut()
-            && let Some(at) = self.begun.iter().position(|(known, _)| known == form)
+            && let Some(Layer::Ask { form, fields, first, .. }) = self.layers.last_mut()
+            && let Some(at) = self.begun.iter().position(|(known, ..)| known == form)
         {
-            *fields = self.begun.remove(at).1;
+            // Only if the form still starts the same, or an old draft would hide a newer value.
+            let (_, began, typed) = self.begun.remove(at);
+            if began == *first {
+                *fields = typed;
+            }
         }
         acts
     }
@@ -430,7 +436,7 @@ impl App {
             return self.layer_key(key);
         }
         if self.problem.is_some() && key.code == KeyCode::Char('s') {
-            return self.begin(Act::Start);
+            return vec![Act::Start];
         }
         match key.code {
             KeyCode::Char('q') => self.quit = true,
@@ -463,7 +469,7 @@ impl App {
     fn add_computer(&self) -> Layer {
         let rooms = self.data.as_ref().map(|d| d.rooms.clone()).unwrap_or_default();
         let share = match rooms.is_empty() {
-            true => room_form(true),
+            true => room_form(Some(Vec::new())),
             false => Layer::Rooms { items: rooms.into_iter().map(|(name, _)| (name, false)).collect(), at: 0, peer: None },
         };
         Layer::Menu {
@@ -593,7 +599,7 @@ impl App {
             }
             Set::Device => ask(Form::Device, "Name this computer", "Others see it in addresses such as api@laptop. Computers that know it already keep the old name.", vec![Field::new("Name", &d.device)]),
             Set::Person => ask(Form::Person, "Your name", "Shown to people you pair with.", vec![Field::new("Name", &d.person)]),
-            Set::AddRoom => room_form(false),
+            Set::AddRoom => room_form(None),
             Set::Room(name) => {
                 let folder = d.rooms.iter().find(|(n, _)| *n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
                 Layer::Menu {
@@ -633,14 +639,13 @@ impl App {
 
     fn layer_key(&mut self, key: KeyEvent) -> Vec<Act> {
         if key.code == KeyCode::Esc {
-            if let Some(Layer::Ask { form, fields, .. }) = self.layers.pop() {
-                self.begun.retain(|(known, _)| *known != form);
-                self.begun.push((form, fields));
+            if let Some(Layer::Ask { form, fields, first, sent, .. }) = self.layers.pop() {
+                self.waiting.retain(|(number, _)| Some(*number) != sent);
+                self.begun.retain(|(known, ..)| *known != form);
+                self.begun.push((form, first, fields));
             }
-            self.busy = None;
             return Vec::new();
         }
-        let waiting = self.busy.is_some();
         let Some(top) = self.layers.last_mut() else { return Vec::new() };
         match top {
             Layer::Help | Layer::Note { .. } | Layer::Paired { .. } => {
@@ -665,7 +670,7 @@ impl App {
                     Choice::Open(layer) => self.layers.push(*layer),
                     Choice::Do(act) => {
                         self.layers.clear();
-                        return self.begin(act);
+                        return vec![act];
                     }
                 },
                 _ => {}
@@ -683,7 +688,10 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(items.len().saturating_sub(usize::from(peer.is_some()))),
                 KeyCode::Char('q') => drop(self.layers.pop()),
                 KeyCode::Char(' ') if *at < items.len() => items[*at].1 = !items[*at].1,
-                KeyCode::Enter if *at == items.len() => self.layers.push(room_form(true)),
+                KeyCode::Enter if *at == items.len() => {
+                    let ticked = items.iter().filter(|(_, on)| *on).map(|(name, _)| name.clone()).collect();
+                    self.layers.push(room_form(Some(ticked)));
+                }
                 KeyCode::Enter => {
                     let rooms: Vec<String> = items.iter().filter(|(_, on)| *on).map(|(name, _)| name.clone()).collect();
                     let act = match peer {
@@ -695,15 +703,15 @@ impl App {
                         None => Act::Invite { mine: false, rooms: if rooms.is_empty() { vec![items[*at].0.clone()] } else { rooms } },
                     };
                     self.layers.clear();
-                    return self.begin(act);
+                    return vec![act];
                 }
                 _ => {}
             },
-            Layer::Ask { fields, at, problem, .. } => match key.code {
+            Layer::Ask { fields, at, problem, sent, .. } => match key.code {
                 KeyCode::Up | KeyCode::BackTab => *at = at.saturating_sub(1),
                 KeyCode::Down | KeyCode::Tab => *at = (*at + 1).min(fields.len() - 1),
                 KeyCode::Enter if *at + 1 < fields.len() => *at += 1,
-                KeyCode::Enter if !waiting => return self.submit(),
+                KeyCode::Enter if sent.is_none() => return self.submit(),
                 KeyCode::Enter => {}
                 _ => {
                     problem.clear();
@@ -734,10 +742,10 @@ impl App {
             Form::Welcome => slug(&values[0]).and_then(|device| Ok(Act::Name { device, person: person(&values[1])? })),
             Form::Device => slug(&values[0]).map(|v| configure("device", v.clone(), format!("This computer is now called {v}"))),
             Form::Person => person(&values[0]).map(|v| configure("person", v, "Your name is changed".into())),
-            Form::Room { then_invite } => {
-                slug(&values[0]).map(|name| Act::LinkRoom { name, folder: values[1].clone(), then_invite })
+            Form::Room { invite } => {
+                slug(&values[0]).map(|name| Act::LinkRoom { name, folder: values[1].clone(), invite })
             }
-            Form::FolderFor(name) => Ok(Act::LinkRoom { name, folder: values[0].clone(), then_invite: false }),
+            Form::FolderFor(name) => Ok(Act::LinkRoom { name, folder: values[0].clone(), invite: None }),
             Form::Rename(name) => slug(&values[0]).map(|new| {
                 Act::Call(Request::ChangePeer { name, change: PeerChange::Rename(new.clone()) }, format!("It is now called {new}"))
             }),
@@ -763,11 +771,11 @@ impl App {
                 // Forms whose answer may be refused stay open, so nothing typed is lost.
                 let stays = matches!(act, Act::LinkRoom { .. } | Act::FindGithub(_) | Act::Network(_));
                 if stays {
-                    *sent = true;
+                    *sent = Some(self.started + 1);
                 } else {
                     self.layers.pop();
                 }
-                self.begin(act)
+                vec![act]
             }
         }
     }
@@ -793,7 +801,7 @@ fn waiting_for(act: &Act) -> Option<&'static str> {
 }
 
 fn ask(form: Form, title: &'static str, hint: &str, fields: Vec<Field>) -> Layer {
-    Layer::Ask { form, title, hint: hint.into(), fields, at: 0, problem: String::new(), sent: false }
+    Layer::Ask { form, title, hint: hint.into(), first: fields.clone(), fields, at: 0, problem: String::new(), sent: None }
 }
 
 fn welcome() -> Layer {
@@ -811,11 +819,11 @@ fn here() -> PathBuf {
     std::env::current_dir().unwrap_or_default()
 }
 
-fn room_form(then_invite: bool) -> Layer {
+fn room_form(invite: Option<Vec<String>>) -> Layer {
     let folder = here();
     let name = guard::slug(&folder.file_name().unwrap_or_default().to_string_lossy());
     ask(
-        Form::Room { then_invite },
+        Form::Room { invite },
         "Link a project folder",
         "A room is one project. Whoever shares it reaches only the sessions opened in its folder.",
         vec![Field::new("Room", &name), Field::new("Folder", &folder.display().to_string())],
@@ -824,15 +832,7 @@ fn room_form(then_invite: bool) -> Layer {
 
 fn folder_for(room: String) -> Layer {
     let hint = format!("Where is your copy of #{room}? Sessions opened there join the room.");
-    Layer::Ask {
-        form: Form::FolderFor(room),
-        title: "Link your folder",
-        hint,
-        fields: vec![Field::new("Folder", &here().display().to_string())],
-        at: 0,
-        problem: String::new(),
-        sent: false,
-    }
+    ask(Form::FolderFor(room), "Link your folder", &hint, vec![Field::new("Folder", &here().display().to_string())])
 }
 
 fn level_menu(address: &str, text: String, current: Level) -> Layer {
@@ -940,13 +940,13 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             let code = ipc::call(home, &Request::Invite { mine, rooms: rooms.clone(), minutes: INVITE_MINUTES }).await?;
             Ok(Event::Invited { code, mine, rooms })
         }
-        Act::LinkRoom { name, folder: path, then_invite } => {
+        Act::LinkRoom { name, folder: path, invite } => {
             ipc::call::<()>(home, &Request::SaveRoom { name: name.clone(), path: folder(&path) }).await?;
             let settings: crate::node::Settings = ipc::call(home, &Request::Settings).await?;
             if settings.coauthor != "off" {
                 hooks(home, true).await?;
             }
-            Ok(Event::Linked { room: name, then_invite })
+            Ok(Event::Linked { room: name, invite })
         }
         Act::RemoveRoom(name) => {
             let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;

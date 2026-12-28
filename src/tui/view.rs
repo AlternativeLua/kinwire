@@ -139,20 +139,29 @@ fn state(dot: &'static str, color: Style, word: impl Into<String>) -> Vec<Span<'
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
+    // Marks without a width would otherwise make one endless line.
+    let most = width * 4;
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
-        let mut line = String::new();
+        let (mut line, mut used, mut count) = (String::new(), 0, 0);
         for word in paragraph.split(' ') {
-            if !line.is_empty() && line.width() + 1 + word.width() > width {
-                lines.push(std::mem::take(&mut line));
-            } else if !line.is_empty() {
-                line.push(' ');
+            if !line.is_empty() {
+                if used + 1 + word.width() > width {
+                    lines.push(std::mem::take(&mut line));
+                    (used, count) = (0, 0);
+                } else {
+                    line.push(' ');
+                    (used, count) = (used + 1, count + 1);
+                }
             }
             for c in word.chars() {
-                if line.width() + c.width().unwrap_or(0) > width {
+                let wide = c.width().unwrap_or(0);
+                if used + wide > width || count >= most {
                     lines.push(std::mem::take(&mut line));
+                    (used, count) = (0, 0);
                 }
                 line.push(c);
+                (used, count) = (used + wide, count + 1);
             }
         }
         lines.push(line);
@@ -224,9 +233,9 @@ pub fn draw(app: &App, frame: &mut Frame) {
         None => {}
     }
     let status = Rect { y: status.y + status.height.saturating_sub(1), height: status.height.min(1), ..status };
-    let (mark, text) = match (&app.problem, app.busy, &app.toast) {
+    let (mark, text) = match (&app.problem, app.busy(), &app.toast) {
         (Some(problem), ..) => (Span::styled("!", look.bad()), format!("{problem}. Press s to start it")),
-        (_, Some((busy, _)), _) => (plain(""), format!("{busy}…")),
+        (_, Some(busy), _) => (plain(""), format!("{busy}…")),
         (_, _, Some((true, text, _))) if !text.is_empty() => (Span::styled("✓", look.good()), text.clone()),
         (_, _, Some((false, text, _))) => (Span::styled("!", look.bad()), format!("Not done: {text}")),
         _ => (plain(""), String::new()),
@@ -681,13 +690,13 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 lines.push(Line::from(Span::styled(shown + &" ".repeat(rest), Style::new().add_modifier(Modifier::UNDERLINED))).into());
             }
             lines.push(blank());
-            match (problem.is_empty(), app.busy) {
+            match (problem.is_empty(), app.busy()) {
                 (false, _) => lines.extend(wrap(problem, width).into_iter().enumerate().map(|(n, l)| Said {
                     mark: (n == 0).then(|| Span::styled("!", look.bad())),
                     line: Line::from(l),
                     right: None,
                 })),
-                (_, Some((busy, _))) => lines.push(Line::from(quiet(format!("{busy}…"))).into()),
+                (_, Some(busy)) => lines.push(Line::from(quiet(format!("{busy}…"))).into()),
                 _ => lines.push(blank()),
             }
             ((*title).into(), lines, 0)

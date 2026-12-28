@@ -17,8 +17,12 @@ use tokio::time::timeout;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const DIAL_WAIT: Duration = Duration::from_secs(12);
+const FIRST_PAUSE: Duration = Duration::from_millis(500);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// A connection that held this long was a good one, so the next call may follow at once.
+const STEADY: Duration = Duration::from_secs(10);
 const PAIR_WAIT: Duration = Duration::from_secs(5);
+const MEASURE_AGAIN: Duration = Duration::from_secs(4);
 const MAX_CONNECTIONS: usize = 3;
 const MAX_PAIRING: usize = 32;
 const MAX_AGENTS: usize = 30;
@@ -79,8 +83,12 @@ pub(crate) struct Link {
     agents: Mutex<Option<Vec<Agent>>>,
     pub wake: Notify,
     pub hello_due: AtomicBool,
+    /// Someone here wants to reach the other computer, so the next call need not wait.
+    pub call_now: AtomicBool,
     closed: AtomicBool,
     problem: Mutex<Option<String>>,
+    /// The last measured round trip, and when it was begun. The transport's own estimate can be far off while little is sent.
+    trip: Mutex<(Option<Duration>, Option<Instant>)>,
 }
 
 impl Link {
@@ -93,6 +101,24 @@ impl Link {
     pub fn agents(&self) -> Option<Vec<Agent>> {
         self.live()?;
         lock(&self.agents).clone()
+    }
+
+    /// The kind of path and the round trip. Asking also measures anew, so it costs nothing while nobody looks.
+    fn path(self: &Arc<Self>) -> Option<(String, Duration)> {
+        let conn = self.live()?;
+        let known = lock(&self.conns).iter().rev().find_map(path_of)?;
+        let mut trip = lock(&self.trip);
+        if trip.1.is_none_or(|begun| begun.elapsed() > MEASURE_AGAIN) {
+            trip.1 = Some(Instant::now());
+            let link = self.clone();
+            tokio::spawn(async move {
+                let start = Instant::now();
+                if ask(&conn, &Frame::Ping).await.is_ok_and(|answer| answer == Answer::Ok) {
+                    lock(&link.trip).0 = Some(start.elapsed());
+                }
+            });
+        }
+        Some((known.0, trip.0.unwrap_or(known.1)))
     }
 
     fn close(&self, why: &[u8]) {
@@ -149,17 +175,24 @@ pub(crate) async fn ask(conn: &Connection, frame: &Frame) -> Result<Answer> {
     .context("no answer in time")?
 }
 
-/// Waits before the next try, and longer each time nothing happened meanwhile.
+/// Waits before the next call, and longer each time. Only a connection from the other side or a wish to call now ends it early:
+/// news to pass on comes all the time, and must not turn a refusal into calls without end.
 async fn rest(link: &Link, pause: Duration) -> Duration {
-    match timeout(pause, link.wake.notified()).await {
-        Ok(()) => pause,
-        Err(_) => (pause * 2).min(LONGEST_PAUSE),
+    let end = tokio::time::Instant::now() + pause;
+    while tokio::time::timeout_at(end, link.wake.notified()).await.is_ok() {
+        if link.call_now.swap(false, Ordering::Relaxed) {
+            return FIRST_PAUSE;
+        }
+        if link.live().is_some() || link.closed.load(Ordering::Relaxed) {
+            break;
+        }
     }
+    (pause * 2).min(LONGEST_PAUSE)
 }
 
 fn path_of(conn: &Connection) -> Option<(String, Duration)> {
     let paths = conn.paths();
-    let path = paths.iter().find(|p| p.is_selected())?;
+    let path = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next())?;
     Some((if path.is_relay() { "through a relay" } else { "direct" }.to_string(), path.rtt()))
 }
 
@@ -179,8 +212,10 @@ impl Node {
             agents: Mutex::default(),
             wake: Notify::new(),
             hello_due: AtomicBool::new(true),
+            call_now: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             problem: Mutex::default(),
+            trip: Mutex::default(),
         });
         links.insert(peer, link.clone());
         tokio::spawn(self.clone().run_link(link.clone()));
@@ -192,7 +227,10 @@ impl Node {
     }
 
     async fn run_link(self, link: Arc<Link>) {
-        let mut pause = Duration::from_millis(500);
+        let mut pause = FIRST_PAUSE;
+        let mut good_since: Option<Instant> = None;
+        let mut called = false;
+        let mut last: Option<Connection> = None;
         // Both sides dial. Letting one go first avoids a second connection most of the time.
         if self.id().as_bytes() > link.peer.as_bytes() {
             let _ = timeout(Duration::from_millis(800), link.wake.notified()).await;
@@ -205,6 +243,17 @@ impl Node {
             }
             let Some(conn) = link.live() else {
                 *lock(&link.agents) = None;
+                if last.take().and_then(|c| c.close_reason()).is_some_and(|r| r.to_string().contains("not paired")) {
+                    *lock(&link.problem) = Some("they paused or removed this computer".into());
+                }
+                if good_since.take().is_some_and(|since| since.elapsed() > STEADY) {
+                    (pause, called) = (FIRST_PAUSE, false);
+                }
+                if std::mem::replace(&mut called, true) {
+                    pause = rest(&link, pause).await;
+                    called = false;
+                    continue;
+                }
                 let mut dial = std::pin::pin!(timeout(DIAL_WAIT, self.0.endpoint.connect(peer.addr.clone(), MAIN)));
                 // Being woken is no reason to give up a call that is on its way, unless it is no longer wanted.
                 let dialled = loop {
@@ -220,18 +269,17 @@ impl Node {
                 };
                 match dialled {
                     Ok(Ok(conn)) => {
+                        last = Some(conn.clone());
                         self.adopt(&link, conn);
-                        continue;
                     }
                     Ok(Err(error)) => tracing::debug!("{}: {error:#}", peer.name),
                     Err(_) => tracing::debug!("{}: no answer", peer.name),
                 }
-                pause = rest(&link, pause).await;
                 continue;
             };
             match self.work(&link, &peer, &conn).await {
                 Ok(again) => {
-                    pause = Duration::from_millis(500);
+                    good_since.get_or_insert_with(Instant::now);
                     *lock(&link.problem) = None;
                     tokio::select! {
                         _ = link.wake.notified() => {}
@@ -246,7 +294,7 @@ impl Node {
                     }
                     tracing::debug!("{}: {error:#}", peer.name);
                     conn.close(VarInt::from_u32(0), b"starting over");
-                    pause = rest(&link, pause).await;
+                    called = true;
                 }
             }
         }
@@ -570,6 +618,7 @@ impl Node {
     fn reopen(&self, peer: EndpointId) {
         let link = self.open_link(peer);
         link.hello_due.store(true, Ordering::Relaxed);
+        link.call_now.store(true, Ordering::Relaxed);
         link.wake.notify_one();
     }
 
@@ -583,7 +632,7 @@ impl Node {
                 PeerStatus {
                     online: conn.is_some() && !p.paused,
                     agents: link.as_ref().and_then(|l| l.agents()).map_or(0, |a| a.len()),
-                    path: conn.as_ref().and_then(path_of).map(|(kind, rtt)| format!("{kind}, {:.1} ms", rtt.as_secs_f64() * 1000.0)),
+                    path: link.as_ref().and_then(|l| l.path()).map(|(kind, rtt)| format!("{kind}, {:.1} ms", rtt.as_secs_f64() * 1000.0)),
                     problem: link.and_then(|l| lock(&l.problem).clone()),
                     fingerprint: p.id.fmt_short().to_string(),
                     trust: lock(&self.0.store).trust(&p).ok().flatten(),
@@ -647,6 +696,7 @@ impl Node {
                 link.close(b"not paired");
             }
             link.hello_due.store(true, Ordering::Relaxed);
+            link.call_now.store(!peer.paused, Ordering::Relaxed);
             link.wake.notify_one();
         }
         Ok(())
