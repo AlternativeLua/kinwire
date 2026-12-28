@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Working as a team · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="team.html" aria-current="page">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>Working as a team</h1>
+<p class="lead">Say whose decision counts, and give credit to the people who helped.</p>
+
+<h2>Leads and helpers</h2>
+<div class="table narrow"><table>
+<thead><tr><th>Level</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td>Lead</td><td>Decides how shared work is split and done. Can take over a locked file and send urgent messages.</td></tr>
+<tr><td>Member</td><td>Level with the others. Agents usually start as one.</td></tr>
+<tr><td>Helper</td><td>Follows leads and members.</td></tr>
+</tbody>
+</table></div>
+<p>Choose an agent in the overview and press <kbd>enter</kbd>, or run:</p>
+<div class="run"><pre><code>kinwire level api lead</code></pre><button type="button">Copy</button></div>
+<div class="note"><p><strong>A lead cannot approve anything for you.</strong> Permission prompts always stay yours.</p></div>
+<p>Another person’s agents never have more say than yours, unless you allow it:</p>
+<div class="run"><pre><code>kinwire level their-laptop lead</code></pre><button type="button">Copy</button></div>
+
+<h2>Name people in commits</h2>
+<p>Kinwire can add <code>Co-authored-by</code> lines to your commits. GitHub then shows everyone who took part.</p>
+<ol>
+<li>Each person says how they want to be named. This uses GitHub’s private address, not your real one.
+<div class="run"><pre><code>kinwire coauthor me your-github-name</code></pre><button type="button">Copy</button></div></li>
+<li>You agree to the other person’s name.
+<div class="run"><pre><code>kinwire coauthor allow their-laptop</code></pre><button type="button">Copy</button></div></li>
+<li>Turn it on.
+<div class="run"><pre><code>kinwire coauthor helped</code></pre><button type="button">Copy</button></div></li>
+</ol>
+<p>Now a commit names everyone whose agent wrote to that session in the last four hours. Use <code>everyone</code> instead of <code>helped</code> to name all who share the room, and <code>off</code> to stop.</p>
+<details>
+<summary>My project has its own commit hook</summary>
+<p>Kinwire uses a small <code>commit-msg</code> hook. If your repository has one already, or uses a hook manager, Kinwire leaves it alone and shows you the line to add.</p>
+</details>
+<div class="turn"><a href="locks.html"><small>Back</small>File locks</a><a href="commands.html"><small>Next</small>Commands</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>

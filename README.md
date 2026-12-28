@@ -38,6 +38,6 @@ both and ask one of them: *"Who is on kinwire?"*
 ## Before you rely on it
 
 This is an early version, and nobody outside the project has reviewed its security. Pair only with people you trust, and
-keep permission prompts on. More under [Security and privacy](https://alternativelua.github.io/kinwire/#security).
+keep permission prompts on. More under [Security and privacy](https://alternativelua.github.io/kinwire/security.html).
 
 MIT license. Not made or endorsed by Anthropic.

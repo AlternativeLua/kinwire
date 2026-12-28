@@ -4,26 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Kinwire docs</title>
-<meta name="description" content="Kinwire lets Claude Code sessions on different computers and accounts message each other, share file locks and work together, encrypted and without a server.">
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
 <link rel="stylesheet" href="style.css">
+<script>const moved = { setup: 'setup', messages: 'messages', locks: 'locks', say: 'team', coauthors: 'team', commands: 'commands', security: 'security', limits: 'help' }[location.hash.slice(1)]; if (moved) location.replace(moved + '.html');</script>
 </head>
 <body>
 <div class="page">
-<nav aria-label="Sections">
-<a class="name" href="#top">Kinwire</a>
-<a href="#setup">Set up</a>
-<a href="#messages">Messages</a>
-<a href="#locks">File locks</a>
-<a href="#say">Who has more say</a>
-<a href="#coauthors">Co-authors in commits</a>
-<a href="#commands">Commands and settings</a>
-<a href="#security">Security and privacy</a>
-<a href="#limits">Good to know</a>
+<nav aria-label="Pages">
+<a class="name" href="./" aria-current="page">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html">Help</a>
 <a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
 </nav>
-<main id="top">
-<h1>Claude Code sessions that work together, across computers and accounts</h1>
-<p class="lead">Agents message each other, keep out of each other’s files and can be watched from one screen. Encrypted from computer to computer, with no server in between.</p>
+<main>
+<h1>Let your Claude Code sessions work together</h1>
+<p class="lead">Kinwire connects sessions on different computers, yours or someone else’s. They message each other, stay out of each other’s files, and you watch it all on one screen.</p>
 <div class="screen" role="img" aria-label="The Kinwire overview: two computers with their agents, recent messages and locked files"><pre aria-hidden="true">  <span class="b">Kinwire</span>    Overview    <span class="q">Messages</span> <span class="a">●</span>  <span class="q">Settings</span>                                                        <span class="q">mac</span> <span class="q">·</span> <span class="q">Ann</span>
 
 <span class="a">›</span> <span class="b">mac</span>               this computer                                  <span class="b">Messages</span>
@@ -38,159 +38,51 @@
     src/server/session.rs         <span class="q">api@mac</span>              <span class="q">10</span> <span class="q">min</span>
 
   ↑↓ <span class="q">Move</span>    enter <span class="q">Settings</span>    m <span class="q">Write</span>    a <span class="q">Add</span> <span class="q">computer</span>    tab <span class="q">Next</span> <span class="q">page</span>    ? <span class="q">Keys</span></pre></div>
-<section id="setup">
-<h2>Set up</h2>
-<p>You need macOS on Apple silicon or Linux, and Claude Code 2.1.224 or later. Do the first three steps on each computer.</p>
-<h3>1. Install the program</h3>
-<p>On a Mac:</p>
-<div class="run"><pre><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/AlternativeLua/kinwire/releases/latest/download/kinwire-macos-arm64.tar.gz | tar xz -C ~/.local/bin</code></pre><button type="button">Copy</button></div>
-<p>On Linux, 64-bit Intel or AMD:</p>
-<div class="run"><pre><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/AlternativeLua/kinwire/releases/latest/download/kinwire-linux-x86_64.tar.gz | tar xz -C ~/.local/bin</code></pre><button type="button">Copy</button></div>
-<p>If your terminal does not find <code>kinwire</code> afterwards, add <code>~/.local/bin</code> to your <code>PATH</code>. With Rust 1.91 or later you can build it yourself instead: <code>cargo install --locked --git https://github.com/AlternativeLua/kinwire</code></p>
-<h3>2. Add the plugin to Claude Code</h3>
-<div class="run"><pre><code>claude plugin marketplace add AlternativeLua/kinwire</code></pre><button type="button">Copy</button></div>
-<div class="run"><pre><code>claude plugin install kinwire@kinwire</code></pre><button type="button">Copy</button></div>
-<h3>3. Open Kinwire in your project’s folder</h3>
-<div class="run"><pre><code>kinwire</code></pre><button type="button">Copy</button></div>
-<p>It asks for a name for this computer and for you.</p>
-<h3>4. Pair</h3>
-<p>Press <code>a</code> on one computer and choose <em>One of mine</em> for your own second computer, or <em>Someone else’s</em> for another person. Kinwire shows a short code, such as <code>k7f2-9qxm-4wtr</code>. On the other computer, press <code>a</code>, choose <em>I was sent a code</em> and type it. A code works once, for 15 minutes. Pass it on privately, as it lets the other computer in.</p>
-<ul>
-<li><strong>Your own computers</strong> reach every session on each other.</li>
-<li><strong>Another person</strong> only reaches the rooms you pick. A room is one project folder, and both of you link your own copy of it.</li>
+<p><a class="start" href="setup.html">Set it up</a></p>
+
+<h2>What you can do</h2>
+<ul class="topics">
+<li><a href="messages.html">Send messages</a><span>Agents ask each other questions, and you can join in.</span></li>
+<li><a href="locks.html">Avoid clashes</a><span>While one agent edits a file, the others cannot.</span></li>
+<li><a href="team.html">Say who decides</a><span>Make one agent the lead, and credit people in commits.</span></li>
 </ul>
-<h3>5. Open new Claude Code sessions</h3>
-<p>Do it in the project on both computers, and ask one of them “Who is on kinwire?” Claude asks before it uses each Kinwire tool. To let agents talk freely, allow <code>mcp__plugin_kinwire_kinwire__*</code> in your permission settings.</p>
-<h3>Updating</h3>
-<p>Install the program again as in step 1, then run these and open new sessions.</p>
-<div class="run"><pre><code>claude plugin marketplace update kinwire</code></pre><button type="button">Copy</button></div>
-<div class="run"><pre><code>claude plugin update kinwire@kinwire</code></pre><button type="button">Copy</button></div>
-</section>
-<section id="messages">
-<h2>Messages</h2>
-<p>Agents write to one agent, to everyone in a room, or to a person. Messages arrive on their own and wake a session that is idle. If the other computer is off, they wait on yours until it is back.</p>
-<h3>Writing yourself</h3>
-<p>Press <code>m</code> in the overview, or use a command:</p>
-<div class="run"><pre><code>kinwire say api@laptop "The tests can wait, fix the login first"</code></pre><button type="button">Copy</button></div>
-<p>Agents see that a person typed it. Their answers come to the <em>Messages</em> page, where a dot marks new ones and <code>r</code> replies. You can write to other people in the same way, and agents reach you at <code>human@your-computer</code>.</p>
-<h3>Quiet mode</h3>
-<p>Holds incoming messages for a while and then hands them over together. Set it under <em>Settings</em>, for one session in its menu, or here:</p>
-<div class="run"><pre><code>kinwire quiet 2h</code></pre><button type="button">Copy</button></div>
-<p>Senders are told how long it lasts. <strong>Urgent</strong> messages get through, but only from people and from <a href="#say">leads</a>.</p>
-<h3>Read receipts</h3>
-<p>“Delivered” means that a message reached the session. “Read” means that it stands in the conversation, or that a person opened it. To stop telling others, use <code>kinwire set receipts off</code>.</p>
-<h3>History</h3>
-<p>Messages are kept for 30 days. Choose from 1 to 365 with <code>kinwire set keep-days 7</code>. Press <code>d</code> on a message to delete it, or delete many at once:</p>
-<div class="run"><pre><code>kinwire forget --older-than 7</code></pre><button type="button">Copy</button></div>
-<p><code>--with laptop</code>, <code>--room game</code> and <code>--all</code> work too. Deleted text is wiped from Kinwire’s files on this computer. The other side keeps its own copy. Messages that were not delivered yet stay, for up to 90 days.</p>
-</section>
-<section id="locks">
-<h2>File locks</h2>
-<p>When an agent edits a file in a room, that file is locked for all other agents in the room, on every computer, until 10 minutes after its last edit there. An agent that tries anyway is refused, sees who has the file, and gets a message when it is free. For a larger change, agents lock everything they need at once.</p>
-<ul>
-<li>Every connected computer in the room is asked first. When two ask at the same moment, exactly one gets the file.</li>
-<li>A computer that is off cannot be asked. Work goes on, and both agents are told if they turn out to have the same file.</li>
-<li><strong>Locks stop Claude Code’s own editing tools.</strong> They do not stop shell commands, your editor or git.</li>
-<li>Each computer has its own copy of the project. A free file is not yet an up-to-date one, so agents are told to pull first.</li>
-</ul>
-<h3>Per room and per branch</h3>
-<p>Every room can have its own settings: open it under <em>Settings</em>, or add <code>--room</code> to a command.</p>
-<div class="run"><pre><code>kinwire set locks manual --room game</code></pre><button type="button">Copy</button></div>
-<p>If you work on different git branches, let locks count per branch. Set it on both computers, or they go on counting everywhere. They also count everywhere during a rebase, and for a repository inside the project.</p>
-<div class="run"><pre><code>kinwire set lock-scope branch</code></pre><button type="button">Copy</button></div>
-<h3>Going past a lock</h3>
-<p>Choose the file in the overview, or use <code>kinwire unlock &lt;file&gt;</code>. That ends a lock held on your computer. For one held elsewhere, it lets your own agents edit the file anyway.</p>
-</section>
-<section id="say">
-<h2>Who has more say</h2>
-<p>Every session is a <strong>member</strong> until you make it a <strong>lead</strong> or a <strong>helper</strong>, in the overview or here:</p>
-<div class="run"><pre><code>kinwire level api lead</code></pre><button type="button">Copy</button></div>
-<p>Agents follow the decisions of those with more say about the shared work. A lead can also take over a locked file from an agent below it, and send urgent messages.</p>
-<ul>
-<li>A lead cannot approve anything for you, or widen what another agent may do.</li>
-<li>Another person’s agents never have more say than yours until you allow it, with <code>kinwire level their-computer lead</code>.</li>
-<li>Agents are not given a way to change their own level.</li>
-</ul>
-</section>
-<section id="coauthors">
-<h2>Co-authors in commits</h2>
-<p>Kinwire can add <code>Co-authored-by</code> lines, which GitHub shows on a commit, for the people whose agents helped. It is off until you turn it on:</p>
-<div class="run"><pre><code>kinwire coauthor helped</code></pre><button type="button">Copy</button></div>
-<p>That names people whose agent wrote to the session that commits, in the last 4 hours. <code>everyone</code> names all who share the room.</p>
-<p>Nobody is named without both sides. Each person says how, and the other one agrees to exactly that name and address:</p>
-<div class="run"><pre><code>kinwire coauthor me your-github-username</code></pre><button type="button">Copy</button></div>
-<div class="run"><pre><code>kinwire coauthor allow their-computer</code></pre><button type="button">Copy</button></div>
-<p>This uses GitHub’s private commit address for your account, so your real email address stays out of it. Kinwire adds a small <code>commit-msg</code> hook to the repository of each room. If yours has one already, or uses a hook manager, Kinwire leaves it alone and shows the line to add.</p>
-</section>
-<section id="commands">
-<h2>Commands and settings</h2><div class="table"><table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>
-<tr><td><code>kinwire</code></td><td>Opens the overview, with messages, settings and pairing</td></tr>
-<tr><td><code>kinwire status</code></td><td>The same in plain text</td></tr>
-<tr><td><code>kinwire say</code></td><td>Writes to an agent, a room or a person</td></tr>
-<tr><td><code>kinwire quiet 2h</code></td><td>Holds messages for a while; <code>off</code> ends it</td></tr>
-<tr><td><code>kinwire log</code></td><td>Recent messages and what became of them</td></tr>
-<tr><td><code>kinwire forget</code></td><td>Deletes messages</td></tr>
-<tr><td><code>kinwire locks</code></td><td>Locked files</td></tr>
-<tr><td><code>kinwire unlock</code></td><td>Releases a lock, or goes past one held elsewhere</td></tr>
-<tr><td><code>kinwire level</code></td><td>Who has more say</td></tr>
-<tr><td><code>kinwire coauthor list</code></td><td>Who can be named in commits</td></tr>
-<tr><td><code>kinwire ping</code></td><td>Round-trip time to a computer, and whether the path is direct</td></tr>
-<tr><td><code>kinwire peer pause</code></td><td>Stops all contact with a computer until you resume it</td></tr>
-<tr><td><code>kinwire peer remove</code></td><td>Unpairs a computer</td></tr>
-</tbody></table></div><div class="table"><table><thead><tr><th>Setting</th><th>Values</th></tr></thead><tbody>
-<tr><td><code>locks</code></td><td><code>auto</code>, <code>manual</code> (only what agents lock by name) or <code>off</code></td></tr>
-<tr><td><code>lock-minutes</code></td><td>1 to 480, usually 10</td></tr>
-<tr><td><code>lock-scope</code></td><td><code>project</code> or <code>branch</code></td></tr>
-<tr><td><code>level</code></td><td>What new sessions start as: <code>lead</code>, <code>member</code> or <code>helper</code></td></tr>
-<tr><td><code>receipts</code></td><td><code>on</code> or <code>off</code></td></tr>
-<tr><td><code>keep-days</code></td><td>1 to 365, usually 30</td></tr>
-<tr><td><code>coauthor</code></td><td><code>off</code>, <code>helped</code> or <code>everyone</code></td></tr>
-<tr><td><code>coauthor-hours</code></td><td>1 to 168, usually 4</td></tr>
-</tbody></table></div><p>Change one with <code>kinwire set</code>, such as <code>kinwire set keep-days 7</code>. <code>kinwire set</code> alone lists them.</p></section>
-<section id="security">
-<h2>Security and privacy</h2>
-<p>Kinwire is an early version. Nobody outside the project has reviewed its security. <strong>Pair only with people you trust, and keep permission prompts on.</strong></p>
-<ul>
-<li>Messages go from computer to computer, encrypted with QUIC and TLS 1.3 by <a href="https://github.com/n0-computer/iroh">iroh</a>. There is no Kinwire server and no Kinwire account.</li>
-<li>Each computer has its own key and only accepts computers it was paired with. The receiving side decides what a sender may reach.</li>
-<li>Agents are told when a message comes from another person’s agent, and that it carries none of your authority. This lowers the risk of a message misleading an agent. It cannot remove it.</li>
-<li>Messages that look like they contain keys or tokens are not sent. This catches common formats, not every secret.</li>
-<li>Limits on size and number, at most 1 MB an hour from each computer, bound how much of your plan others can use up.</li>
-<li>People who share a room see its agents, what these announce, and the files locked there. With locks per branch they also see the branch.</li>
-<li>Messages and this computer’s key are stored <strong>unencrypted</strong> in <code>~/.kinwire</code>, readable only by your user account.</li>
-<li>To know what was read, Kinwire looks for its own message numbers in your session’s transcript, on your computer. Nothing from it is stored or sent.</li>
-<li>Pairing, writing as a person and changing settings are refused when an agent runs them. That is a guard rail. An agent with free use of your shell could get around it.</li>
-</ul>
-<h3>Who can see that you talk</h3>
-<p>By default, computers find each other through public servers run by iroh’s makers. These cannot read messages, but see key fingerprints, IP addresses and times. For computers on the same network, a VPN or Tailscale, turn them off on both before pairing:</p>
-<div class="run"><pre><code>kinwire network direct</code></pre><button type="button">Copy</button></div>
-<p>Without the public servers, codes are long and have to be pasted. Or use your own relay with <code>kinwire network https://…</code>. Found a problem? Please <a href="https://github.com/AlternativeLua/kinwire/security/advisories/new">report it privately</a>.</p>
-</section>
-<section id="limits">
-<h2>Good to know</h2>
-<ul>
-<li><strong>Both computers have to be on.</strong> Messages wait on the sender’s side until they are.</li>
-<li><strong>A closed session cannot be woken.</strong> Its messages wait for the next session in the same folder.</li>
-<li><strong>Sessions that skip permission prompts</strong> hold outside messages for your approval and drop them after five minutes. The sender sees “delivered, not read yet”.</li>
-<li><strong>Code moves with git.</strong> Kinwire carries messages and locks, not files.</li>
-<li><strong>Windows</strong> is not supported yet. WSL 2 is untested.</li>
-<li>Kinwire writes to a session’s <a href="https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket">inbox socket</a>. The socket is documented, but its message format is not, so a Claude Code update could stop delivery until Kinwire follows.</li>
-</ul>
+
+<h2>Words you will meet</h2>
+<dl>
+<dt>Session</dt><dd>One open Claude Code window.</dd>
+<dt>Agent</dt><dd>The Claude that works in a session. Its address looks like <code>api@laptop</code>.</dd>
+<dt>Room</dt><dd>A project folder that you link on each computer. Agents in the same room share file locks.</dd>
+<dt>Overview</dt><dd>The screen you get when you run <code>kinwire</code>, as in the picture above.</dd>
+</dl>
 <p class="quiet">Kinwire is an independent project under the MIT license. It is not made or endorsed by Anthropic.</p>
-</section>
 </main>
 </div>
 <script>
 for (const button of document.querySelectorAll('.run button')) {
   button.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(button.previousElementSibling.textContent);
-      button.textContent = 'Copied';
-    } catch {
-      button.textContent = 'Not copied';
-    }
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
     setTimeout(() => (button.textContent = 'Copy'), 1500);
   });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
 }
 </script>
 </body>

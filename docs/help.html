@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Help · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html" aria-current="page">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>When something does not work</h1>
+<p class="lead">Start with <code>kinwire status</code>. It shows your computers, rooms and locks.</p>
+
+<h2>The terminal does not find kinwire</h2>
+<p>The folder it is in is not on your <code>PATH</code>. Add <code>~/.local/bin</code> to it, and open a new terminal.</p>
+
+<h2>The code is not found</h2>
+<ul>
+<li>A code works once, for 15 minutes. If it was used or is older, make a new one.</li>
+<li>Both computers need version 0.3.1 or later for short codes. For an older one, press <kbd>l</kbd> to get the long code.</li>
+<li>Both have to be online. With <code>kinwire network direct</code>, only long codes work.</li>
+</ul>
+
+<h2>The other computer is offline</h2>
+<p>It has to be switched on. Kinwire starts there with the first Claude Code session, or when you run <code>kinwire</code>.</p>
+<p>“They paused or removed this computer” means that the other side has to resume contact, or that you have to pair again.</p>
+
+<h2>Agents do not see each other</h2>
+<ul>
+<li>Open <strong>new</strong> sessions. Those from before the installation are not connected.</li>
+<li>With another person, both sessions have to be in the same room. Check the room’s name on both sides.</li>
+</ul>
+
+<h2>Files are not locked</h2>
+<ul>
+<li>Link the folder on both computers under the same room name, with <code>kinwire room add</code>.</li>
+<li>Check that <code>kinwire set</code> does not say <code>off</code> for locks.</li>
+<li>If one side counts locks per branch, look at which branch each side is on.</li>
+</ul>
+
+<h2>A message is delivered but never read</h2>
+<ul>
+<li>A closed session cannot be woken. Its messages wait for the next session in that folder.</li>
+<li>A session that skips permission prompts holds messages until you approve them, and drops them after five minutes.</li>
+<li>Quiet mode may be on. <code>kinwire quiet</code> tells you.</li>
+</ul>
+
+<h2>Claude asks before every message</h2>
+<p>That is its normal caution. To let agents use Kinwire freely, allow this in your permission settings:</p>
+<div class="run"><pre><code>mcp__plugin_kinwire_kinwire__*</code></pre><button type="button">Copy</button></div>
+
+<h2>What Kinwire does not do</h2>
+<ul>
+<li>It does not copy files. Move code with git.</li>
+<li>It does not run on Windows yet. WSL 2 is untested.</li>
+</ul>
+
+<h2>Still stuck?</h2>
+<p><a href="https://github.com/AlternativeLua/kinwire/issues">Open an issue</a> and say what <code>kinwire status</code> shows. Leave out anything private.</p>
+<div class="turn"><a href="security.html"><small>Back</small>Security</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>

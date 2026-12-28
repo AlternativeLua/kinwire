@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>File locks · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html" aria-current="page">File locks</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>File locks</h1>
+<p class="lead">While one agent edits a file, the others are kept out of it, even on different computers.</p>
+
+<h2>What happens</h2>
+<ol>
+<li>An agent edits <code>login.ts</code>. Kinwire locks the file for everyone else in the room.</li>
+<li>Another agent tries to edit it. It is refused, and sees who has the file.</li>
+<li>Ten minutes after the last edit, or as soon as the first agent releases it, the file is free. The second agent gets a message.</li>
+</ol>
+<div class="note"><p><strong>Locks only stop Claude’s own editing tools.</strong> Shell commands, your editor and git can still change a locked file.</p></div>
+
+<h2>Choose how locks work</h2>
+<div class="table narrow"><table>
+<thead><tr><th>Setting</th><th>What gets locked</th></tr></thead>
+<tbody>
+<tr><td><code>auto</code></td><td>Every file an agent edits. This is the usual setting.</td></tr>
+<tr><td><code>manual</code></td><td>Only what an agent locks on purpose.</td></tr>
+<tr><td><code>off</code></td><td>Nothing.</td></tr>
+</tbody>
+</table></div>
+<div class="run"><pre><code>kinwire set locks manual</code></pre><button type="button">Copy</button></div>
+<p>To change it for one room only, add the room:</p>
+<div class="run"><pre><code>kinwire set locks manual --room game</code></pre><button type="button">Copy</button></div>
+
+<h2>Work on different branches</h2>
+<p>If each computer works on its own git branch, locks can count per branch. Set this on <strong>both</strong> computers:</p>
+<div class="run"><pre><code>kinwire set lock-scope branch</code></pre><button type="button">Copy</button></div>
+
+<h2>Take a file anyway</h2>
+<p>Choose the file in the overview and press <kbd>enter</kbd>, or run:</p>
+<div class="run"><pre><code>kinwire unlock src/login.ts</code></pre><button type="button">Copy</button></div>
+<p>If an agent on your computer has the file, that ends its lock. If the lock is held elsewhere, your agents may then edit the file as well, so agree with the other side first.</p>
+
+<h2>Special cases</h2>
+<details>
+<summary>The other computer is off</summary>
+<p>It cannot be asked, so work goes on. If both sides turn out to have the same file, both agents are told.</p>
+</details>
+<details>
+<summary>Two agents want a file at the same moment</summary>
+<p>Exactly one of them gets it.</p>
+</details>
+<details>
+<summary>The file is free, but my copy is old</summary>
+<p>Each computer has its own copy of the project. Agents are told to pull the latest changes before they edit a file that someone else had.</p>
+</details>
+<details>
+<summary>A rebase, or a repository inside the project</summary>
+<p>There, locks count on every branch, even if you set them to count per branch.</p>
+</details>
+<div class="turn"><a href="messages.html"><small>Back</small>Messages</a><a href="team.html"><small>Next</small>Working as a team</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>

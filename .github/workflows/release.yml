@@ -5,7 +5,16 @@ on:
 permissions:
   contents: write
 jobs:
+  # Hidden until every download is there, so that "latest" never lacks one.
+  draft:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes "Early version. Setup and limits: https://alternativelua.github.io/kinwire/"
   build:
+    needs: draft
     strategy:
       matrix:
         include:
@@ -23,5 +32,12 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "Early version. Setup and limits: https://alternativelua.github.io/kinwire/" || true
           gh release upload "$GITHUB_REF_NAME" kinwire-${{ matrix.name }}.tar.gz* --clobber
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

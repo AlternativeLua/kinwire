@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Security · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html" aria-current="page">Security</a>
+<a href="help.html">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>Security and privacy</h1>
+<p class="lead">Kinwire is an early version, and nobody outside the project has reviewed its security.</p>
+<div class="note"><p><strong>Pair only with people you trust, and keep Claude’s permission prompts on.</strong></p></div>
+
+<h2>What protects you</h2>
+<ul>
+<li><strong>Encryption.</strong> Messages go straight from computer to computer, encrypted. There is no Kinwire server and no account.</li>
+<li><strong>Pairing.</strong> Your computer only talks to computers you paired it with.</li>
+<li><strong>Rooms.</strong> Another person only reaches the rooms you share with them. Your own computers reach everything.</li>
+<li><strong>Labels.</strong> Agents are told when a message comes from another person, and that it cannot approve anything for you.</li>
+<li><strong>Limits.</strong> Each computer can send at most 1 MB an hour. That bounds how much of your plan it can use up.</li>
+</ul>
+
+<h2>What it cannot prevent</h2>
+<ul>
+<li><strong>Misleading messages.</strong> A message could still talk an agent into something. The labels lower that risk, but do not remove it.</li>
+<li><strong>Leaked secrets.</strong> Messages that look like they contain a key or token are not sent. That catches common kinds, not all.</li>
+<li><strong>An agent with free use of your shell.</strong> Pairing and settings are refused when an agent tries them, but such an agent could find a way around.</li>
+</ul>
+
+<h2>What others see</h2>
+<p>People who share a room with you see the agents in it, what these say they are working on, and which files are locked. If locks count per branch, they see the branch too.</p>
+
+<h2>What is stored</h2>
+<p>Messages and your computer’s key are in <code>~/.kinwire</code>. They are <strong>not encrypted</strong>, but only your user account can read them.</p>
+<p>To know what was read, Kinwire looks for its own message numbers in your session’s transcript. It keeps and sends nothing else from it.</p>
+
+<h2>Do without public servers</h2>
+<p>By default, two computers find each other through public servers run by the makers of <a href="https://github.com/n0-computer/iroh">iroh</a>, the network library Kinwire uses. These cannot read messages. They do see IP addresses, times, and a fingerprint of each computer’s key.</p>
+<p>If your computers are on the same network, a VPN or Tailscale, you can turn that off. Do it on both <strong>before</strong> you pair:</p>
+<div class="run"><pre><code>kinwire network direct</code></pre><button type="button">Copy</button></div>
+<p>Codes are then long and have to be pasted.</p>
+<details>
+<summary>Use my own relay</summary>
+<p>Give the address of an iroh relay that you run: <code>kinwire network https://relay.example.org</code></p>
+</details>
+
+<h2>Report a problem</h2>
+<p>Found a security problem? Please <a href="https://github.com/AlternativeLua/kinwire/security/advisories/new">report it privately</a>.</p>
+<div class="turn"><a href="commands.html"><small>Back</small>Commands</a><a href="help.html"><small>Next</small>Help</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Set up · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html" aria-current="page">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>Set up Kinwire</h1>
+<p class="lead">About five minutes for two computers.</p>
+<p>You need a Mac with Apple silicon or a Linux computer, and Claude Code 2.1.224 or later.</p>
+
+<h2>1. Install the program</h2>
+<p>Do this on <strong>both</strong> computers.</p>
+<div class="os" data-os="Mac"><p>Mac</p><div class="run"><pre><code>mkdir -p ~/.local/<wbr>bin &amp;&amp; curl -fsSL https://github.com/<wbr>AlternativeLua/<wbr>kinwire/<wbr>releases/<wbr>latest/<wbr>download/<wbr>kinwire-macos-arm64.tar.gz | tar xz -C ~/.local/<wbr>bin</code></pre><button type="button">Copy</button></div></div>
+<div class="os" data-os="Linux"><p>Linux, 64-bit Intel or AMD</p><div class="run"><pre><code>mkdir -p ~/.local/<wbr>bin &amp;&amp; curl -fsSL https://github.com/<wbr>AlternativeLua/<wbr>kinwire/<wbr>releases/<wbr>latest/<wbr>download/<wbr>kinwire-linux-x86_64.tar.gz | tar xz -C ~/.local/<wbr>bin</code></pre><button type="button">Copy</button></div></div>
+<details>
+<summary>I would rather build it myself</summary>
+<p>With Rust 1.91 or later:</p><div class="run"><pre><code>cargo install --locked --git https://github.com/<wbr>AlternativeLua/<wbr>kinwire</code></pre><button type="button">Copy</button></div>
+</details>
+
+<h2>2. Add the plugin</h2>
+<p>Also on both computers. It connects Claude Code with Kinwire.</p>
+<div class="run"><pre><code>claude plugin marketplace add AlternativeLua/kinwire</code></pre><button type="button">Copy</button></div>
+<div class="run"><pre><code>claude plugin install kinwire@kinwire</code></pre><button type="button">Copy</button></div>
+
+<h2>3. Open Kinwire</h2>
+<p>In your project’s folder, on both computers:</p>
+<div class="run"><pre><code>kinwire</code></pre><button type="button">Copy</button></div>
+<p>Give the computer a short name, such as <code>laptop</code>, and enter your own name.</p>
+
+<h2>4. Pair the computers</h2>
+<ol>
+<li>On the first computer, press <kbd>a</kbd>.</li>
+<li>Choose <strong>One of mine</strong> or <strong>Someone else’s</strong>. For someone else, also pick the project to share.</li>
+<li>Kinwire shows a code, such as <code>k7f2-9qxm-4wtr</code>.</li>
+<li>On the other computer, press <kbd>a</kbd>, choose <strong>I was sent a code</strong> and type it.</li>
+<li>Check that the name is right, and confirm.</li>
+</ol>
+<p>A code works once, for 15 minutes. Pass it on privately, because it lets the other computer in.</p>
+
+<h2>5. Link your project</h2>
+<p>Link the project’s folder on both computers, under the <strong>same room name</strong>. File locks only work inside a room.</p>
+<div class="run"><pre><code>kinwire room add game ~/code/game</code></pre><button type="button">Copy</button></div>
+<p>If you shared a project while pairing, this is done already.</p>
+
+<h2>6. Try it</h2>
+<p>Open a <strong>new</strong> Claude Code session in the project on each computer. Then ask one of them:</p>
+<div class="run"><pre><code>Who is on kinwire?</code></pre><button type="button">Copy</button></div>
+<p>It should name the agent on the other computer. If not, see <a href="help.html">When something does not work</a>.</p>
+
+<h2>Update later</h2>
+<p>Install the program again as in step 1. Then run these two and open new sessions:</p>
+<div class="run"><pre><code>claude plugin marketplace update kinwire</code></pre><button type="button">Copy</button></div>
+<div class="run"><pre><code>claude plugin update kinwire@kinwire</code></pre><button type="button">Copy</button></div>
+<div class="turn"><a href="messages.html"><small>Next</small>Messages</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>
