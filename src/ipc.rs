@@ -1,7 +1,7 @@
 use crate::home::{Home, private};
 use crate::net::{Paired, PeerChange, PeerStatus};
 use crate::node::{Caller, Letter, Me, Node, Receipt, Who};
-use crate::wire::Credit;
+use crate::wire::{Credit, Level};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -37,11 +37,12 @@ pub enum Request {
     Ping { name: String, count: usize },
     Log { limit: u32 },
     Letter { seq: i64 },
-    Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64> },
+    Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64>, take_over: bool },
     Unlock { caller: Caller, files: Option<Vec<String>> },
     BeforeEdit { caller: Caller, file: String },
     Locks,
     BreakLock { id: String },
+    SetLevel { who: String, level: Level },
     Settings,
     SetCredit { credit: Option<Credit> },
     Credits,
@@ -101,7 +102,10 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         }
         Request::Log { limit } => json(node.log(limit)?),
         Request::Letter { seq } => json(node.letter_text(seq)?),
-        Request::Lock { caller, files, why, minutes } => json(node.lock_files(&caller, &files, why, minutes).await?),
+        Request::Lock { caller, files, why, minutes, take_over } => {
+            json(node.lock_files(&caller, &files, why, minutes, take_over).await?)
+        }
+        Request::SetLevel { who, level } => json(node.set_level(&who, level)?),
         Request::Unlock { caller, files } => json(node.unlock_files(&caller, files.as_deref())?),
         Request::BeforeEdit { caller, file } => json(node.before_edit(&caller, &file).await?),
         Request::Locks => json(node.locks()?),

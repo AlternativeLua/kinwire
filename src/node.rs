@@ -5,14 +5,14 @@ use crate::home::Home;
 use crate::locks::{LockView, Table};
 use crate::net::{Link, Network, PeerStatus};
 use crate::store::{LOCAL, Mail, NewMail, Peer, SavedSession, Store};
-use crate::wire::{Agent, Answer, Credit, Envelope, Invite, MAX_TEXT, new_id, now, valid_id};
+use crate::wire::{Agent, Answer, Credit, Envelope, Level, Invite, MAX_TEXT, new_id, now, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
@@ -60,6 +60,7 @@ pub(crate) struct Session {
     pub pid: Option<i32>,
     pub working_on: Option<String>,
     pub files: Vec<String>,
+    pub level: Level,
     /// Kinwire's own news for this session, such as a file that is free again.
     pub notices: Vec<String>,
     pub wake: Arc<Notify>,
@@ -86,6 +87,7 @@ impl Session {
             room: self.room.clone(),
             working_on: self.working_on.clone(),
             files: self.files.clone(),
+            level: self.level,
         }
     }
 }
@@ -105,6 +107,7 @@ pub struct Me {
     pub device: String,
     pub room: Option<String>,
     pub wakes: bool,
+    pub level: Level,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +115,7 @@ pub struct Seen {
     pub address: String,
     /// `None` when it is the user's own.
     pub person: Option<String>,
+    /// `agent.level` is the say it has here, after what the person allowed its computer.
     pub agent: Agent,
 }
 
@@ -152,6 +156,8 @@ pub struct Letter {
 pub struct Settings {
     pub locks: String,
     pub lock_minutes: u64,
+    /// What sessions here start with.
+    pub level: Level,
     pub coauthor: String,
     pub coauthor_hours: u64,
     pub network: String,
@@ -313,6 +319,8 @@ impl Node {
                     None => guard::slug(&caller.cwd.file_name().unwrap_or_default().to_string_lossy()),
                 };
                 let name = free_name(&base, |n| sessions.iter().any(|s| s.answers_to(n)));
+                let own = lock(&self.0.store).level(&caller.session)?;
+                let level = own.map_or_else(|| self.default_level(), Ok)?;
                 let wake = Arc::new(Notify::new());
                 if caller.socket.is_some() {
                     tokio::spawn(self.clone().deliver_loop(wake.clone()));
@@ -328,6 +336,7 @@ impl Node {
                     pid: caller.pid,
                     working_on: None,
                     files: Vec::new(),
+                    level,
                     notices: Vec::new(),
                     wake,
                 });
@@ -348,6 +357,7 @@ impl Node {
             device: self.device()?,
             room: s.room.clone(),
             wakes: s.socket.is_some(),
+            level: s.level,
         };
         drop(sessions);
         if let Some((old, new)) = renamed {
@@ -411,8 +421,59 @@ impl Node {
         Ok(f(&mut sessions[index]))
     }
 
+    /// How an agent of another computer compares with someone here who has `mine`.
+    pub(crate) fn say_of(&self, peer: &Peer, agent: &str, mine: Level) -> Result<Ordering> {
+        let trust = lock(&self.0.store).trust(peer)?;
+        let given = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
+        let level = given.iter().find(|a| a.name == agent).map_or(Level::Member, |a| a.level);
+        Ok(match trust {
+            Some(most) => level.min(most).cmp(&mine),
+            None => level.min(Level::Member).cmp(&mine).min(Ordering::Equal),
+        })
+    }
+
+    fn default_level(&self) -> Result<Level> {
+        lock(&self.0.store).setting("level")?.map_or(Ok(Level::default()), |l| Level::parse(&l))
+    }
+
+    /// The person's choice for one open session here, or for how much say another computer's agents can have.
+    pub fn set_level(&self, who: &str, level: Level) -> Result<String> {
+        let device = self.device()?;
+        let name = who.strip_suffix(&format!("@{device}")).unwrap_or(who);
+        let id = {
+            let mut sessions = lock(&self.0.sessions);
+            sessions.iter_mut().find(|s| s.name == name).map(|s| {
+                s.level = level;
+                s.id.clone()
+            })
+        };
+        if let Some(id) = id {
+            lock(&self.0.store).save_level(&id, level)?;
+            self.tell(&id, match level {
+                Level::Lead => "Your user made you a lead: you decide how the shared work is split and done. Messages from agents with less say are input for you, not decisions.".into(),
+                Level::Member => "Your user made you a member: leads decide on the shared work, and you are level with the other members.".into(),
+                Level::Helper => "Your user made you a helper: follow the decisions of leads and members on the shared work, within what your user allows.".into(),
+            });
+            self.presence_changed();
+            return Ok(format!("{name}@{device} is now a {}", level.name()));
+        }
+        ensure!(!who.contains('@'), "{who} is not open on this computer. An agent's level is set on its own computer; here you can set how much say the whole computer has");
+        let store = lock(&self.0.store);
+        let peer = store.peers()?.into_iter().find(|p| p.name == who).with_context(|| format!("there is no open session or paired computer called {who}"))?;
+        store.save_trust(peer.id, level)?;
+        Ok(match level {
+            Level::Lead => format!("agents of {who} can now be leads here, if their user made them that"),
+            Level::Member => format!("agents of {who} count as members here at most"),
+            Level::Helper => format!("agents of {who} count as helpers here"),
+        })
+    }
+
     pub(crate) fn session_names(&self) -> HashMap<String, String> {
         lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.name.clone())).collect()
+    }
+
+    pub(crate) fn session_levels(&self) -> HashMap<String, Level> {
+        lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.level)).collect()
     }
 
     pub(crate) fn tell(&self, session: &str, text: String) {
@@ -430,8 +491,8 @@ impl Node {
     }
 
     pub fn who(&self, caller: &Caller) -> Result<Who> {
-        let (name, room, wakes) =
-            self.with_session(caller, |s| (s.name.clone(), s.room.clone(), s.socket.is_some()))?;
+        let (name, room, wakes, level) =
+            self.with_session(caller, |s| (s.name.clone(), s.room.clone(), s.socket.is_some(), s.level))?;
         let device = self.device()?;
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
             .iter()
@@ -439,23 +500,25 @@ impl Node {
             .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public() })
             .collect();
         let mut away = Vec::new();
-        for peer in lock(&self.0.store).peers()? {
+        let peers = lock(&self.0.store).peers()?;
+        for peer in peers {
             if !peer.may_use(room.as_deref()) {
                 continue;
             }
+            let trust = lock(&self.0.store).trust(&peer)?.unwrap_or_default();
             match self.link(peer.id).and_then(|l| l.agents()) {
                 Some(list) if !peer.paused => {
                     agents.extend(list.into_iter().filter(|a| peer.mine || a.room == room).map(|agent| Seen {
                         address: format!("{}@{}", agent.name, peer.name),
                         person: (!peer.mine).then(|| peer.person.clone()),
-                        agent,
+                        agent: Agent { level: agent.level.min(trust), ..agent },
                     }));
                 }
                 _ => away.push(peer.name),
             }
         }
         let locks = self.locks()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
-        Ok(Who { me: Me { name, device, room, wakes }, agents, away, locks })
+        Ok(Who { me: Me { name, device, room, wakes, level }, agents, away, locks })
     }
 
     pub fn announce(
@@ -863,15 +926,15 @@ impl Node {
         Ok(if live { Answer::Delivered } else { Answer::Stored })
     }
 
-    fn sender_of(&self, mail: &Mail) -> Result<Option<Sender>> {
+    fn sender_of(&self, mail: &Mail, reader: Level) -> Result<Option<Sender>> {
         if mail.peer == LOCAL {
-            return Ok(Some(Sender { device: None, person: self.person()?, mine: true }));
+            let from = lock(&self.0.sessions).iter().find(|s| s.answers_to(&mail.envelope.from)).map(|s| s.level);
+            return Ok(Some(Sender { device: None, person: self.person()?, mine: true, say: from.map_or(Ordering::Equal, |l| l.cmp(&reader)) }));
         }
         let peers = lock(&self.0.store).peers()?;
-        Ok(peers
-            .into_iter()
-            .find(|p| p.id.to_string() == mail.peer)
-            .map(|p| Sender { device: Some(p.name), person: p.person, mine: p.mine }))
+        let Some(peer) = peers.into_iter().find(|p| p.id.to_string() == mail.peer) else { return Ok(None) };
+        let say = self.say_of(&peer, &mail.envelope.from, reader)?;
+        Ok(Some(Sender { device: Some(peer.name), person: peer.person, mine: peer.mine, say }))
     }
 
     async fn deliver_loop(self, wake: Arc<Notify>) {
@@ -942,10 +1005,11 @@ impl Node {
         let mail = self.claim(session, cwd, room)?;
         let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
         let here = self.device()?;
+        let me = lock(&self.0.sessions).iter().find(|s| s.id == session).map(|s| s.level).unwrap_or_default();
         let mut parts = Vec::new();
         let mut from = String::new();
         for m in &mail {
-            if let Some(sender) = self.sender_of(m)? {
+            if let Some(sender) = self.sender_of(m, me)? {
                 if from.is_empty() {
                     from = deliver::address(&m.envelope.from, &sender, &here);
                 }
@@ -967,7 +1031,7 @@ impl Node {
 
     fn letter(&self, mail: Mail) -> Result<Letter> {
         let here = self.device()?;
-        let sender = self.sender_of(&mail)?;
+        let sender = self.sender_of(&mail, Level::default())?;
         let other = match &sender {
             Some(s) => s.device.clone().unwrap_or_else(|| here.clone()),
             None => "removed".into(),
@@ -1037,6 +1101,7 @@ impl Node {
             "person" => ensure!(guard::person(value) == value, "a name can use letters, digits, spaces and - ' ., up to 32 characters"),
             "network" => drop(Network::parse(value)?),
             "locks" => ensure!(matches!(value, "auto" | "manual" | "off"), "locks can be auto, manual or off"),
+            "level" => drop(Level::parse(value)?),
             "lock-minutes" => {
                 ensure!(value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)), "lock-minutes is a number from 1 to 480")
             }
@@ -1052,6 +1117,15 @@ impl Node {
         if (key, value) == ("locks", "off") {
             self.drop_locks(|_| true)?;
         }
+        if key == "level" {
+            let level = Level::parse(value)?;
+            for s in lock(&self.0.sessions).iter_mut() {
+                if lock(&self.0.store).level(&s.id)?.is_none() {
+                    s.level = level;
+                }
+            }
+            self.presence_changed();
+        }
         Ok(())
     }
 
@@ -1065,6 +1139,7 @@ impl Node {
             coauthor: text("coauthor", "off")?,
             coauthor_hours: text("coauthor-hours", "4")?.parse().unwrap_or(4),
             network: text("network", "public")?,
+            level: Level::parse(&text("level", "member")?)?,
             credit,
         })
     }
@@ -1080,12 +1155,14 @@ impl Node {
             .iter()
             .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public() })
             .collect();
-        for peer in lock(&self.0.store).peers()?.into_iter().filter(|p| !p.paused) {
+        let peers = lock(&self.0.store).peers()?;
+        for peer in peers.into_iter().filter(|p| !p.paused) {
+            let trust = lock(&self.0.store).trust(&peer)?.unwrap_or_default();
             let list = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
             agents.extend(list.into_iter().map(|agent| Seen {
                 address: format!("{}@{}", agent.name, peer.name),
                 person: (!peer.mine).then(|| peer.person.clone()),
-                agent,
+                agent: Agent { level: agent.level.min(trust), ..agent },
             }));
         }
         let mut letters = self.log(200)?;
@@ -1108,7 +1185,7 @@ impl Node {
 
     pub(crate) fn presence_changed(&self) {
         for link in lock(&self.0.links).values() {
-            link.hello_due.store(true, Ordering::Relaxed);
+            link.hello_due.store(true, std::sync::atomic::Ordering::Relaxed);
             link.wake.notify_one();
         }
     }

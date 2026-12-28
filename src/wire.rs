@@ -64,6 +64,9 @@ pub struct Claim {
     pub paths: Vec<String>,
     pub why: Option<String>,
     pub left_seconds: u64,
+    /// Wants to take the files over from an agent with less say.
+    #[serde(default)]
+    pub over: bool,
 }
 
 /// How a person wants to be named in `Co-authored-by` lines.
@@ -73,6 +76,51 @@ pub struct Credit {
     pub email: String,
 }
 
+/// How much say an agent has over others. A number on the wire, so that later levels do not break older computers.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(from = "u8", into = "u8")]
+pub enum Level {
+    Helper,
+    #[default]
+    Member,
+    Lead,
+}
+
+impl From<u8> for Level {
+    fn from(n: u8) -> Self {
+        match n {
+            0 => Self::Helper,
+            1 => Self::Member,
+            _ => Self::Lead,
+        }
+    }
+}
+
+impl From<Level> for u8 {
+    fn from(level: Level) -> u8 {
+        level as u8
+    }
+}
+
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Helper => "helper",
+            Self::Member => "member",
+            Self::Lead => "lead",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        match text {
+            "helper" => Ok(Self::Helper),
+            "member" => Ok(Self::Member),
+            "lead" => Ok(Self::Lead),
+            _ => bail!("a level is lead, member or helper"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Agent {
     pub name: String,
@@ -80,6 +128,9 @@ pub struct Agent {
     pub working_on: Option<String>,
     #[serde(default)]
     pub files: Vec<String>,
+    /// What its own user gave it. How far that counts is up to whoever reads it.
+    #[serde(default)]
+    pub level: Level,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

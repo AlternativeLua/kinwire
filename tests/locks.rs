@@ -3,7 +3,7 @@ use common::*;
 use iroh::SecretKey;
 use kinwire::locks::Taken;
 use kinwire::net::PeerChange;
-use kinwire::wire::{Answer, Claim, Frame, Lock, MAIN, PAIR, PairRequest, new_id};
+use kinwire::wire::{Answer, Claim, Frame, Level, Lock, MAIN, PAIR, PairRequest, new_id};
 use std::time::Duration;
 
 async fn connected() -> (Computer, Computer, Window, Window) {
@@ -21,7 +21,7 @@ impl Computer {
 
     async fn lock(&self, window: &Window, files: &[&str]) -> Result<Taken, String> {
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        self.node.lock_files(&window.caller, &files, Some("big change".into()), None).await.map_err(|e| format!("{e:#}"))
+        self.node.lock_files(&window.caller, &files, Some("big change".into()), None, false).await.map_err(|e| format!("{e:#}"))
     }
 
     fn unlock(&self, window: &Window, files: &[&str]) -> Result<Vec<String>, String> {
@@ -209,7 +209,7 @@ async fn a_worktree_in_the_project_counts_as_the_same_files() {
 }
 
 async fn claim(conn: &iroh::endpoint::Connection, room: &str, paths: &[&str]) -> Answer {
-    let claim = Claim { id: new_id("c"), room: room.into(), agent: "evil".into(), paths: paths.iter().map(|p| p.to_string()).collect(), why: None, left_seconds: 60 };
+    let claim = Claim { id: new_id("c"), room: room.into(), agent: "evil".into(), paths: paths.iter().map(|p| p.to_string()).collect(), why: None, left_seconds: 60, over: true };
     serde_json::from_slice(&ask(conn, &serde_json::to_vec(&Frame::Claim(claim)).unwrap()).await.unwrap()).unwrap()
 }
 
@@ -267,4 +267,70 @@ async fn a_hostile_or_older_computer_does_little_harm() {
     let taken = tokio::time::timeout(Duration::from_secs(5), a.lock(&ann, &["free.rs"])).await.unwrap().unwrap();
     assert_eq!(taken.locked, ["free.rs"]);
     assert!(taken.unasked[0].1.contains("older"), "{taken:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_takes_over_only_where_the_person_allowed_it() {
+    let (a, b, ann, mut ben) = connected().await;
+    let take_over = async || a.node.lock_files(&ann.caller, &["x.rs".into()], None, None, true).await.unwrap();
+    b.edit(&ben, "x.rs").await;
+    assert!(take_over().await.locked.is_empty(), "equals cannot take over");
+    a.node.set_level("game", Level::Lead).unwrap();
+    until("ben sees a lead only as a member", || b.node.who(&ben.caller).unwrap().agents[0].agent.level == Level::Member).await;
+    assert!(take_over().await.locked.is_empty(), "ben's user has not agreed to a lead");
+    a.say(&ann, "game@arch", "do as I say").await.unwrap();
+    assert!(!ben.next().await.contains("more say"));
+
+    b.node.set_level("mac", Level::Lead).unwrap();
+    until("ben sees the lead", || b.node.who(&ben.caller).unwrap().agents[0].agent.level == Level::Lead).await;
+    a.say(&ann, "game@arch", "do as I say").await.unwrap();
+    let body = ben.next().await;
+    assert!(body.contains("more say than you") && body.contains("cannot approve anything"), "{body}");
+    assert!(!a.edit(&ann, "x.rs").await.blocked.is_empty(), "an ordinary edit never takes over");
+    assert_eq!(take_over().await.locked, ["x.rs"]);
+    let notice = ben.next().await;
+    assert!(notice.contains("game@mac has more say than you and took over x.rs"), "{notice}");
+    let blocked = b.edit(&ben, "x.rs").await.blocked;
+    assert_eq!((blocked[0].holder.as_str(), blocked[0].outranked), ("game@mac", false));
+    assert!(b.node.locks().unwrap().iter().all(|l| !l.here));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_is_never_above_even_a_helper_by_default() {
+    let (a, b, mut ann, ben) = connected().await;
+    a.node.set_level("game", Level::Helper).unwrap();
+    assert!(ann.next().await.contains("made you a helper"));
+    b.say(&ben, "game@mac", "hello").await.unwrap();
+    assert!(!ann.next().await.contains("more say"));
+    a.edit(&ann, "x.rs").await;
+    let taken = b.node.lock_files(&ben.caller, &["x.rs".into()], None, None, true).await.unwrap();
+    assert!(taken.locked.is_empty());
+    assert!(a.node.set_level("game@arch", Level::Lead).unwrap_err().to_string().contains("own computer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn levels_order_the_sessions_of_one_computer() {
+    let mut a = Computer::new("mac", "Ann").await;
+    a.room("game");
+    let (mut one, mut two) = (a.open("game"), a.open("game"));
+    a.node.set_level("game", Level::Lead).unwrap();
+    one.next().await;
+    a.node.configure("level", "helper").unwrap();
+    let levels = || a.node.overview().unwrap().agents.iter().map(|s| s.agent.level).collect::<Vec<_>>();
+    assert_eq!(levels(), [Level::Lead, Level::Helper]);
+    a.edit(&two, "x.rs").await;
+    assert!(a.edit(&one, "x.rs").await.blocked[0].outranked);
+    let taken = a.node.lock_files(&one.caller, &["x.rs".into()], None, None, true).await.unwrap();
+    assert_eq!(taken.locked, ["x.rs"]);
+    assert!(two.next().await.contains("took over x.rs"));
+    a.say(&two, "game", "I think we should wait").await.unwrap();
+    assert!(one.next().await.contains("You have more say than it"));
+    // The level belongs to the session, so another one cannot get it by taking its name.
+    a.node.unregister(&one.caller.session).unwrap();
+    a.node.announce(&two.caller, None, None, Some("game".into())).unwrap();
+    assert_eq!(a.node.overview().unwrap().agents[0].agent.level, Level::Helper);
+    one.caller.pid = Some(std::process::id() as i32);
+    a.node.register(one.caller.clone()).unwrap();
+    a.restart().await;
+    assert_eq!(a.node.overview().unwrap().agents[0].agent.level, Level::Lead);
 }

@@ -6,8 +6,8 @@ use kinwire::ipc::{self, Request};
 use kinwire::locks::{LockView, Taken};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
-use kinwire::node::{Caller, Node, Settings};
-use kinwire::wire::{Credit, Invite};
+use kinwire::node::{Caller, Node, Overview, Settings};
+use kinwire::wire::{Credit, Invite, Level};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
@@ -45,6 +45,14 @@ enum Cmd {
     Unlock {
         /// The file or folder as `kinwire locks` shows it
         file: String,
+    },
+    /// Show which agents have more say, or change it: `kinwire level api lead`
+    Level {
+        /// An open session here, or a paired computer (for the most say its agents can have here)
+        who: Option<String>,
+        /// lead, member or helper
+        #[arg(requires = "who")]
+        level: Option<String>,
     },
     /// Name people in the commits their agents helped with
     #[command(subcommand)]
@@ -199,7 +207,7 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Stop => return ipc::stop(&home).await,
         Cmd::Restart => ipc::stop(&home).await?,
         Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } | Cmd::Locks => {}
-        Cmd::Set { name: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
+        Cmd::Set { name: None, .. } | Cmd::Level { level: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
         Cmd::Room(RoomCmd::List) | Cmd::Peer(PeerCmd::List) => {}
         _ => person_only()?,
     }
@@ -237,12 +245,42 @@ async fn run(command: Cmd) -> Result<()> {
                 }
             }
         }
+        Cmd::Level { who: Some(who), level: Some(level) } => {
+            let level = Level::parse(&level)?;
+            let peers: ipc::Peers = ipc::call(&home, &Request::Peers).await?;
+            if let Some(p) = peers.iter().find(|p| p.name == who && !p.mine && level == Level::Lead) {
+                println!("Agents that {} makes a lead could then decide what your agents do in #{}, and take over their", p.person, p.rooms.join(" #"));
+                println!("file locks. They still could not approve anything for you.");
+                if !confirm("Allow it?")? {
+                    println!("Nothing was changed.");
+                    return Ok(());
+                }
+            }
+            let done: String = ipc::call(&home, &Request::SetLevel { who, level }).await?;
+            println!("Done: {done}.");
+        }
+        Cmd::Level { who, .. } => {
+            let all: Overview = ipc::call(&home, &Request::Overview).await?;
+            let mut agents: Vec<_> = all.agents.iter().filter(|a| who.as_ref().is_none_or(|w| a.address.starts_with(w.as_str()))).collect();
+            agents.sort_by_key(|a| std::cmp::Reverse(a.agent.level));
+            for a in &agents {
+                let whose = a.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
+                println!("  {:7} {}{whose}", a.agent.level.name(), a.address);
+            }
+            if agents.is_empty() {
+                println!("  no agents are open");
+            }
+            println!("\nNew sessions here start as {}. Change that with: kinwire set level <level>", all.settings.level.name());
+            for p in all.peers.iter().filter(|p| !p.mine) {
+                println!("Agents of {} ({}) count here as {} at most.", p.name, p.person, p.trust.name());
+            }
+        }
         Cmd::Coauthor(command) => coauthor(&home, command, &status).await?,
         Cmd::Set { name: Some(name), value: Some(value) } => {
             if name == "network" {
                 bail!("use: kinwire network {value}");
             }
-            if !matches!(name.as_str(), "locks" | "lock-minutes" | "coauthor" | "coauthor-hours") {
+            if !matches!(name.as_str(), "locks" | "lock-minutes" | "level" | "coauthor" | "coauthor-hours") {
                 bail!("there is no setting called {name}; see: kinwire set");
             }
             ask(Request::Configure { key: name.clone(), value: value.clone() }).await?;
@@ -256,6 +294,7 @@ async fn run(command: Cmd) -> Result<()> {
             let s: Settings = ipc::call(&home, &Request::Settings).await?;
             println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
             println!("lock-minutes    {:<10} how long a file stays locked after an edit", s.lock_minutes);
+            println!("level           {:10} lead, member or helper: what new sessions here start as", s.level.name());
             println!("coauthor        {:10} off, helped or everyone; see: kinwire coauthor list", s.coauthor);
             println!("coauthor-hours  {:<10} how far back help counts", s.coauthor_hours);
             println!("network         {:10} change with: kinwire network <mode>", s.network);
@@ -578,8 +617,10 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         };
         println!(
             "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
-             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them.{locks}",
-            me.name, me.device
+             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them.{}{locks}",
+            me.name,
+            me.device,
+            mcp::standing(me.level)
         );
     }
     Ok(())

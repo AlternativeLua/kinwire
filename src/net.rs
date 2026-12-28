@@ -1,7 +1,7 @@
 use crate::guard;
 use crate::node::{Node, Outcome, free_name, lock};
 use crate::store::Peer;
-use crate::wire::{Agent, Answer, Frame, Invite, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, now, random};
+use crate::wire::{Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, now, random};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
@@ -109,6 +109,8 @@ pub struct PeerStatus {
     pub person: String,
     pub mine: bool,
     pub rooms: Vec<String>,
+    /// The most say its agents can have here.
+    pub trust: Level,
     pub paused: bool,
     pub online: bool,
     pub agents: usize,
@@ -554,6 +556,7 @@ impl Node {
                     path: conn.as_ref().and_then(path_of).map(|(kind, rtt)| format!("{kind}, {:.1} ms", rtt.as_secs_f64() * 1000.0)),
                     problem: link.and_then(|l| lock(&l.problem).clone()),
                     fingerprint: p.id.fmt_short().to_string(),
+                    trust: lock(&self.0.store).trust(&p).ok().flatten().unwrap_or_default(),
                     name: p.name,
                     person: p.person,
                     mine: p.mine,

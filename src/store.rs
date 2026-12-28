@@ -1,5 +1,5 @@
 use crate::locks::Held;
-use crate::wire::{Credit, Envelope, now};
+use crate::wire::{Credit, Envelope, Level, now};
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -98,6 +98,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS locks(
                  id TEXT PRIMARY KEY, session TEXT NOT NULL, room TEXT NOT NULL, path TEXT NOT NULL, why TEXT,
                  since INTEGER NOT NULL, until INTEGER NOT NULL, lease INTEGER NOT NULL, auto INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS levels(session TEXT PRIMARY KEY, level INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS trust(peer TEXT PRIMARY KEY, level INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS credits(
                  peer TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, allowed INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS mail_open ON mail(state, incoming);",
@@ -111,6 +113,7 @@ impl Store {
     pub fn prune(&self) -> Result<()> {
         self.0.execute("DELETE FROM mail WHERE sent_at < ?1", [now() - KEEP_MS])?;
         self.0.execute("DELETE FROM sessions WHERE live = 0 AND seen < ?1", [now() - KEEP_MS])?;
+        self.0.execute("DELETE FROM levels WHERE session NOT IN (SELECT id FROM sessions)", [])?;
         Ok(())
     }
 
@@ -154,6 +157,31 @@ impl Store {
                 .execute(params![h.id, h.session, h.room, h.path, h.why, h.since, h.until, h.lease, h.auto])?;
         }
         Ok(all.commit()?)
+    }
+
+    /// The level the person gave this session itself, if any.
+    pub fn level(&self, session: &str) -> Result<Option<Level>> {
+        let level: Option<u8> =
+            self.0.query_row("SELECT level FROM levels WHERE session = ?1", [session], |r| r.get(0)).optional()?;
+        Ok(level.map(Level::from))
+    }
+
+    pub fn save_level(&self, session: &str, level: Level) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO levels VALUES (?1, ?2)", params![session, u8::from(level)])?;
+        Ok(())
+    }
+
+    /// The most say agents of a computer can have here, whatever their own user gave them.
+    /// `None` until the person decides: then another person's agents never have more say than anyone here.
+    pub fn trust(&self, peer: &Peer) -> Result<Option<Level>> {
+        let saved: Option<u8> =
+            self.0.query_row("SELECT level FROM trust WHERE peer = ?1", [peer.id.to_string()], |r| r.get(0)).optional()?;
+        Ok(saved.map(Level::from).or(peer.mine.then_some(Level::Lead)))
+    }
+
+    pub fn save_trust(&self, peer: EndpointId, level: Level) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO trust VALUES (?1, ?2)", params![peer.to_string(), u8::from(level)])?;
+        Ok(())
     }
 
     /// Each computer's wish for how to be credited, and whether the person here agreed to it.
@@ -239,6 +267,7 @@ impl Store {
     pub fn remove_peer(&self, id: EndpointId) -> Result<()> {
         self.0.execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
         self.0.execute("DELETE FROM credits WHERE peer = ?1", [id.to_string()])?;
+        self.0.execute("DELETE FROM trust WHERE peer = ?1", [id.to_string()])?;
         self.0.execute(
             "UPDATE mail SET state = 'refused', note = 'the computer was removed' WHERE peer = ?1 AND state = 'queued'",
             [id.to_string()],
@@ -280,6 +309,7 @@ impl Store {
     pub fn move_mail(&self, from: &str, to: &str) -> Result<()> {
         self.0.execute("UPDATE OR IGNORE mail SET session = ?2 WHERE session = ?1", [from, to])?;
         self.0.execute("UPDATE mail SET note = ?2 WHERE note = ?1 AND peer = 'local'", [from, to])?;
+        self.0.execute("UPDATE OR REPLACE levels SET session = ?2 WHERE session = ?1", [from, to])?;
         Ok(())
     }
 
