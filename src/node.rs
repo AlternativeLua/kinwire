@@ -5,6 +5,7 @@ use crate::net::{Link, Network};
 use crate::store::{LOCAL, Mail, NewMail, Peer, SavedSession, Store};
 use crate::wire::{Agent, Answer, Envelope, Invite, MAX_TEXT, new_id, now, valid_id};
 use anyhow::{Context, Result, bail, ensure};
+use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,6 +33,7 @@ pub(crate) struct Inner {
     pub sessions: Mutex<Vec<Session>>,
     pub links: Mutex<HashMap<EndpointId, Arc<Link>>>,
     pub invites: Mutex<Vec<Invite>>,
+    pub pairing: Mutex<Vec<Connection>>,
     pub rates: Mutex<Rates>,
     pub outcomes: broadcast::Sender<Outcome>,
 }
@@ -164,6 +166,7 @@ impl Node {
             sessions: Mutex::default(),
             links: Mutex::default(),
             invites: Mutex::default(),
+            pairing: Mutex::default(),
             rates: Mutex::default(),
             outcomes: broadcast::channel(256).0,
         }));
@@ -214,11 +217,20 @@ impl Node {
         ensure!(!caller.session.is_empty(), "the session has no id");
         let room = self.room_for(&caller.cwd)?;
         let mut sessions = lock(&self.0.sessions);
-        let place = sessions.iter().position(|s| {
-            s.id == caller.session
-                || s.earlier_ids.contains(&caller.session)
-                || (caller.pid.is_some() && s.pid == caller.pid)
-        });
+        let same_window = |s: &Session| caller.pid.is_some() && s.pid == caller.pid;
+        let place = match sessions.iter().position(same_window) {
+            Some(_) => {
+                sessions.retain(|s| same_window(s) || s.id != caller.session);
+                sessions.iter().position(same_window)
+            }
+            None => {
+                // `/clear` leaves the old id behind; resuming that one elsewhere is a session of its own.
+                for s in sessions.iter_mut().filter(|s| s.pid.is_some() && caller.pid.is_some()) {
+                    s.earlier_ids.retain(|id| *id != caller.session);
+                }
+                sessions.iter().position(|s| s.id == caller.session || s.earlier_ids.contains(&caller.session))
+            }
+        };
         let index = match place {
             Some(index) => {
                 let s = &mut sessions[index];
@@ -248,7 +260,7 @@ impl Node {
                     let first = s.socket.is_none();
                     s.socket = caller.socket;
                     if first {
-                        tokio::spawn(self.clone().deliver_loop(s.id.clone(), s.wake.clone()));
+                        tokio::spawn(self.clone().deliver_loop(s.wake.clone()));
                     }
                 }
                 index
@@ -261,7 +273,7 @@ impl Node {
                 let name = free_name(&base, |n| sessions.iter().any(|s| s.answers_to(n)));
                 let wake = Arc::new(Notify::new());
                 if caller.socket.is_some() {
-                    tokio::spawn(self.clone().deliver_loop(caller.session.clone(), wake.clone()));
+                    tokio::spawn(self.clone().deliver_loop(wake.clone()));
                 }
                 sessions.push(Session {
                     id: caller.session,
@@ -280,7 +292,13 @@ impl Node {
             }
         };
         let s = &sessions[index];
-        lock(&self.0.store).save_session(&s.saved(), true)?;
+        {
+            let store = lock(&self.0.store);
+            store.save_session(&s.saved(), true)?;
+            if place.is_none() {
+                store.adopt_mail(&s.id, &s.cwd.to_string_lossy())?;
+            }
+        }
         s.wake.notify_one();
         let me = Me {
             name: s.name.clone(),
@@ -327,8 +345,8 @@ impl Node {
         let find = |sessions: &[Session]| {
             sessions
                 .iter()
-                .position(|s| s.id == caller.session || s.earlier_ids.contains(&caller.session))
-                .or_else(|| sessions.iter().position(|s| caller.pid.is_some() && s.pid == caller.pid))
+                .position(|s| caller.pid.is_some() && s.pid == caller.pid)
+                .or_else(|| sessions.iter().position(|s| s.id == caller.session || s.earlier_ids.contains(&caller.session)))
         };
         {
             let mut sessions = lock(&self.0.sessions);
@@ -554,12 +572,18 @@ impl Node {
         );
 
         let mut receipts = Vec::new();
-        for (id, name) in local {
+        for (mut id, name) in local {
             let mut e = envelope.clone();
             e.to = Some(name.clone());
-            let live = lock(&self.0.sessions).iter().find(|s| s.id == id).map(|s| (s.cwd.clone(), s.wake.clone()));
+            let live = lock(&self.0.sessions)
+                .iter()
+                .find(|s| s.id == id || s.earlier_ids.contains(&id))
+                .map(|s| (s.id.clone(), s.cwd.clone(), s.wake.clone()));
+            if let Some((current, ..)) = &live {
+                id = current.clone();
+            }
             let cwd = match &live {
-                Some((cwd, _)) => cwd.clone(),
+                Some((_, cwd, _)) => cwd.clone(),
                 None => lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default(),
             };
             let message = new_id("m");
@@ -575,7 +599,7 @@ impl Node {
             })?;
             lock(&self.0.store).note_local_sender(&e.id, &session)?;
             let result = match live {
-                Some((_, wake)) => {
+                Some((_, _, wake)) => {
                     wake.notify_one();
                     "delivered"
                 }
@@ -736,7 +760,7 @@ impl Node {
             targets.push((String::new(), String::new(), PathBuf::new(), None));
         }
 
-        if lock(&self.0.store).waiting_from(&peer_id)? >= MAX_WAITING {
+        if !live && lock(&self.0.store).waiting_from(&peer_id, &targets[0].0)? >= MAX_WAITING {
             return Ok(Answer::Later { seconds: 600 });
         }
         let limits = [
@@ -748,6 +772,9 @@ impl Node {
                 per_hour: BYTES_PER_HOUR,
             },
         ];
+        if limits.iter().any(|l| l.cost > l.per_hour) {
+            return refuse("that is too much for the number of agents here; send it to one of them");
+        }
         if !lock(&self.0.rates).allow(&limits) {
             return Ok(Answer::Later { seconds: 20 });
         }
@@ -783,7 +810,7 @@ impl Node {
             .map(|p| Sender { device: Some(p.name), person: p.person, mine: p.mine }))
     }
 
-    async fn deliver_loop(self, session: String, wake: Arc<Notify>) {
+    async fn deliver_loop(self, wake: Arc<Notify>) {
         loop {
             wake.notified().await;
             loop {
@@ -798,7 +825,7 @@ impl Node {
                     Err(error) => {
                         tracing::warn!("could not reach session {name}: {error:#}");
                         if !socket.exists() {
-                            let _ = self.unregister(&session);
+                            let _ = self.unregister(&id);
                             return;
                         }
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -808,13 +835,13 @@ impl Node {
         }
     }
 
-    /// What may be shown now. Access is checked again here, because it can change while mail waits.
-    fn due(&self, session: &str, cwd: &Path, room: Option<&str>) -> Result<Vec<Mail>> {
+    /// Takes what may be shown now. Access is checked again here, because it can change while mail waits.
+    fn claim(&self, session: &str, cwd: &Path, room: Option<&str>) -> Result<Vec<Mail>> {
         let store = lock(&self.0.store);
         let peers = store.peers()?;
         let mut size = 0;
-        Ok(store
-            .waiting(session, &cwd.to_string_lossy(), room)?
+        let mail: Vec<Mail> = store
+            .waiting(session, room)?
             .into_iter()
             .filter(|m| {
                 let place = m.envelope.room.as_deref();
@@ -829,7 +856,10 @@ impl Node {
                 size += m.envelope.text.len();
                 first || size <= MAX_BATCH
             })
-            .collect())
+            .collect();
+        let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
+        store.claim(&seqs, session, &cwd.to_string_lossy())?;
+        Ok(mail)
     }
 
     async fn deliver_batch(
@@ -840,7 +870,8 @@ impl Node {
         room: Option<&str>,
         socket: &Path,
     ) -> Result<usize> {
-        let mail = self.due(session, cwd, room)?;
+        let mail = self.claim(session, cwd, room)?;
+        let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
         let here = self.device()?;
         let mut parts = Vec::new();
         let mut from = String::new();
@@ -856,9 +887,11 @@ impl Node {
             if parts.len() > 1 {
                 from = format!("{from} and others");
             }
-            deliver::post(socket, &from, &parts.join("\n\n")).await?;
+            if let Err(error) = deliver::post(socket, &from, &parts.join("\n\n")).await {
+                lock(&self.0.store).give_back(&seqs)?;
+                return Err(error);
+            }
         }
-        let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
         lock(&self.0.store).hand_over(&seqs, session, name)?;
         Ok(seqs.len())
     }
@@ -894,7 +927,7 @@ impl Node {
     pub fn inbox(&self, caller: &Caller, limit: u32) -> Result<Vec<Letter>> {
         let (session, room) = self.with_session(caller, |s| (s.saved(), s.room.clone()))?;
         if session.socket.is_none() {
-            let seqs: Vec<i64> = self.due(&session.id, &session.cwd, room.as_deref())?.iter().map(|m| m.seq).collect();
+            let seqs: Vec<i64> = self.claim(&session.id, &session.cwd, room.as_deref())?.iter().map(|m| m.seq).collect();
             lock(&self.0.store).hand_over(&seqs, &session.id, &session.name)?;
         }
         let mail = lock(&self.0.store).inbox(&session.id, limit.clamp(1, 50))?;

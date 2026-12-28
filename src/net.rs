@@ -19,6 +19,7 @@ const DIAL_WAIT: Duration = Duration::from_secs(12);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 const PAIR_WAIT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 3;
+const MAX_PAIRING: usize = 32;
 const MAX_AGENTS: usize = 30;
 const MAX_FILES: usize = 20;
 const NOT_PAIRED: u32 = 403;
@@ -246,9 +247,15 @@ impl Node {
             if queued.is_empty() {
                 return Ok(None);
             }
+            let mut held: Vec<(Option<String>, Option<String>)> = Vec::new();
+            let mut again: Option<u64> = None;
             for mail in queued {
                 // Access may have been taken away while the message was waiting.
                 let Some(now) = self.known(peer.id).filter(|p| !p.paused) else { return Ok(None) };
+                let target = (mail.envelope.to.clone(), mail.envelope.room.clone());
+                if held.contains(&target) {
+                    continue;
+                }
                 let answer = if now.may_use(mail.envelope.room.as_deref()) {
                     ask(conn, &Frame::Message(mail.envelope.clone())).await?
                 } else {
@@ -259,15 +266,19 @@ impl Node {
                     other => other,
                 };
                 match &answer {
-                    Answer::Later { .. } => {}
+                    // Holds back this addressee only, so its messages stay in order and others still move.
+                    Answer::Later { seconds } => {
+                        again = Some(again.unwrap_or(900).min((*seconds).clamp(5, 900)));
+                        held.push(target);
+                    }
                     Answer::Refused { reason } => lock(&self.0.store).settle(mail.seq, "refused", reason)?,
                     Answer::Stored => lock(&self.0.store).settle(mail.seq, "stored", "")?,
                     _ => lock(&self.0.store).settle(mail.seq, "sent", "")?,
                 }
-                let _ = self.0.outcomes.send(Outcome { id: mail.envelope.id, peer: peer.id, answer: answer.clone() });
-                if let Answer::Later { seconds } = answer {
-                    return Ok(Some(Duration::from_secs(seconds.clamp(5, 900))));
-                }
+                let _ = self.0.outcomes.send(Outcome { id: mail.envelope.id, peer: peer.id, answer });
+            }
+            if let Some(seconds) = again {
+                return Ok(Some(Duration::from_secs(seconds)));
             }
         }
     }
@@ -336,28 +347,39 @@ impl Node {
 
     pub(crate) async fn accept_loop(self) {
         let handshakes = Arc::new(Semaphore::new(128));
-        let pairings = Arc::new(Semaphore::new(16));
         while let Some(incoming) = self.0.endpoint.accept().await {
             let Ok(permit) = handshakes.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
             };
-            let (node, pairings) = (self.clone(), pairings.clone());
+            let node = self.clone();
             tokio::spawn(async move {
-                if let Err(error) = node.welcome(incoming, permit, pairings).await {
+                if let Err(error) = node.welcome(incoming, permit).await {
                     tracing::debug!("incoming connection: {error:#}");
                 }
             });
         }
     }
 
-    async fn welcome(&self, incoming: Incoming, handshake: OwnedSemaphorePermit, pairings: Arc<Semaphore>) -> Result<()> {
+    async fn welcome(&self, incoming: Incoming, handshake: OwnedSemaphorePermit) -> Result<()> {
         let conn = timeout(PAIR_WAIT, incoming).await??;
         drop(handshake);
         match conn.alpn() {
             PAIR => {
-                let _permit = pairings.try_acquire_owned().context("too many are pairing at once")?;
-                self.pair_as_host(conn).await
+                {
+                    // The newest gets the place: a real invite speaks at once, strangers can only sit there.
+                    let mut pairing = lock(&self.0.pairing);
+                    pairing.retain(|c| c.close_reason().is_none());
+                    pairing.push(conn.clone());
+                    while pairing.len() > MAX_PAIRING {
+                        pairing.remove(0).close(VarInt::from_u32(0), b"too many are pairing");
+                    }
+                }
+                let id = conn.stable_id();
+                let result = self.pair_as_host(conn.clone()).await;
+                lock(&self.0.pairing).retain(|c| c.stable_id() != id);
+                conn.close(VarInt::from_u32(0), b"done");
+                result
             }
             _ => {
                 if self.known(conn.remote_id()).is_none_or(|p| p.paused) {
@@ -559,6 +581,7 @@ impl Node {
             PeerChange::Rooms(rooms) => {
                 ensure!(!peer.mine, "{name} is your own computer and can use every room");
                 ensure!(rooms.iter().all(|r| guard::is_slug(r)), "a room name can use a-z, 0-9, - and _");
+                store.drop_revoked(peer.id, &rooms)?;
                 peer.rooms = rooms;
             }
         }

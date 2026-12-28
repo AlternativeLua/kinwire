@@ -5,6 +5,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
 const KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
+/// Raise when `mail` changes, with a step that carries old messages over.
+const VERSION: i64 = 2;
 pub const LOCAL: &str = "local";
 
 pub struct Store(Connection);
@@ -68,6 +70,12 @@ impl Store {
             crate::home::private().create_new(true).write(true).open(path)?;
         }
         let db = Connection::open(path)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        anyhow::ensure!(version <= VERSION, "the messages were saved by a newer kinwire; update this one");
+        if version < VERSION {
+            db.execute_batch("DROP TABLE IF EXISTS mail;")?;
+            db.pragma_update(None, "user_version", VERSION)?;
+        }
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -89,6 +97,7 @@ impl Store {
              CREATE INDEX IF NOT EXISTS mail_open ON mail(state, incoming);",
         )?;
         let store = Self(db);
+        store.0.execute("UPDATE mail SET state = 'waiting' WHERE state = 'handing'", [])?;
         store.prune()?;
         Ok(store)
     }
@@ -204,6 +213,26 @@ impl Store {
     /// After `/clear` the same window goes on under a new id.
     pub fn move_mail(&self, from: &str, to: &str) -> Result<()> {
         self.0.execute("UPDATE OR IGNORE mail SET session = ?2 WHERE session = ?1", [from, to])?;
+        self.0.execute("UPDATE mail SET note = ?2 WHERE note = ?1 AND peer = 'local'", [from, to])?;
+        Ok(())
+    }
+
+    /// A session that opens takes over what waited for closed sessions of the same folder.
+    pub fn adopt_mail(&self, session: &str, cwd: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE OR IGNORE mail SET session = ?1 WHERE incoming = 1 AND state = 'waiting' AND cwd = ?2
+             AND session != '' AND session NOT IN (SELECT id FROM sessions WHERE live = 1)",
+            [session, cwd],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_revoked(&self, peer: EndpointId, rooms: &[String]) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM mail WHERE peer = ?1 AND incoming = 1 AND state = 'waiting'
+             AND room NOT IN (SELECT value FROM json_each(?2))",
+            [peer.to_string(), serde_json::to_string(rooms)?],
+        )?;
         Ok(())
     }
 
@@ -315,26 +344,25 @@ impl Store {
             .optional()?)
     }
 
-    pub fn waiting_from(&self, peer: &str) -> Result<usize> {
+    pub fn waiting_from(&self, peer: &str, session: &str) -> Result<usize> {
         let count: i64 = self.0.query_row(
-            "SELECT COUNT(*) FROM mail WHERE peer = ?1 AND incoming = 1 AND state = 'waiting'",
-            [peer],
+            "SELECT COUNT(*) FROM mail WHERE peer = ?1 AND session = ?2 AND incoming = 1 AND state = 'waiting'",
+            [peer, session],
             |r| r.get(0),
         )?;
         Ok(count as usize)
     }
 
     pub fn queued(&self, peer: EndpointId) -> Result<Vec<Mail>> {
-        self.mail("WHERE peer = ?1 AND incoming = 0 AND state = 'queued' ORDER BY seq LIMIT 100", [peer.to_string()])
+        self.mail("WHERE peer = ?1 AND incoming = 0 AND state = 'queued' ORDER BY seq LIMIT 1000", [peer.to_string()])
     }
 
-    /// Mail for this session, for the room when nobody was there, or for a closed session of the same folder.
-    pub fn waiting(&self, session: &str, cwd: &str, room: Option<&str>) -> Result<Vec<Mail>> {
+    /// Mail for this session, or for its room when nobody was there.
+    pub fn waiting(&self, session: &str, room: Option<&str>) -> Result<Vec<Mail>> {
         self.mail(
-            "WHERE incoming = 1 AND state = 'waiting' AND (session = ?1 OR (session = '' AND room = ?3)
-             OR (session != '' AND cwd = ?2 AND session NOT IN (SELECT id FROM sessions WHERE live = 1)))
+            "WHERE incoming = 1 AND state = 'waiting' AND (session = ?1 OR (session = '' AND room = ?2))
              ORDER BY seq LIMIT 2000",
-            [session, cwd, room.unwrap_or("")],
+            [session, room.unwrap_or("")],
         )
     }
 
@@ -353,6 +381,24 @@ impl Store {
 
     pub fn settle(&self, seq: i64, state: &str, note: &str) -> Result<()> {
         self.0.execute("UPDATE mail SET state = ?2, note = ?3 WHERE seq = ?1", params![seq, state, note])?;
+        Ok(())
+    }
+
+    /// Taken before posting, so that two sessions can never show the same message.
+    pub fn claim(&self, seqs: &[i64], session: &str, cwd: &str) -> Result<()> {
+        for seq in seqs {
+            self.0.execute(
+                "UPDATE OR REPLACE mail SET state = 'handing', session = ?2, cwd = ?3 WHERE seq = ?1",
+                params![seq, session, cwd],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn give_back(&self, seqs: &[i64]) -> Result<()> {
+        for seq in seqs {
+            self.0.execute("UPDATE mail SET state = 'waiting' WHERE seq = ?1", [seq])?;
+        }
         Ok(())
     }
 

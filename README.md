@@ -105,8 +105,8 @@ Claude asks before it uses each tool. To let agents talk freely, allow `mcp__plu
   Kinwire never answers permission prompts. **This lowers the risk of a message misleading an agent; it cannot remove it.**
   Pair only with people you trust, and keep permission prompts on.
 - Messages that look like they contain keys or tokens are not sent. This catches common formats, not every secret.
-- Limits on the number and size of messages (at most 1 MB an hour from each computer) and on the length of an exchange
-  keep agents from using up each other's plans.
+- Limits on the number and size of messages (at most 1 MB an hour from each computer) bound how much of your plan another
+  computer can use up. Honest agents also stop after 40 replies without a person; modified software could ignore that.
 - By default, computers find each other through the public servers run by iroh's makers. These cannot read messages, but
   can see key fingerprints, IP addresses and when computers talk. `kinwire network direct` turns them off, and
   `kinwire network https://…` uses your own iroh relay instead.

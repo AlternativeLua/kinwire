@@ -566,9 +566,111 @@ async fn short_names_never_pick_a_stranger_and_pairing_survives_idlers() {
 
     let invite = a.node.invite(false, vec!["game".into()], 5).await.unwrap();
     let mut idle = Vec::new();
-    for _ in 0..14 {
+    for _ in 0..45 {
         idle.push(raw(PAIR, &SecretKey::generate(), invite.addr.clone()).await);
     }
     let c = Computer::new("third", "Cat").await;
     c.node.join(&invite.encode().unwrap()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_of_a_closed_session_goes_to_one_reader() {
+    let (a, b) = friends().await;
+    let ann = a.open("game");
+    let (api, mut web) = (b.open("game"), b.open("game"));
+    until("both seen", || a.sees(&ann).len() == 2).await;
+    b.node.unregister(&api.caller.session).unwrap();
+    until("one left", || a.sees(&ann).len() == 1).await;
+    assert!(a.say(&ann, "game@arch", "for api").await.unwrap()[0].1.contains("closed"));
+    b.node.save_room("game", &b.folder("game")).unwrap();
+    assert!(web.silent().await, "an open neighbour got it");
+    let mut next = b.open("game");
+    assert!(next.next().await.contains("for api"));
+
+    a.node.change_peer("arch", PeerChange::Pause).unwrap();
+    drop(ann);
+    b.node.unregister(&next.caller.session).unwrap();
+    b.node.unregister(&web.caller.session).unwrap();
+    a.node.change_peer("arch", PeerChange::Resume).unwrap();
+    let ann = a.open("game");
+    until("connected", || a.node.peers().unwrap()[0].online).await;
+    a.say(&ann, "#game", "whoever comes").await.unwrap();
+    let (mut one, mut two) = (b.open("game"), b.open("game"));
+    let got = [one.silent().await, two.silent().await];
+    assert_eq!(got.iter().filter(|silent| !**silent).count(), 1, "{got:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleared_and_resumed_sessions_keep_apart() {
+    let a = Computer::new("mac", "Ann").await;
+    let (mut first, mut other, mut second) = (a.open("one"), a.open("two"), a.open("spare"));
+    a.node.unregister(&second.caller.session).unwrap();
+    let mine = std::process::id() as i32;
+    let start = Caller { pid: Some(mine), ..first.caller.clone() };
+    a.node.register(start.clone()).unwrap();
+    a.say(&first, "two", "question").await.unwrap();
+    let id = message_id(&other.next().await);
+
+    first.caller = Caller { session: "s-cleared".into(), ..start.clone() };
+    a.node.register(first.caller.clone()).unwrap();
+    a.node.send(&other.caller, None, "answer".into(), Some(id)).await.unwrap();
+    assert!(first.next().await.contains("answer"));
+
+    second.caller = Caller { pid: Some(rustix_parent()), socket: second.caller.socket.clone(), ..start };
+    a.node.register(second.caller.clone()).unwrap();
+    assert_eq!(a.sees(&other).len(), 2);
+    a.say(&other, "one@mac", "for the first").await.unwrap();
+    assert!(first.next().await.contains("for the first") && second.silent().await);
+}
+
+fn rustix_parent() -> i32 {
+    std::os::unix::process::parent_id() as i32
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_mailbox_blocks_only_itself() {
+    let (a, b) = friends().await;
+    let (ann, closed) = (a.open("game"), b.open("game"));
+    let mut open = b.open("game");
+    until("both seen", || a.sees(&ann).len() == 2).await;
+    b.node.unregister(&closed.caller.session).unwrap();
+    let peer = a.node.id().to_string();
+    let store = Store::open(&b.dir.path().join("home/kinwire.db")).unwrap();
+    for _ in 0..200 {
+        let e = Envelope { from: "game".into(), ..letter("old") };
+        let session = &closed.caller.session;
+        let id = new_id("m");
+        store
+            .add_mail(&kinwire::store::NewMail {
+                id: &id,
+                peer: &peer,
+                incoming: true,
+                envelope: &e,
+                everyone: false,
+                session,
+                cwd: "/x",
+                state: "waiting",
+            })
+            .unwrap();
+    }
+    a.say(&ann, "game@arch", "stuck").await.unwrap();
+    assert_eq!(a.say(&ann, "game-2@arch", "moves on").await.unwrap(), [(true, "delivered".to_string())]);
+    assert!(open.next().await.contains("moves on"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_database_is_carried_over() {
+    let dir = tempfile::Builder::new().prefix("kw").tempdir_in("/tmp").unwrap();
+    let home = Home::at(dir.path().join("home")).unwrap();
+    let old = rusqlite::Connection::open(home.database()).unwrap();
+    old.execute_batch(
+        "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO settings VALUES ('device', 'mac'), ('network', 'direct');
+         CREATE TABLE mail(seq INTEGER PRIMARY KEY, id TEXT, state TEXT, incoming INTEGER);",
+    )
+    .unwrap();
+    drop(old);
+    let node = Node::start(&home).await.unwrap();
+    assert_eq!(node.device().unwrap(), "mac");
+    assert!(node.log(10).unwrap().is_empty());
 }
