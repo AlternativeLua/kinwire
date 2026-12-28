@@ -1083,7 +1083,7 @@ impl Node {
             lock(&self.0.store).hand_over(&seqs, &session.id, &session.name)?;
         }
         let mail = lock(&self.0.store).inbox(&session.id, limit.clamp(1, 50))?;
-        mail.into_iter().filter(|m| m.state == "handed").map(|m| self.letter(m)).collect()
+        mail.into_iter().filter(|m| matches!(m.state.as_str(), "handed" | "handing")).map(|m| self.letter(m)).collect()
     }
 
     pub fn log(&self, limit: u32) -> Result<Vec<Letter>> {
