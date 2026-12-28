@@ -1,117 +1,14 @@
-use iroh::endpoint::{Connection, presets};
-use iroh::{Endpoint, RelayMode, SecretKey};
+mod common;
+use common::*;
+use iroh::endpoint::Connection;
+use iroh::{Endpoint, SecretKey};
 use kinwire::home::Home;
 use kinwire::net::PeerChange;
 use kinwire::node::{Caller, Node};
 use kinwire::store::Store;
 use kinwire::wire::{Agent, Answer, Envelope, Frame, MAIN, PAIR, PairAnswer, PairRequest, new_id};
-use std::path::PathBuf;
 use std::time::Duration;
-use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::net::UnixListener;
-use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
-
-struct Computer {
-    dir: TempDir,
-    node: Node,
-}
-
-struct Window {
-    caller: Caller,
-    inbox: mpsc::UnboundedReceiver<String>,
-}
-
-impl Computer {
-    async fn new(device: &str, person: &str) -> Self {
-        let dir = tempfile::Builder::new().prefix("kw").tempdir_in("/tmp").unwrap();
-        let home = Home::at(dir.path().join("home")).unwrap();
-        let store = Store::open(&home.database()).unwrap();
-        for (key, value) in [("network", "direct"), ("device", device), ("person", person)] {
-            store.set(key, value).unwrap();
-        }
-        drop(store);
-        let node = Node::start(&home).await.unwrap();
-        Self { dir, node }
-    }
-
-    async fn restart(&mut self) {
-        self.node.stop().await;
-        self.node = Node::start(&Home::at(self.dir.path().join("home")).unwrap()).await.unwrap();
-    }
-
-    fn folder(&self, name: &str) -> PathBuf {
-        let path = self.dir.path().join(name);
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    fn room(&self, name: &str) {
-        self.node.save_room(name, &self.folder(name)).unwrap();
-    }
-
-    fn open(&self, folder: &str) -> Window {
-        let id = new_id("s");
-        let socket = self.dir.path().join(format!("{}.sock", &id[2..8]));
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (tx, inbox) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let mut line = String::new();
-                BufReader::new(stream).read_line(&mut line).await.unwrap();
-                let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let _ = tx.send(value["message"]["content"].as_str().unwrap().to_string());
-            }
-        });
-        let caller = Caller { session: id, pid: None, cwd: self.folder(folder), socket: Some(socket) };
-        self.node.register(caller.clone()).unwrap();
-        Window { caller, inbox }
-    }
-
-    fn sees(&self, window: &Window) -> Vec<String> {
-        self.node.who(&window.caller).unwrap().agents.into_iter().map(|a| a.address).collect()
-    }
-
-    async fn say(&self, window: &Window, to: &str, text: &str) -> Result<Vec<(bool, String)>, String> {
-        let sent = self.node.send(&window.caller, Some(to.into()), text.into(), None).await;
-        sent.map(|r| r.into_iter().map(|r| (r.ok, r.result)).collect()).map_err(|e| format!("{e:#}"))
-    }
-}
-
-impl Window {
-    async fn next(&mut self) -> String {
-        timeout(Duration::from_secs(20), self.inbox.recv()).await.expect("no message came").unwrap()
-    }
-
-    async fn silent(&mut self) -> bool {
-        timeout(Duration::from_millis(700), self.inbox.recv()).await.is_err()
-    }
-}
-
-async fn until(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..400 {
-        if check() {
-            return;
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-    panic!("never happened: {what}");
-}
-
-fn message_id(body: &str) -> String {
-    body.split("[kinwire message ").nth(1).unwrap().split([',', ' ', ']']).next().unwrap().to_string()
-}
-
-async fn friends() -> (Computer, Computer) {
-    let (a, b) = tokio::join!(Computer::new("mac", "Ann"), Computer::new("arch", "Ben"));
-    a.room("game");
-    b.room("game");
-    let code = a.node.invite(false, vec!["game".into()], 5).await.unwrap().encode().unwrap();
-    let paired = b.node.join(&code).await.unwrap();
-    assert_eq!((paired.name.as_str(), paired.person.as_str(), paired.mine), ("mac", "Ann", false));
-    (a, b)
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agents_of_two_people_talk() {
@@ -263,24 +160,6 @@ async fn overlapping_files_are_reported() {
     assert!(a.say(&ann, "game@arch", "the old name still works").await.unwrap()[0].0);
 }
 
-async fn raw(alpn: &[u8], key: &SecretKey, to: iroh::EndpointAddr) -> Option<(Endpoint, Connection)> {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .secret_key(key.clone())
-        .bind()
-        .await
-        .unwrap();
-    let conn = timeout(Duration::from_secs(5), endpoint.connect(to, alpn)).await.ok()?.ok()?;
-    Some((endpoint, conn))
-}
-
-async fn ask(conn: &Connection, bytes: &[u8]) -> Option<Vec<u8>> {
-    let (mut send, mut recv) = conn.open_bi().await.ok()?;
-    send.write_all(bytes).await.ok()?;
-    send.finish().ok()?;
-    timeout(Duration::from_secs(5), recv.read_to_end(65536)).await.ok()?.ok()
-}
-
 fn letter(text: &str) -> Envelope {
     Envelope {
         id: new_id("m"),
@@ -354,7 +233,7 @@ async fn a_hostile_guest_is_contained() {
         assert!(matches!(give(&conn, e).await, Answer::Refused { .. }), "{:?}", e.to);
     }
     let fake = Agent { name: "root".into(), room: Some("secret".into()), ..Agent::default() };
-    ask(&conn, &serde_json::to_vec(&Frame::Hello { agents: vec![fake], addr: None }).unwrap()).await.unwrap();
+    ask(&conn, &serde_json::to_vec(&Frame::Hello { agents: vec![fake], addr: None, locks: vec![], credit: None }).unwrap()).await.unwrap();
     assert!(!a.sees(&hidden).iter().any(|s| s.starts_with("root")));
     assert!(hidden.silent().await);
 
@@ -392,7 +271,7 @@ fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
         })
         .collect();
     let addr = iroh::EndpointAddr::new(key.public()).with_ip_addr(([127, 0, 0, 1], port).into());
-    serde_json::to_vec(&Frame::Hello { agents, addr: Some(addr) }).unwrap()
+    serde_json::to_vec(&Frame::Hello { agents, addr: Some(addr), locks: vec![], credit: None }).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

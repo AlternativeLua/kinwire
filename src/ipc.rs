@@ -1,6 +1,7 @@
 use crate::home::{Home, private};
 use crate::net::{Paired, PeerChange, PeerStatus};
 use crate::node::{Caller, Letter, Me, Node, Receipt, Who};
+use crate::wire::Credit;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -35,6 +36,18 @@ pub enum Request {
     RemoveRoom { name: String },
     Ping { name: String, count: usize },
     Log { limit: u32 },
+    Letter { seq: i64 },
+    Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64> },
+    Unlock { caller: Caller, files: Option<Vec<String>> },
+    BeforeEdit { caller: Caller, file: String },
+    Locks,
+    BreakLock { id: String },
+    Settings,
+    SetCredit { credit: Option<Credit> },
+    Credits,
+    AllowCredit { computer: String, allowed: bool },
+    CreditFor { top: PathBuf, caller: Option<Caller> },
+    Overview,
     Stop,
 }
 
@@ -87,6 +100,18 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
             json((path, times.iter().map(|t| t.as_micros() as u64).collect::<Vec<_>>()))
         }
         Request::Log { limit } => json(node.log(limit)?),
+        Request::Letter { seq } => json(node.letter_text(seq)?),
+        Request::Lock { caller, files, why, minutes } => json(node.lock_files(&caller, &files, why, minutes).await?),
+        Request::Unlock { caller, files } => json(node.unlock_files(&caller, files.as_deref())?),
+        Request::BeforeEdit { caller, file } => json(node.before_edit(&caller, &file).await?),
+        Request::Locks => json(node.locks()?),
+        Request::BreakLock { id } => json(node.break_lock(&id)?),
+        Request::Settings => json(node.settings()?),
+        Request::SetCredit { credit } => json(node.set_credit(credit.as_ref())?),
+        Request::Credits => json(node.credits()?),
+        Request::AllowCredit { computer, allowed } => json(node.allow_credit(&computer, allowed)?),
+        Request::CreditFor { top, caller } => json(node.credit_for(&top, caller.as_ref())?),
+        Request::Overview => json(node.overview()?),
         Request::Stop => {
             stop.notify_one();
             json(())

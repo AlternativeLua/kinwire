@@ -135,7 +135,7 @@ pub enum PeerChange {
     Rooms(Vec<String>),
 }
 
-async fn ask(conn: &Connection, frame: &Frame) -> Result<Answer> {
+pub(crate) async fn ask(conn: &Connection, frame: &Frame) -> Result<Answer> {
     timeout(ANSWER_WAIT, async {
         let (mut send, mut recv) = conn.open_bi().await?;
         send.write_all(&serde_json::to_vec(frame)?).await?;
@@ -236,7 +236,12 @@ impl Node {
     /// Sends what is due: who is here, then queued messages in order. Returns when to try again if some must wait.
     async fn work(&self, link: &Link, peer: &Peer, conn: &Connection) -> Result<Option<Duration>> {
         if link.hello_due.swap(false, Ordering::Relaxed) {
-            let hello = Frame::Hello { agents: self.visible_to(peer), addr: Some(self.0.endpoint.addr()) };
+            let hello = Frame::Hello {
+                agents: self.visible_to(peer),
+                addr: Some(self.0.endpoint.addr()),
+                locks: self.locks_for(peer),
+                credit: self.my_credit()?,
+            };
             if let Err(error) = ask(conn, &hello).await {
                 link.hello_due.store(true, Ordering::Relaxed);
                 return Err(error);
@@ -263,6 +268,7 @@ impl Node {
                 };
                 let answer = match answer {
                     Answer::Refused { reason } => Answer::Refused { reason: guard::one_line(&reason, 200) },
+                    Answer::Held { .. } => Answer::Refused { reason: "it gave an answer that makes no sense".into() },
                     other => other,
                 };
                 match &answer {
@@ -323,7 +329,11 @@ impl Node {
                 tracing::error!("could not take a message: {error:#}");
                 Answer::Later { seconds: 60 }
             }),
-            Ok(Frame::Hello { agents, addr }) => {
+            Ok(Frame::Claim(claim)) => self.asked(&peer, claim).unwrap_or_else(|error| {
+                tracing::error!("could not answer about locks: {error:#}");
+                Answer::Later { seconds: 60 }
+            }),
+            Ok(Frame::Hello { agents, addr, locks, credit }) => {
                 let agents = agents
                     .into_iter()
                     .take(MAX_AGENTS)
@@ -336,6 +346,10 @@ impl Node {
                     })
                     .collect();
                 *lock(&link.agents) = Some(agents);
+                self.heard_locks(&peer, locks);
+                if let Err(error) = self.heard_credit(&peer, credit) {
+                    tracing::error!("could not keep a name for commits: {error:#}");
+                }
                 if let Some(addr) = addr.filter(|a| a.id == peer.id && !a.is_empty() && a.addrs.len() <= 32 && *a != peer.addr) {
                     let _ = lock(&self.0.store).save_addr(peer.id, &addr);
                 }
@@ -569,6 +583,7 @@ impl Node {
                     link.closed.store(true, Ordering::Relaxed);
                     link.close(b"not paired");
                 }
+                self.forget_locks_of(peer.id);
                 return Ok(());
             }
             PeerChange::Pause => peer.paused = true,
@@ -587,6 +602,10 @@ impl Node {
         }
         store.save_peer(&peer)?;
         drop(store);
+        if peer.paused {
+            self.forget_locks_of(peer.id);
+        }
+        self.locks_changed();
         for s in lock(&self.0.sessions).iter() {
             s.wake.notify_one();
         }

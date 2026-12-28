@@ -1,0 +1,846 @@
+use crate::guard::{self, Limit};
+use crate::net::ask;
+use crate::node::{Caller, Node, lock, overlap, shared_path};
+use crate::store::Peer;
+use crate::wire::{Answer, Claim, Frame, Lock, new_id, now, valid_id};
+use anyhow::{Context, Result, bail, ensure};
+use iroh::EndpointId;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
+use std::time::Duration;
+
+const MAX_PATHS: usize = 20;
+const MAX_HELD: usize = 100;
+const MAX_THEIRS: usize = 300;
+const MAX_WAITING: usize = 40;
+const MAX_MINUTES: u64 = 480;
+const CLAIM_WAIT: Duration = Duration::from_secs(2);
+/// Longer than a claim can take, so a promise outlives the gap until the lock itself is announced.
+const PROMISE_MS: i64 = 10_000;
+const REMEMBER_MS: i64 = 2 * 3600 * 1000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub id: String,
+    pub session: String,
+    pub room: String,
+    pub path: String,
+    pub why: Option<String>,
+    pub since: i64,
+    pub until: i64,
+    pub lease: i64,
+    pub auto: bool,
+}
+
+struct Theirs {
+    lock: Lock,
+    holder: String,
+    since: i64,
+    until: i64,
+}
+
+struct Pending {
+    id: String,
+    session: String,
+    room: String,
+    paths: Vec<String>,
+    since: i64,
+    lost: bool,
+}
+
+struct Promise {
+    peer: EndpointId,
+    room: String,
+    paths: Vec<String>,
+    agent: String,
+    why: Option<String>,
+    left: i64,
+    until: i64,
+}
+
+struct Waiting {
+    session: String,
+    room: String,
+    path: String,
+    since: i64,
+}
+
+struct Recent {
+    room: String,
+    path: String,
+    who: String,
+    at: i64,
+}
+
+#[derive(Default)]
+pub(crate) struct Table {
+    held: Vec<Held>,
+    theirs: HashMap<EndpointId, Vec<Theirs>>,
+    pending: Vec<Pending>,
+    promised: Vec<Promise>,
+    waiting: Vec<Waiting>,
+    recent: Vec<Recent>,
+    /// Locks of others that the person here chose to work past.
+    ignored: HashSet<String>,
+    published: HashMap<String, i64>,
+}
+
+enum Clash {
+    Here(Held),
+    Taking { session: String },
+    There { peer: EndpointId, lock: Lock, left: i64 },
+    Promised { peer: EndpointId, agent: String, why: Option<String>, left: i64 },
+}
+
+fn clash(room: &str, path: &str, other_room: &str, other: &str) -> bool {
+    room == other_room && overlap(&path.to_lowercase(), &other.to_lowercase())
+}
+
+fn covers(held: &str, path: &str) -> bool {
+    Path::new(&path.to_lowercase()).starts_with(held.to_lowercase())
+}
+
+pub(crate) fn valid_path(path: &str) -> bool {
+    (1..=400).contains(&path.len())
+        && !path.chars().any(char::is_control)
+        && guard::clean(path) == path
+        && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+impl Table {
+    pub fn load(&mut self, held: Vec<Held>) {
+        self.held = held;
+    }
+
+    fn expire(&mut self) {
+        let now = now();
+        self.held.retain(|h| h.until > now);
+        for list in self.theirs.values_mut() {
+            let (live, gone): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|t| t.until > now);
+            *list = live;
+            self.recent.extend(gone.into_iter().map(|t| Recent {
+                room: t.lock.room,
+                path: t.lock.path,
+                who: t.holder,
+                at: now,
+            }));
+        }
+        self.pending.retain(|p| now - p.since < PROMISE_MS);
+        self.promised.retain(|p| p.until > now);
+        self.waiting.retain(|w| now - w.since < REMEMBER_MS);
+        self.recent.retain(|r| now - r.at < REMEMBER_MS);
+        let extra = self.recent.len().saturating_sub(300);
+        self.recent.drain(..extra);
+        self.published.retain(|id, _| self.held.iter().any(|h| h.id == *id));
+    }
+
+    /// Everything that stands in the way of `path`, except what `session` or `asking` has itself.
+    fn against(&self, room: &str, path: &str, session: &str, asking: Option<EndpointId>, peers: &[Peer]) -> Vec<Clash> {
+        let allowed = |id: &EndpointId| {
+            Some(*id) != asking && peers.iter().any(|p| p.id == *id && !p.paused && p.may_use(Some(room)))
+        };
+        let mut found = Vec::new();
+        for h in &self.held {
+            if h.session != session && clash(room, path, &h.room, &h.path) {
+                found.push(Clash::Here(h.clone()));
+            }
+        }
+        for (peer, list) in self.theirs.iter().filter(|(peer, _)| allowed(peer)) {
+            for t in list {
+                if !self.ignored.contains(&t.lock.id) && clash(room, path, &t.lock.room, &t.lock.path) {
+                    found.push(Clash::There { peer: *peer, lock: t.lock.clone(), left: t.until - now() });
+                }
+            }
+        }
+        for p in self.promised.iter().filter(|p| allowed(&p.peer)) {
+            if p.paths.iter().any(|other| clash(room, path, &p.room, other)) {
+                found.push(Clash::Promised { peer: p.peer, agent: p.agent.clone(), why: p.why.clone(), left: p.left });
+            }
+        }
+        if asking.is_none() {
+            for p in self.pending.iter().filter(|p| p.session != session) {
+                if p.paths.iter().any(|other| clash(room, path, &p.room, other)) {
+                    found.push(Clash::Taking { session: p.session.clone() });
+                }
+            }
+        }
+        found
+    }
+
+    fn wait_for(&mut self, session: &str, room: &str, path: &str) {
+        let known = |w: &Waiting| w.session == session && w.room == room && w.path == path;
+        if !self.waiting.iter().any(known) && self.waiting.iter().filter(|w| w.session == session).count() < MAX_WAITING {
+            self.waiting.push(Waiting { session: session.into(), room: room.into(), path: path.into(), since: now() });
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Block {
+    pub path: String,
+    pub holder: String,
+    /// `None` when it is the user's own agent.
+    pub person: Option<String>,
+    pub why: Option<String>,
+    pub minutes_left: u64,
+    /// Whether this session hears about it when the file is free again.
+    pub told: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Taken {
+    pub locked: Vec<String>,
+    pub blocked: Vec<Block>,
+    /// Computers in the room that could not be asked, and why.
+    pub unasked: Vec<(String, String)>,
+    /// Who had these files before: `(path, holder, minutes ago)`.
+    pub before: Vec<(String, String, u64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LockView {
+    pub id: String,
+    pub room: String,
+    pub path: String,
+    pub holder: String,
+    pub person: Option<String>,
+    pub here: bool,
+    pub why: Option<String>,
+    pub since: i64,
+    pub until: i64,
+    pub auto: bool,
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Editing a file locks it.
+    Auto,
+    /// Only what an agent locks by name, but everyone's locks hold.
+    Manual,
+    Off,
+}
+
+fn minutes(ms: i64) -> u64 {
+    (ms.max(0) as u64).div_ceil(60_000)
+}
+
+impl Node {
+    pub fn lock_mode(&self) -> Result<Mode> {
+        Ok(match lock(&self.0.store).setting("locks")?.as_deref() {
+            Some("manual") => Mode::Manual,
+            Some("off") => Mode::Off,
+            _ => Mode::Auto,
+        })
+    }
+
+    fn auto_minutes(&self) -> Result<u64> {
+        Ok(lock(&self.0.store).setting("lock-minutes")?.and_then(|m| m.parse().ok()).unwrap_or(10))
+    }
+
+    /// Where this session's paths start, or `None` outside of any room.
+    fn lock_place(&self, caller: &Caller) -> Result<Option<Place>> {
+        let (session, name, cwd, room, wakes) = self.with_session(caller, |s| {
+            (s.id.clone(), s.name.clone(), s.cwd.clone(), s.room.clone(), s.socket.is_some())
+        })?;
+        let Some(room) = room else { return Ok(None) };
+        let base = self.rooms()?.into_iter().find(|(n, _)| *n == room).map(|(_, p)| p).context("the room is gone")?;
+        Ok(Some(Place { session, name, cwd, room, base, wakes }))
+    }
+
+    pub async fn lock_files(
+        &self,
+        caller: &Caller,
+        files: &[String],
+        why: Option<String>,
+        lease: Option<u64>,
+    ) -> Result<Taken> {
+        ensure!(self.lock_mode()? != Mode::Off, "your user switched file locks off on this computer");
+        let place = self.lock_place(caller)?.context("locks work inside a room, and this folder is not in one")?;
+        ensure!(!files.is_empty(), "name the files or folders to lock");
+        ensure!(files.len() <= MAX_PATHS, "lock at most {MAX_PATHS} files or folders at once; name the folder instead");
+        let paths: Vec<String> = files.iter().map(|f| lockable(f, &place)).collect::<Result<_>>()?;
+        if let Some(kind) = why.as_deref().and_then(guard::secret_in) {
+            bail!("not locked: the reason looks like it contains {kind}");
+        }
+        let why = why.map(|w| guard::one_line(&w, 120)).filter(|w| !w.is_empty());
+        self.take(&place, paths, why, lease.unwrap_or(60).clamp(1, MAX_MINUTES), false).await
+    }
+
+    /// Runs before an edit. Says what stands in the way, and in automatic mode takes the lock.
+    pub async fn before_edit(&self, caller: &Caller, file: &str) -> Result<Taken> {
+        let mode = self.lock_mode()?;
+        if mode == Mode::Off {
+            return Ok(Taken::default());
+        }
+        let Some(place) = self.lock_place(caller)? else { return Ok(Taken::default()) };
+        // A file outside the project, or one with a name that cannot be shared, is nobody else's concern.
+        let Ok(path) = lockable(file, &place) else { return Ok(Taken::default()) };
+        if mode == Mode::Auto {
+            return self.take(&place, vec![path], None, self.auto_minutes()?, true).await;
+        }
+        let peers = lock(&self.0.store).peers()?;
+        let (clashes, own) = {
+            let mut table = lock(&self.0.locks);
+            table.expire();
+            let clashes = table.against(&place.room, &path, &place.session, None, &peers);
+            if !clashes.is_empty() {
+                table.wait_for(&place.session, &place.room, &path);
+            }
+            let own = table.held.iter().any(|h| h.session == place.session && h.room == place.room && covers(&h.path, &path));
+            (clashes, own)
+        };
+        if own {
+            return self.take(&place, vec![path], None, 1, true).await;
+        }
+        Ok(Taken { blocked: self.blocks(&place, &path, clashes, &peers)?, ..Taken::default() })
+    }
+
+    async fn take(&self, place: &Place, paths: Vec<String>, why: Option<String>, lease: u64, auto: bool) -> Result<Taken> {
+        let Place { session, name, room, .. } = place;
+        let lease = lease as i64 * 60_000;
+        let peers = lock(&self.0.store).peers()?;
+        let claim = Claim { id: new_id("c"), room: room.clone(), agent: name.clone(), paths: paths.clone(), why: why.clone(), left_seconds: lease as u64 / 1000 };
+        let mut found: Vec<(String, Vec<Clash>)> = Vec::new();
+        {
+            let mut table = lock(&self.0.locks);
+            table.expire();
+            let mut missing = false;
+            let mut tell = false;
+            for path in &paths {
+                let own = table.held.iter().position(|h| h.session == *session && h.room == *room && covers(&h.path, path));
+                match own {
+                    Some(at) => {
+                        let h = &mut table.held[at];
+                        if !auto && h.path.eq_ignore_ascii_case(path) {
+                            (h.auto, h.lease) = (false, lease);
+                            h.why = why.clone().or(h.why.take());
+                            tell = true;
+                        }
+                        h.until = h.until.max(now() + h.lease);
+                        let (id, lease) = (h.id.clone(), h.lease);
+                        // Others only need to hear when their copy of the end time gets old.
+                        tell |= table.published.get(&id).is_none_or(|at| now() - at > lease / 4);
+                    }
+                    None => missing = true,
+                }
+            }
+            if !missing {
+                lock(&self.0.store).save_locks(&table.held)?;
+                drop(table);
+                if tell {
+                    self.presence_changed();
+                }
+                return Ok(Taken { locked: paths, ..Taken::default() });
+            }
+            let count = table.held.iter().filter(|h| h.session == *session).count();
+            ensure!(auto || count + paths.len() <= MAX_HELD, "this session holds {count} locks already; unlock some, or lock a folder");
+            if count + paths.len() > MAX_HELD
+                && let Some(oldest) = table.held.iter().filter(|h| h.session == *session && h.auto).min_by_key(|h| h.until)
+            {
+                let id = oldest.id.clone();
+                table.held.retain(|h| h.id != id);
+            }
+            for path in &paths {
+                let clashes = table.against(room, path, session, None, &peers);
+                if !clashes.is_empty() {
+                    found.push((path.clone(), clashes));
+                }
+            }
+            if found.is_empty() {
+                table.pending.push(Pending {
+                    id: claim.id.clone(),
+                    session: session.clone(),
+                    room: room.clone(),
+                    paths: paths.clone(),
+                    since: now(),
+                    lost: false,
+                });
+            } else {
+                for (path, _) in &found {
+                    table.wait_for(session, room, path);
+                }
+            }
+        }
+        if !found.is_empty() {
+            let mut taken = Taken::default();
+            for (path, clashes) in found {
+                taken.blocked.extend(self.blocks(place, &path, clashes, &peers)?);
+            }
+            return Ok(taken);
+        }
+
+        let (refusals, unasked) = self.ask_everyone(&claim, &peers).await;
+        let mut taken = Taken { unasked, ..Taken::default() };
+        let mut table = lock(&self.0.locks);
+        let lost = table.pending.iter().position(|p| p.id == claim.id).is_none_or(|at| table.pending.remove(at).lost);
+        for (peer, lock) in refusals {
+            if table.ignored.contains(&lock.id) {
+                continue;
+            }
+            let path = paths.iter().find(|p| clash(room, p, &lock.room, &lock.path)).unwrap_or(&paths[0]).clone();
+            let holder = match lock.elsewhere {
+                true => format!("{} on a computer paired with {}", lock.agent, peer.name),
+                false => format!("{}@{}", lock.agent, peer.name),
+            };
+            // Kept until their own list arrives, so the file does not look free in between.
+            if !lock.elsewhere {
+                let until = now() + (lock.left_seconds as i64 * 1000).min(PROMISE_MS);
+                let promise = Promise {
+                    peer: peer.id,
+                    room: room.clone(),
+                    paths: vec![path.clone()],
+                    agent: lock.agent.clone(),
+                    why: lock.why.clone(),
+                    left: lock.left_seconds as i64 * 1000,
+                    until,
+                };
+                table.promised.push(promise);
+                table.wait_for(session, room, &path);
+            }
+            taken.blocked.push(Block {
+                holder,
+                person: (!peer.mine).then(|| peer.person.clone()),
+                why: lock.why,
+                minutes_left: lock.left_seconds.div_ceil(60),
+                told: place.wakes && !lock.elsewhere,
+                path,
+            });
+        }
+        if lost && taken.blocked.is_empty() {
+            let clashes: Vec<_> = paths.iter().map(|p| (p.clone(), table.against(room, p, session, None, &peers))).collect();
+            for (path, _) in clashes.iter().filter(|(_, c)| !c.is_empty()) {
+                table.wait_for(session, room, path);
+            }
+            drop(table);
+            for (path, clashes) in clashes {
+                taken.blocked.extend(self.blocks(place, &path, clashes, &peers)?);
+            }
+            if taken.blocked.is_empty() {
+                bail!("someone else asked for the same files at the same moment; try again");
+            }
+            return Ok(taken);
+        }
+        if !taken.blocked.is_empty() {
+            return Ok(taken);
+        }
+        ensure!(lock(&self.0.sessions).iter().any(|s| s.id == *session), "this session has ended");
+        for path in &paths {
+            for r in table.recent.iter().rev().filter(|r| clash(room, path, &r.room, &r.path)).take(1) {
+                taken.before.push((path.clone(), r.who.clone(), minutes(now() - r.at)));
+            }
+            table.held.retain(|h| !(h.session == *session && h.room == *room && covers(path, &h.path)));
+            table.held.push(Held {
+                id: new_id("l"),
+                session: session.clone(),
+                room: room.clone(),
+                path: path.clone(),
+                why: why.clone(),
+                since: now(),
+                until: now() + lease,
+                lease,
+                auto,
+            });
+            table.waiting.retain(|w| !(w.session == *session && w.room == *room && covers(path, &w.path)));
+        }
+        lock(&self.0.store).save_locks(&table.held)?;
+        drop(table);
+        self.presence_changed();
+        taken.locked = paths;
+        Ok(taken)
+    }
+
+    async fn ask_everyone(&self, claim: &Claim, peers: &[Peer]) -> (Vec<(Peer, Lock)>, Vec<(String, String)>) {
+        let mut asking = tokio::task::JoinSet::new();
+        let mut unasked = Vec::new();
+        for peer in peers.iter().filter(|p| !p.paused && p.may_use(Some(&claim.room))).cloned() {
+            match self.link(peer.id).and_then(|l| l.live()) {
+                Some(conn) => {
+                    let frame = Frame::Claim(claim.clone());
+                    asking.spawn(async move {
+                        let answer = tokio::time::timeout(CLAIM_WAIT, ask(&conn, &frame)).await;
+                        (peer, answer.ok().and_then(Result::ok))
+                    });
+                }
+                None => unasked.push((peer.name, "not connected".to_string())),
+            }
+        }
+        let mut refusals = Vec::new();
+        while let Some(Ok((peer, answer))) = asking.join_next().await {
+            match answer {
+                Some(Answer::Ok) => {}
+                Some(Answer::Held { by }) => {
+                    let by = by.into_iter().filter_map(cleaned).take(5).collect::<Vec<_>>();
+                    match by.is_empty() {
+                        true => unasked.push((peer.name, "gave an answer that makes no sense".into())),
+                        false => refusals.extend(by.into_iter().map(|lock| (peer.clone(), lock))),
+                    }
+                }
+                Some(Answer::Refused { .. }) => unasked.push((peer.name, "runs an older kinwire without locks".into())),
+                Some(_) => unasked.push((peer.name, "is too busy to answer".into())),
+                None => unasked.push((peer.name, "did not answer in time".into())),
+            }
+        }
+        (refusals, unasked)
+    }
+
+    /// Another computer wants to lock files. Saying yes is also a promise not to take them ourselves meanwhile.
+    pub(crate) fn asked(&self, peer: &Peer, claim: Claim) -> Result<Answer> {
+        let refuse = |reason: &str| Ok(Answer::Refused { reason: reason.into() });
+        let sound = valid_id(&claim.id)
+            && guard::is_slug(&claim.room)
+            && guard::is_slug(&claim.agent)
+            && (1..=MAX_PATHS).contains(&claim.paths.len())
+            && claim.paths.iter().all(|p| valid_path(p));
+        if !sound {
+            return refuse("the request is malformed");
+        }
+        if !peer.may_use(Some(&claim.room)) {
+            return refuse("that room is not shared with you");
+        }
+        let limit = Limit { key: format!("claim:{}", peer.id), cost: 1, per_minute: 120, per_hour: 2000 };
+        if !lock(&self.0.rates).allow(&[limit]) {
+            return Ok(Answer::Later { seconds: 30 });
+        }
+        let names = self.session_names();
+        let peers = lock(&self.0.store).peers()?;
+        let mut table = lock(&self.0.locks);
+        table.expire();
+        let mut by: Vec<Lock> = Vec::new();
+        for path in &claim.paths {
+            for found in table.against(&claim.room, path, "", Some(peer.id), &peers) {
+                by.push(match found {
+                    Clash::Here(h) => public(&h, &names),
+                    Clash::There { lock, left, .. } => {
+                        Lock { why: None, elsewhere: true, left_seconds: (left.max(0) / 1000) as u64, ..lock }
+                    }
+                    Clash::Promised { agent, .. } => Lock {
+                        id: "taking".into(),
+                        room: claim.room.clone(),
+                        path: path.clone(),
+                        agent,
+                        left_seconds: 60,
+                        elsewhere: true,
+                        ..Lock::default()
+                    },
+                    Clash::Taking { .. } => continue,
+                });
+            }
+        }
+        let rival = |p: &Pending| p.paths.iter().any(|a| claim.paths.iter().any(|b| clash(&claim.room, b, &p.room, a)));
+        for p in table.pending.iter().filter(|p| rival(p) && p.id < claim.id) {
+            by.push(Lock {
+                id: "taking".into(),
+                room: claim.room.clone(),
+                path: p.paths[0].clone(),
+                agent: names.get(&p.session).cloned().unwrap_or_else(|| "agent".into()),
+                left_seconds: 60,
+                ..Lock::default()
+            });
+        }
+        if !by.is_empty() {
+            by.truncate(5);
+            return Ok(Answer::Held { by });
+        }
+        for p in table.pending.iter_mut().filter(|p| rival(p)) {
+            p.lost = true;
+        }
+        table.promised.push(Promise {
+            peer: peer.id,
+            room: claim.room,
+            paths: claim.paths,
+            agent: claim.agent,
+            why: claim.why.map(|w| guard::one_line(&w, 120)),
+            left: claim.left_seconds.min(MAX_MINUTES * 60) as i64 * 1000,
+            until: now() + PROMISE_MS,
+        });
+        Ok(Answer::Ok)
+    }
+
+    /// The full list of what a computer has locked replaces what was known about it.
+    pub(crate) fn heard_locks(&self, peer: &Peer, locks: Vec<Lock>) {
+        let fresh: Vec<Theirs> = locks
+            .into_iter()
+            .take(MAX_THEIRS)
+            .filter_map(cleaned)
+            .filter(|l| peer.may_use(Some(&l.room)))
+            .map(|lock| Theirs {
+                since: now() - lock.age_seconds as i64 * 1000,
+                until: now() + lock.left_seconds as i64 * 1000,
+                holder: format!("{}@{}", lock.agent, peer.name),
+                lock: Lock { elsewhere: false, ..lock },
+            })
+            .collect();
+        let mut notices: Vec<(String, String)> = Vec::new();
+        {
+            let mut table = lock(&self.0.locks);
+            table.expire();
+            let before = table.theirs.remove(&peer.id).unwrap_or_default();
+            for old in &before {
+                if !fresh.iter().any(|t| t.lock.id == old.lock.id) {
+                    table.recent.push(Recent {
+                        room: old.lock.room.clone(),
+                        path: old.lock.path.clone(),
+                        who: old.holder.clone(),
+                        at: now(),
+                    });
+                }
+            }
+            for new in fresh.iter().filter(|t| !before.iter().any(|old| old.lock.id == t.lock.id)) {
+                table.promised.retain(|p| p.peer != peer.id || !p.paths.contains(&new.lock.path));
+                for h in table.held.iter().filter(|h| clash(&h.room, &h.path, &new.lock.room, &new.lock.path)) {
+                    notices.push((
+                        h.session.clone(),
+                        format!(
+                            "{} now has {} locked too. Either the computers could not ask each other, or a person there chose \
+                             to go past your lock. Agree with them before you change it further.",
+                            new.holder,
+                            guard::file_name(&new.lock.path)
+                        ),
+                    ));
+                }
+            }
+            table.theirs.insert(peer.id, fresh);
+        }
+        for (session, text) in notices {
+            self.tell(&session, text);
+        }
+        self.locks_changed();
+    }
+
+    /// Tells sessions that were turned away about files that are free now.
+    pub(crate) fn locks_changed(&self) {
+        let Ok(peers) = lock(&self.0.store).peers() else { return };
+        let mut free: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut table = lock(&self.0.locks);
+            let count = table.held.len();
+            table.expire();
+            if table.held.len() != count {
+                let _ = lock(&self.0.store).save_locks(&table.held);
+            }
+            let waiting = std::mem::take(&mut table.waiting);
+            for w in waiting {
+                if !table.against(&w.room, &w.path, &w.session, None, &peers).is_empty() {
+                    table.waiting.push(w);
+                    continue;
+                }
+                let last = table.recent.iter().rev().find(|r| clash(&w.room, &w.path, &r.room, &r.path));
+                let from = last.map(|r| format!(" ({} had it)", r.who)).unwrap_or_default();
+                free.entry(w.session).or_default().push(format!("{}{from}", w.path));
+            }
+        }
+        for (session, files) in free {
+            self.tell(
+                &session,
+                format!(
+                    "Free now: {}. If you still need to change this, get the other agent's changes first, for example with git pull. \
+                     Otherwise there is nothing to do and nothing to answer.",
+                    files.join(", ")
+                ),
+            );
+        }
+    }
+
+    pub(crate) fn drop_locks(&self, which: impl Fn(&Held) -> bool) -> Result<Vec<Held>> {
+        let gone: Vec<Held> = {
+            let mut table = lock(&self.0.locks);
+            table.expire();
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.held).into_iter().partition(which);
+            table.held = kept;
+            if !gone.is_empty() {
+                lock(&self.0.store).save_locks(&table.held)?;
+            }
+            gone
+        };
+        if !gone.is_empty() {
+            self.presence_changed();
+            self.locks_changed();
+        }
+        Ok(gone)
+    }
+
+    pub(crate) fn end_locks(&self, session: &str) -> Result<()> {
+        lock(&self.0.locks).waiting.retain(|w| w.session != session);
+        self.drop_locks(|h| h.session == session).map(drop)
+    }
+
+    pub(crate) fn move_locks(&self, from: &str, to: &str) -> Result<()> {
+        let mut table = lock(&self.0.locks);
+        for h in table.held.iter_mut().filter(|h| h.session == from) {
+            h.session = to.into();
+        }
+        for w in table.waiting.iter_mut().filter(|w| w.session == from) {
+            w.session = to.into();
+        }
+        for p in table.pending.iter_mut().filter(|p| p.session == from) {
+            p.session = to.into();
+        }
+        lock(&self.0.store).save_locks(&table.held)
+    }
+
+    pub(crate) fn forget_locks_of(&self, peer: EndpointId) {
+        {
+            let mut table = lock(&self.0.locks);
+            table.theirs.remove(&peer);
+            table.promised.retain(|p| p.peer != peer);
+        }
+        self.locks_changed();
+    }
+
+    pub fn unlock_files(&self, caller: &Caller, files: Option<&[String]>) -> Result<Vec<String>> {
+        let place = self.lock_place(caller)?.context("locks work inside a room, and this folder is not in one")?;
+        let Some(files) = files.filter(|f| !f.is_empty()) else {
+            let gone = self.drop_locks(|h| h.session == place.session)?;
+            return Ok(gone.into_iter().map(|h| h.path).collect());
+        };
+        let paths: Vec<String> = files.iter().map(|f| lockable(f, &place)).collect::<Result<_>>()?;
+        {
+            let table = lock(&self.0.locks);
+            let mine = || table.held.iter().filter(|h| h.session == place.session && h.room == place.room);
+            for path in &paths {
+                if !mine().any(|h| covers(path, &h.path))
+                    && let Some(whole) = mine().find(|h| covers(&h.path, path))
+                {
+                    bail!("{path} is part of {}, which you locked as a whole; unlock that", whole.path);
+                }
+            }
+        }
+        let gone = self.drop_locks(|h| {
+            h.session == place.session && h.room == place.room && paths.iter().any(|p| covers(p, &h.path))
+        })?;
+        Ok(gone.into_iter().map(|h| h.path).collect())
+    }
+
+    /// The person's own decision: ends a lock held here, or works past one held elsewhere.
+    pub fn break_lock(&self, id: &str) -> Result<LockView> {
+        let view = self.locks()?.into_iter().find(|l| l.id == id).context("that lock is gone already")?;
+        if view.here {
+            let gone = self.drop_locks(|h| h.id == id)?;
+            for h in gone {
+                self.tell(&h.session, format!("Your user released your lock on {}.", h.path));
+            }
+        } else {
+            lock(&self.0.locks).ignored.insert(id.into());
+            self.locks_changed();
+        }
+        Ok(view)
+    }
+
+    pub fn locks(&self) -> Result<Vec<LockView>> {
+        let (names, here) = (self.session_names(), self.device()?);
+        let peers = lock(&self.0.store).peers()?;
+        let mut table = lock(&self.0.locks);
+        table.expire();
+        let mut views: Vec<LockView> = table
+            .held
+            .iter()
+            .map(|h| LockView {
+                id: h.id.clone(),
+                room: h.room.clone(),
+                path: h.path.clone(),
+                holder: format!("{}@{here}", names.get(&h.session).map_or("agent", String::as_str)),
+                person: None,
+                here: true,
+                why: h.why.clone(),
+                since: h.since,
+                until: h.until,
+                auto: h.auto,
+                ignored: false,
+            })
+            .collect();
+        for peer in peers.iter().filter(|p| !p.paused) {
+            for t in table.theirs.get(&peer.id).into_iter().flatten().filter(|t| peer.may_use(Some(&t.lock.room))) {
+                views.push(LockView {
+                    id: t.lock.id.clone(),
+                    room: t.lock.room.clone(),
+                    path: guard::file_name(&t.lock.path),
+                    holder: format!("{}@{}", t.lock.agent, peer.name),
+                    person: (!peer.mine).then(|| peer.person.clone()),
+                    here: false,
+                    why: t.lock.why.clone(),
+                    since: t.since,
+                    until: t.until,
+                    auto: false,
+                    ignored: table.ignored.contains(&t.lock.id),
+                });
+            }
+        }
+        views.sort_by(|a, b| (&a.room, &a.path).cmp(&(&b.room, &b.path)));
+        Ok(views)
+    }
+
+    pub(crate) fn locks_for(&self, peer: &Peer) -> Vec<Lock> {
+        if peer.paused {
+            return Vec::new();
+        }
+        let names = self.session_names();
+        let mut table = lock(&self.0.locks);
+        table.expire();
+        let ids: Vec<String> = table.held.iter().map(|h| h.id.clone()).collect();
+        table.published.extend(ids.into_iter().map(|id| (id, now())));
+        table.held.iter().filter(|h| peer.may_use(Some(&h.room))).take(MAX_THEIRS).map(|h| public(h, &names)).collect()
+    }
+
+    fn blocks(&self, place: &Place, path: &str, clashes: Vec<Clash>, peers: &[Peer]) -> Result<Vec<Block>> {
+        let (names, here) = (self.session_names(), self.device()?);
+        let name = |session: &str| format!("{}@{here}", names.get(session).map_or("agent", String::as_str));
+        let peer = |id: EndpointId| peers.iter().find(|p| p.id == id);
+        let there = |id: EndpointId, agent: &str| format!("{agent}@{}", peer(id).map_or("removed", |p| p.name.as_str()));
+        let person = |id: EndpointId| peer(id).filter(|p| !p.mine).map(|p| p.person.clone());
+        Ok(clashes
+            .into_iter()
+            .map(|clash| {
+                let (holder, person, why, minutes_left) = match clash {
+                    Clash::Here(h) => (name(&h.session), None, h.why, minutes(h.until - now())),
+                    Clash::Taking { session } => (name(&session), None, None, 1),
+                    Clash::There { peer, lock, left } => (there(peer, &lock.agent), person(peer), lock.why, minutes(left)),
+                    Clash::Promised { peer, agent, why, left } => (there(peer, &agent), person(peer), why, minutes(left)),
+                };
+                Block { path: path.into(), holder, person, why, minutes_left, told: place.wakes }
+            })
+            .collect())
+    }
+}
+
+struct Place {
+    session: String,
+    name: String,
+    cwd: std::path::PathBuf,
+    room: String,
+    base: std::path::PathBuf,
+    /// Whether kinwire can write to the session on its own.
+    wakes: bool,
+}
+
+fn lockable(file: &str, place: &Place) -> Result<String> {
+    let path = shared_path(file, &place.cwd, &place.base)?;
+    ensure!(path != ".", "that is the whole project; lock the files or folders you will change");
+    ensure!(!path.split('/').any(|part| part == ".git"), "git's own files are not locked");
+    ensure!(valid_path(&path), "{} cannot be locked: the name is too long or has unusual characters", guard::file_name(&path));
+    Ok(path)
+}
+
+fn public(h: &Held, names: &HashMap<String, String>) -> Lock {
+    Lock {
+        id: h.id.clone(),
+        room: h.room.clone(),
+        path: h.path.clone(),
+        agent: names.get(&h.session).cloned().unwrap_or_else(|| "agent".into()),
+        why: h.why.clone(),
+        age_seconds: ((now() - h.since).max(0) / 1000) as u64,
+        left_seconds: ((h.until - now()).max(0) / 1000) as u64,
+        elsewhere: false,
+    }
+}
+
+fn cleaned(lock: Lock) -> Option<Lock> {
+    let sound = valid_id(&lock.id) && guard::is_slug(&lock.room) && guard::is_slug(&lock.agent) && valid_path(&lock.path);
+    sound.then(|| Lock {
+        why: lock.why.map(|w| guard::one_line(&w, 120)).filter(|w| !w.is_empty()),
+        age_seconds: lock.age_seconds.min(30 * 24 * 3600),
+        left_seconds: lock.left_seconds.min(MAX_MINUTES * 60),
+        ..lock
+    })
+}

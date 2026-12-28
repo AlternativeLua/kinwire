@@ -13,8 +13,17 @@ const CODE_PREFIX: &str = "kinwire-";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Frame {
-    Hello { agents: Vec<Agent>, addr: Option<EndpointAddr> },
+    Hello {
+        agents: Vec<Agent>,
+        addr: Option<EndpointAddr>,
+        #[serde(default)]
+        locks: Vec<Lock>,
+        #[serde(default)]
+        credit: Option<Credit>,
+    },
     Message(Envelope),
+    /// Asked before files are locked. Computers from before 0.2 refuse it.
+    Claim(Claim),
     Ping,
 }
 
@@ -27,6 +36,41 @@ pub enum Answer {
     /// Not now, but the sender should keep it and try again.
     Later { seconds: u64 },
     Refused { reason: String },
+    /// The answer to a claim when someone else has the files.
+    Held { by: Vec<Lock> },
+}
+
+/// Times are lengths, not clock readings, because two computers' clocks can differ.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Lock {
+    pub id: String,
+    pub room: String,
+    pub path: String,
+    pub agent: String,
+    pub why: Option<String>,
+    pub age_seconds: u64,
+    pub left_seconds: u64,
+    /// Held by a third computer that the answering one is paired with.
+    #[serde(default)]
+    pub elsewhere: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Claim {
+    /// Of two claims made at the same moment, the lower id wins on both computers.
+    pub id: String,
+    pub room: String,
+    pub agent: String,
+    pub paths: Vec<String>,
+    pub why: Option<String>,
+    pub left_seconds: u64,
+}
+
+/// How a person wants to be named in `Co-authored-by` lines.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Credit {
+    pub name: String,
+    pub email: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

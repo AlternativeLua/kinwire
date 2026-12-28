@@ -1,21 +1,27 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use kinwire::credit::{self, CreditView};
 use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
+use kinwire::locks::{LockView, Taken};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
-use kinwire::node::{Caller, Node};
-use kinwire::wire::Invite;
+use kinwire::node::{Caller, Node, Settings};
+use kinwire::wire::{Credit, Invite};
 use serde::Deserialize;
+use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// A private, encrypted line between coding agents on different computers and accounts.
+///
+/// Run it without a command to open the overview: every computer, agent, lock and message on one screen.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
-    command: Cmd,
+    command: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -29,8 +35,22 @@ enum Cmd {
         #[arg(long)]
         person: String,
     },
+    /// Open the overview screen
+    Overview,
     /// Show this computer, its rooms and the computers it is paired with
     Status,
+    /// Show which files are locked, and by whom
+    Locks,
+    /// Release a lock held here, or work past one held on another computer
+    Unlock {
+        /// The file or folder as `kinwire locks` shows it
+        file: String,
+    },
+    /// Name people in the commits their agents helped with
+    #[command(subcommand)]
+    Coauthor(CoauthorCmd),
+    /// Show the settings, or change one: `kinwire set locks manual`
+    Set { name: Option<String>, value: Option<String> },
     /// Link project folders to rooms
     #[command(subcommand)]
     Room(RoomCmd),
@@ -75,7 +95,7 @@ enum Cmd {
     #[command(hide = true)]
     Mcp,
     #[command(hide = true)]
-    Hook { event: String },
+    Hook { event: String, file: Option<PathBuf> },
 }
 
 #[derive(Subcommand)]
@@ -85,6 +105,29 @@ enum RoomCmd {
     /// Unlink a room from its folder
     Remove { name: String },
     List,
+}
+
+#[derive(Subcommand)]
+enum CoauthorCmd {
+    /// Show who can be named, and who is
+    List,
+    /// Say how others may name you: your GitHub username, or an address with --email
+    Me {
+        github: Option<String>,
+        #[arg(long, conflicts_with = "github")]
+        email: Option<String>,
+        /// Take it back
+        #[arg(long, conflicts_with_all = ["github", "email"])]
+        clear: bool,
+    },
+    /// Name people whose agent wrote to the session that commits, in the last few hours
+    Helped,
+    /// Name everyone who shares the room
+    Everyone,
+    Off,
+    /// Agree to name the person at this computer
+    Allow { computer: String },
+    Deny { computer: String },
 }
 
 #[derive(Subcommand)]
@@ -121,7 +164,12 @@ async fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("KINWIRE_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("error,kinwire=info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
-    if let Err(error) = run(Cli::parse().command).await {
+    let command = match Cli::parse().command {
+        Some(command) => command,
+        None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => Cmd::Overview,
+        None => Cmd::Status,
+    };
+    if let Err(error) = run(command).await {
         eprintln!("kinwire: {error:#}");
         std::process::exit(1);
     }
@@ -137,10 +185,21 @@ async fn run(command: Cmd) -> Result<()> {
             return ipc::serve(node, &home).await;
         }
         Cmd::Mcp => return mcp::serve(home).await,
-        Cmd::Hook { event } => return hook(&home, &event).await,
+        Cmd::Hook { event, file } if event == "commit" => {
+            // A commit must never fail because of kinwire.
+            if let Some(file) = file
+                && let Err(error) = name_coauthors(&home, &file).await
+            {
+                eprintln!("kinwire: no co-authors were added: {error:#}");
+            }
+            return Ok(());
+        }
+        Cmd::Hook { event, .. } if event == "edit" => return before_edit(&home).await,
+        Cmd::Hook { event, .. } => return hook(&home, &event).await,
         Cmd::Stop => return ipc::stop(&home).await,
         Cmd::Restart => ipc::stop(&home).await?,
-        Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } => {}
+        Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } | Cmd::Locks => {}
+        Cmd::Set { name: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
         Cmd::Room(RoomCmd::List) | Cmd::Peer(PeerCmd::List) => {}
         _ => person_only()?,
     }
@@ -159,15 +218,68 @@ async fn run(command: Cmd) -> Result<()> {
             rooms(&home).await?;
             println!("\nPaired computers:");
             peers(&home).await?;
+            println!("\nLocked files:");
+            locks(&home).await?;
+        }
+        Cmd::Overview => return kinwire::tui::open(home).await,
+        Cmd::Locks => locks(&home).await?,
+        Cmd::Unlock { file } => {
+            let all: Vec<LockView> = ipc::call(&home, &Request::Locks).await?;
+            let hits: Vec<_> = all.into_iter().filter(|l| l.path == file).collect();
+            if hits.is_empty() {
+                bail!("{file} is not locked; see: kinwire locks");
+            }
+            for l in hits {
+                ask(Request::BreakLock { id: l.id }).await?;
+                match l.here {
+                    true => println!("Released {file}, which {} had.", l.holder),
+                    false => println!("Agents here may now edit {file}. {} still has it locked there, so agree with them.", l.holder),
+                }
+            }
+        }
+        Cmd::Coauthor(command) => coauthor(&home, command, &status).await?,
+        Cmd::Set { name: Some(name), value: Some(value) } => {
+            if name == "network" {
+                bail!("use: kinwire network {value}");
+            }
+            if !matches!(name.as_str(), "locks" | "lock-minutes" | "coauthor" | "coauthor-hours") {
+                bail!("there is no setting called {name}; see: kinwire set");
+            }
+            ask(Request::Configure { key: name.clone(), value: value.clone() }).await?;
+            println!("{name} is now {value}.");
+            if name == "coauthor" {
+                hooks(&home, value != "off").await?;
+            }
+        }
+        Cmd::Set { name: Some(name), value: None } => bail!("say what {name} should be: kinwire set {name} <value>"),
+        Cmd::Set { name: None, .. } => {
+            let s: Settings = ipc::call(&home, &Request::Settings).await?;
+            println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
+            println!("lock-minutes    {:<10} how long a file stays locked after an edit", s.lock_minutes);
+            println!("coauthor        {:10} off, helped or everyone; see: kinwire coauthor list", s.coauthor);
+            println!("coauthor-hours  {:<10} how far back help counts", s.coauthor_hours);
+            println!("network         {:10} change with: kinwire network <mode>", s.network);
         }
         Cmd::Room(RoomCmd::List) => rooms(&home).await?,
         Cmd::Room(RoomCmd::Add { name, folder }) => {
             let path = std::path::absolute(folder)?;
             ask(Request::SaveRoom { name: name.clone(), path: path.clone() }).await?;
             println!("Sessions in {} are now in #{name}.", path.display());
+            let settings: Settings = ipc::call(&home, &Request::Settings).await?;
+            if settings.coauthor != "off" {
+                hooks(&home, true).await?;
+            }
         }
         Cmd::Room(RoomCmd::Remove { name }) => {
+            let rooms: ipc::Rooms = ipc::call(&home, &Request::Rooms).await?;
             ask(Request::RemoveRoom { name: name.clone() }).await?;
+            // Another room may use the same repository, whose hook then comes back.
+            let (gone, kept): (Vec<_>, Vec<_>) = rooms.into_iter().partition(|(n, _)| *n == name);
+            let settings: Settings = ipc::call(&home, &Request::Settings).await?;
+            credit::sync_hooks(&gone, false);
+            if settings.coauthor != "off" {
+                credit::sync_hooks(&kept, true);
+            }
             println!("#{name} is no longer linked to a folder.");
         }
         Cmd::Invite { mine, room, minutes } => {
@@ -276,6 +388,153 @@ async fn peers(home: &Home) -> Result<()> {
     Ok(())
 }
 
+async fn locks(home: &Home) -> Result<()> {
+    let locks: Vec<LockView> = ipc::call(home, &Request::Locks).await?;
+    if locks.is_empty() {
+        println!("  none");
+    }
+    for l in locks {
+        let why = l.why.as_ref().map(|w| format!(", \"{w}\"")).unwrap_or_default();
+        let past = if l.ignored { ", ignored here" } else { "" };
+        println!("  #{}  {}  {}, {}{why}{past}", l.room, l.path, l.holder, mcp::left(&l));
+    }
+    Ok(())
+}
+
+async fn hooks(home: &Home, on: bool) -> Result<()> {
+    let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+    for line in credit::sync_hooks(&rooms, on) {
+        println!("  {line}");
+    }
+    Ok(())
+}
+
+async fn coauthor(home: &Home, command: CoauthorCmd, status: &ipc::Status) -> Result<()> {
+    match command {
+        CoauthorCmd::List => {
+            let s: Settings = ipc::call(home, &Request::Settings).await?;
+            println!("Naming co-authors: {}", s.coauthor);
+            match s.credit {
+                Some(c) => println!("Others may name you as: {} <{}>", c.name, c.email),
+                None => println!("Others cannot name you yet; run: kinwire coauthor me <your GitHub username>"),
+            }
+            let credits: Vec<CreditView> = ipc::call(home, &Request::Credits).await?;
+            println!("\nPeople who want to be named:");
+            if credits.is_empty() {
+                println!("  none yet; they run: kinwire coauthor me <their GitHub username>");
+            }
+            for c in credits {
+                let state = match c.allowed {
+                    true => "you agreed".into(),
+                    false => format!("not yet; agree with: kinwire coauthor allow {}", c.computer),
+                };
+                println!("  {}, {} <{}>: {state}", c.computer, c.credit.name, c.credit.email);
+            }
+        }
+        CoauthorCmd::Me { clear: true, .. } => {
+            ipc::call::<()>(home, &Request::SetCredit { credit: None }).await?;
+            println!("Others can no longer name you in new commits.");
+        }
+        CoauthorCmd::Me { github, email, .. } => {
+            let email = match (github, email) {
+                (Some(name), _) => credit::github_address(&name)?,
+                (_, Some(email)) => email,
+                _ => bail!("give your GitHub username: kinwire coauthor me <username>"),
+            };
+            let mine = Credit { name: status.person.clone(), email };
+            println!("People you are paired with will see this, and it becomes public in commits they push:");
+            println!("  {} <{}>", mine.name, mine.email);
+            if !confirm("Share it?")? {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+            ipc::call::<()>(home, &Request::SetCredit { credit: Some(mine) }).await?;
+            println!("Shared. Each of them still has to agree to name you.");
+        }
+        CoauthorCmd::Helped | CoauthorCmd::Everyone | CoauthorCmd::Off => {
+            let mode = match command {
+                CoauthorCmd::Helped => "helped",
+                CoauthorCmd::Everyone => "everyone",
+                _ => "off",
+            };
+            ipc::call::<()>(home, &Request::Configure { key: "coauthor".into(), value: mode.into() }).await?;
+            println!("Naming co-authors is now: {mode}");
+            hooks(home, mode != "off").await?;
+        }
+        CoauthorCmd::Allow { computer } => {
+            let c: CreditView = ipc::call(home, &Request::AllowCredit { computer, allowed: true }).await?;
+            println!("Your commits may now name {} <{}>.", c.credit.name, c.credit.email);
+        }
+        CoauthorCmd::Deny { computer } => {
+            let c: CreditView = ipc::call(home, &Request::AllowCredit { computer, allowed: false }).await?;
+            println!("Your commits no longer name {}.", c.credit.name);
+        }
+    }
+    Ok(())
+}
+
+/// The session a command was started from, if there is one.
+fn from_session() -> Option<Caller> {
+    Some(Caller {
+        session: std::env::var("CLAUDE_CODE_SESSION_ID").ok()?,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: PathBuf::new(),
+        socket: None,
+    })
+}
+
+async fn name_coauthors(home: &Home, file: &std::path::Path) -> Result<()> {
+    let here = std::env::current_dir()?;
+    let Some(top) = credit::new_commit_in(&here) else { return Ok(()) };
+    if !ipc::running(home).await {
+        return Ok(());
+    }
+    let request = Request::CreditFor { top, caller: from_session() };
+    let credits: Vec<Credit> = tokio::time::timeout(Duration::from_secs(3), ipc::call(home, &request)).await??;
+    match credits.is_empty() {
+        true => Ok(()),
+        false => credit::add_to_message(&here, file, &credits),
+    }
+}
+
+#[derive(Deserialize)]
+struct EditInput {
+    session_id: String,
+    cwd: PathBuf,
+    tool_input: EditTarget,
+}
+
+#[derive(Deserialize)]
+struct EditTarget {
+    #[serde(alias = "notebook_path")]
+    file_path: String,
+}
+
+/// Lets the edit through whenever it cannot find out, so that kinwire never stops work on its own account.
+async fn before_edit(home: &Home) -> Result<()> {
+    let input: EditInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
+    if !ipc::running(home).await {
+        return Ok(());
+    }
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: None,
+    };
+    let request = Request::BeforeEdit { caller, file: input.tool_input.file_path };
+    let taken: Taken = tokio::time::timeout(Duration::from_secs(5), ipc::call(home, &request)).await??;
+    let output = match (taken.blocked.is_empty(), mcp::had_before(&taken)) {
+        (false, _) => json!({ "permissionDecision": "deny", "permissionDecisionReason": mcp::turned_away(&taken.blocked) }),
+        (true, Some(text)) => json!({ "additionalContext": text }),
+        _ => return Ok(()),
+    };
+    let mut output = output;
+    output["hookEventName"] = "PreToolUse".into();
+    println!("{}", json!({ "hookSpecificOutput": output }));
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct HookInput {
     session_id: String,
@@ -311,9 +570,15 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     };
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
     if let Some(room) = me.room {
+        let settings: Settings = ipc::call(home, &Request::Settings).await?;
+        let locks = match settings.locks.as_str() {
+            "auto" => " A file you edit is locked for the others for a while, and their locks stop your edits.",
+            "manual" => " Files another agent locked cannot be edited; use `lock` before a larger change.",
+            _ => "",
+        };
         println!(
             "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
-             Use the kinwire tools `who`, `send` and `announce` when working with them.",
+             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them.{locks}",
             me.name, me.device
         );
     }

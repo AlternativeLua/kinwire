@@ -1,4 +1,5 @@
-use crate::wire::{Envelope, now};
+use crate::locks::Held;
+use crate::wire::{Credit, Envelope, now};
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -94,6 +95,11 @@ impl Store {
                  room TEXT NOT NULL, everyone INTEGER NOT NULL, session TEXT NOT NULL,
                  cwd TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL, state TEXT NOT NULL,
                  note TEXT NOT NULL DEFAULT '', UNIQUE(wire_id, peer, incoming, session));
+             CREATE TABLE IF NOT EXISTS locks(
+                 id TEXT PRIMARY KEY, session TEXT NOT NULL, room TEXT NOT NULL, path TEXT NOT NULL, why TEXT,
+                 since INTEGER NOT NULL, until INTEGER NOT NULL, lease INTEGER NOT NULL, auto INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS credits(
+                 peer TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, allowed INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS mail_open ON mail(state, incoming);",
         )?;
         let store = Self(db);
@@ -115,6 +121,65 @@ impl Store {
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
         self.0.execute("INSERT OR REPLACE INTO settings VALUES (?1, ?2)", [key, value])?;
         Ok(())
+    }
+
+    pub fn unset(&self, key: &str) -> Result<()> {
+        self.0.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    pub fn locks(&self) -> Result<Vec<Held>> {
+        let mut query = self.0.prepare_cached("SELECT id, session, room, path, why, since, until, lease, auto FROM locks")?;
+        let rows = query.query_map([], |r| {
+            Ok(Held {
+                id: r.get(0)?,
+                session: r.get(1)?,
+                room: r.get(2)?,
+                path: r.get(3)?,
+                why: r.get(4)?,
+                since: r.get(5)?,
+                until: r.get(6)?,
+                lease: r.get(7)?,
+                auto: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_locks(&self, held: &[Held]) -> Result<()> {
+        let all = self.0.unchecked_transaction()?;
+        all.execute("DELETE FROM locks", [])?;
+        for h in held {
+            all.prepare_cached("INSERT INTO locks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+                .execute(params![h.id, h.session, h.room, h.path, h.why, h.since, h.until, h.lease, h.auto])?;
+        }
+        Ok(all.commit()?)
+    }
+
+    /// Each computer's wish for how to be credited, and whether the person here agreed to it.
+    pub fn credits(&self) -> Result<Vec<(String, Credit, bool)>> {
+        let mut query = self.0.prepare_cached("SELECT peer, name, email, allowed FROM credits")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, Credit { name: r.get(1)?, email: r.get(2)? }, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_credit(&self, peer: EndpointId, credit: Option<&Credit>, allowed: bool) -> Result<()> {
+        let peer = peer.to_string();
+        match credit {
+            Some(c) => self.0.execute("INSERT OR REPLACE INTO credits VALUES (?1, ?2, ?3, ?4)", params![peer, c.name, c.email, allowed])?,
+            None => self.0.execute("DELETE FROM credits WHERE peer = ?1", [peer])?,
+        };
+        Ok(())
+    }
+
+    /// Computers whose agents wrote to this session, or without one to anyone in these rooms, and not just to everyone.
+    pub fn helpers(&self, session: Option<&str>, rooms: &[String], since: i64) -> Result<Vec<String>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT DISTINCT peer FROM mail WHERE incoming = 1 AND everyone = 0 AND state = 'handed' AND sent_at >= ?1
+             AND room IN (SELECT value FROM json_each(?2)) AND (?3 IS NULL OR session = ?3)",
+        )?;
+        let rows = query.query_map(params![since, serde_json::to_string(rooms)?, session], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn peers(&self) -> Result<Vec<Peer>> {
@@ -173,6 +238,7 @@ impl Store {
 
     pub fn remove_peer(&self, id: EndpointId) -> Result<()> {
         self.0.execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
+        self.0.execute("DELETE FROM credits WHERE peer = ?1", [id.to_string()])?;
         self.0.execute(
             "UPDATE mail SET state = 'refused', note = 'the computer was removed' WHERE peer = ?1 AND state = 'queued'",
             [id.to_string()],
@@ -326,6 +392,10 @@ impl Store {
 
     pub fn received(&self, session: &str, id: &str) -> Result<Option<Mail>> {
         Ok(self.mail("WHERE id = ?1 AND session = ?2 AND incoming = 1 LIMIT 1", [id, session])?.pop())
+    }
+
+    pub fn letter(&self, seq: i64) -> Result<Option<Mail>> {
+        Ok(self.mail("WHERE seq = ?1", [seq])?.pop())
     }
 
     pub fn sent(&self, peer: &str, wire_id: &str) -> Result<Option<Mail>> {

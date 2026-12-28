@@ -1,9 +1,11 @@
+use crate::credit::CreditView;
 use crate::deliver::{self, Sender};
 use crate::guard::{self, Limit, MAX_HOPS, Rates};
 use crate::home::Home;
-use crate::net::{Link, Network};
+use crate::locks::{LockView, Table};
+use crate::net::{Link, Network, PeerStatus};
 use crate::store::{LOCAL, Mail, NewMail, Peer, SavedSession, Store};
-use crate::wire::{Agent, Answer, Envelope, Invite, MAX_TEXT, new_id, now, valid_id};
+use crate::wire::{Agent, Answer, Credit, Envelope, Invite, MAX_TEXT, new_id, now, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
@@ -35,6 +37,8 @@ pub(crate) struct Inner {
     pub invites: Mutex<Vec<Invite>>,
     pub pairing: Mutex<Vec<Connection>>,
     pub rates: Mutex<Rates>,
+    /// Take this one before `sessions` or `store`, never after.
+    pub locks: Mutex<Table>,
     pub outcomes: broadcast::Sender<Outcome>,
 }
 
@@ -56,6 +60,8 @@ pub(crate) struct Session {
     pub pid: Option<i32>,
     pub working_on: Option<String>,
     pub files: Vec<String>,
+    /// Kinwire's own news for this session, such as a file that is free again.
+    pub notices: Vec<String>,
     pub wake: Arc<Notify>,
 }
 
@@ -114,6 +120,8 @@ pub struct Who {
     pub me: Me,
     pub agents: Vec<Seen>,
     pub away: Vec<String>,
+    /// In this session's room.
+    pub locks: Vec<LockView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +134,7 @@ pub struct Receipt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Letter {
+    pub seq: i64,
     pub id: String,
     pub from: String,
     pub person: Option<String>,
@@ -137,6 +146,32 @@ pub struct Letter {
     pub state: String,
     pub note: String,
     pub incoming: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    pub locks: String,
+    pub lock_minutes: u64,
+    pub coauthor: String,
+    pub coauthor_hours: u64,
+    pub network: String,
+    pub credit: Option<Credit>,
+}
+
+/// Everything one screen needs to show what is going on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Overview {
+    pub device: String,
+    pub person: String,
+    pub fingerprint: String,
+    pub agents: Vec<Seen>,
+    pub peers: Vec<PeerStatus>,
+    pub rooms: Vec<(String, PathBuf)>,
+    pub locks: Vec<LockView>,
+    pub credits: Vec<CreditView>,
+    pub settings: Settings,
+    /// Newest last, with long texts cut short.
+    pub letters: Vec<Letter>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -168,6 +203,7 @@ impl Node {
             invites: Mutex::default(),
             pairing: Mutex::default(),
             rates: Mutex::default(),
+            locks: Mutex::default(),
             outcomes: broadcast::channel(256).0,
         }));
         for s in saved {
@@ -178,6 +214,9 @@ impl Node {
                 lock(&node.0.store).end_session(&s.id)?;
             }
         }
+        let open: Vec<String> = lock(&node.0.sessions).iter().map(|s| s.id.clone()).collect();
+        let held = lock(&node.0.store).locks()?.into_iter().filter(|h| open.contains(&h.session)).collect();
+        lock(&node.0.locks).load(held);
         tokio::spawn(node.clone().accept_loop());
         for peer in peers {
             node.open_link(peer.id);
@@ -216,6 +255,7 @@ impl Node {
         caller.cwd = caller.cwd.canonicalize().unwrap_or(caller.cwd);
         ensure!(!caller.session.is_empty(), "the session has no id");
         let room = self.room_for(&caller.cwd)?;
+        let (mut renamed, mut left_room) = (None, None);
         let mut sessions = lock(&self.0.sessions);
         let same_window = |s: &Session| caller.pid.is_some() && s.pid == caller.pid;
         let place = match sessions.iter().position(same_window) {
@@ -239,6 +279,7 @@ impl Node {
                     let store = lock(&self.0.store);
                     store.move_mail(&old, &s.id)?;
                     store.end_session(&old)?;
+                    renamed = Some((old.clone(), s.id.clone()));
                     s.earlier_ids.push(old);
                 }
                 let moved = s.room != room;
@@ -247,6 +288,7 @@ impl Node {
                 if moved {
                     s.working_on = None;
                     s.files.clear();
+                    left_room = Some((s.id.clone(), s.room.clone()));
                 }
                 let folder = guard::slug(&s.cwd.file_name().unwrap_or_default().to_string_lossy());
                 if moved && !sessions[index].answers_to(&folder) {
@@ -286,6 +328,7 @@ impl Node {
                     pid: caller.pid,
                     working_on: None,
                     files: Vec::new(),
+                    notices: Vec::new(),
                     wake,
                 });
                 sessions.len() - 1
@@ -307,6 +350,12 @@ impl Node {
             wakes: s.socket.is_some(),
         };
         drop(sessions);
+        if let Some((old, new)) = renamed {
+            self.move_locks(&old, &new)?;
+        }
+        if let Some((id, room)) = left_room {
+            self.drop_locks(|h| h.session == id && Some(&h.room) != room.as_ref())?;
+        }
         self.presence_changed();
         Ok(me)
     }
@@ -319,6 +368,7 @@ impl Node {
             s.wake.notify_one();
         }
         drop(sessions);
+        self.end_locks(session)?;
         self.presence_changed();
         Ok(())
     }
@@ -328,6 +378,7 @@ impl Node {
             lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.cwd.clone())).collect();
         for (id, cwd) in rooms {
             let room = self.room_for(&cwd)?;
+            self.drop_locks(|h| h.session == id && Some(&h.room) != room.as_ref())?;
             if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == id) {
                 if s.room != room {
                     s.room = room;
@@ -341,7 +392,7 @@ impl Node {
         Ok(())
     }
 
-    fn with_session<T>(&self, caller: &Caller, f: impl FnOnce(&mut Session) -> T) -> Result<T> {
+    pub(crate) fn with_session<T>(&self, caller: &Caller, f: impl FnOnce(&mut Session) -> T) -> Result<T> {
         let find = |sessions: &[Session]| {
             sessions
                 .iter()
@@ -358,6 +409,17 @@ impl Node {
         let mut sessions = lock(&self.0.sessions);
         let index = find(&sessions).context("this session is not known to kinwire")?;
         Ok(f(&mut sessions[index]))
+    }
+
+    pub(crate) fn session_names(&self) -> HashMap<String, String> {
+        lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.name.clone())).collect()
+    }
+
+    pub(crate) fn tell(&self, session: &str, text: String) {
+        if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == session && s.socket.is_some()) {
+            s.notices.push(text);
+            s.wake.notify_one();
+        }
     }
 
     pub(crate) fn visible_to(&self, peer: &Peer) -> Vec<Agent> {
@@ -392,7 +454,8 @@ impl Node {
                 _ => away.push(peer.name),
             }
         }
-        Ok(Who { me: Me { name, device, room, wakes }, agents, away })
+        let locks = self.locks()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
+        Ok(Who { me: Me { name, device, room, wakes }, agents, away, locks })
     }
 
     pub fn announce(
@@ -411,7 +474,7 @@ impl Node {
         let files = files
             .map(|files| {
                 ensure!(files.len() <= MAX_FILES, "announce at most 20 files or folders; name the folder instead");
-                files.iter().map(|file| project_path(file, &cwd, &base)).collect::<Result<Vec<_>>>()
+                files.iter().map(|file| shared_path(file, &cwd, &base).map(|p| guard::file_name(&p))).collect::<Result<Vec<_>>>()
             })
             .transpose()?;
         let words = working_on.iter().chain(files.iter().flatten()).cloned().collect::<Vec<_>>().join("\n");
@@ -650,6 +713,7 @@ impl Node {
                             }
                             Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
                             Answer::Refused { reason } => (false, format!("refused: {reason}")),
+                            Answer::Held { .. } => (false, "refused".into()),
                         };
                     }
                 }
@@ -815,10 +879,15 @@ impl Node {
             wake.notified().await;
             loop {
                 let state = lock(&self.0.sessions)
-                    .iter()
+                    .iter_mut()
                     .find(|s| Arc::ptr_eq(&s.wake, &wake))
-                    .map(|s| (s.saved(), s.room.clone()));
-                let Some((SavedSession { id, name, cwd, socket: Some(socket), .. }, room)) = state else { return };
+                    .map(|s| (s.saved(), s.room.clone(), std::mem::take(&mut s.notices)));
+                let Some((SavedSession { id, name, cwd, socket: Some(socket), .. }, room, notices)) = state else { return };
+                if !notices.is_empty()
+                    && let Err(error) = deliver::post(&socket, "kinwire", &format!("[kinwire notice] {}", notices.join("\n"))).await
+                {
+                    tracing::warn!("could not tell session {name}: {error:#}");
+                }
                 match self.deliver_batch(&id, &name, &cwd, room.as_deref(), &socket).await {
                     Ok(0) => break,
                     Ok(_) => tokio::time::sleep(PACE).await,
@@ -910,6 +979,7 @@ impl Node {
             false => (e.from, format!("{target}@{other}")),
         };
         Ok(Letter {
+            seq: mail.seq,
             id: mail.id,
             from,
             person: sender.filter(|s| !s.mine && mail.incoming).map(|s| s.person),
@@ -966,9 +1036,74 @@ impl Node {
             "device" => ensure!(guard::is_slug(value), "a computer name can use a-z, 0-9, - and _, up to 32 characters"),
             "person" => ensure!(guard::person(value) == value, "a name can use letters, digits, spaces and - ' ., up to 32 characters"),
             "network" => drop(Network::parse(value)?),
+            "locks" => ensure!(matches!(value, "auto" | "manual" | "off"), "locks can be auto, manual or off"),
+            "lock-minutes" => {
+                ensure!(value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)), "lock-minutes is a number from 1 to 480")
+            }
+            "coauthor" => {
+                ensure!(matches!(value, "off" | "helped" | "everyone"), "coauthor can be off, helped or everyone")
+            }
+            "coauthor-hours" => {
+                ensure!(value.parse().is_ok_and(|h: u64| (1..=168).contains(&h)), "coauthor-hours is a number from 1 to 168")
+            }
             _ => bail!("there is no setting called {key}"),
         }
-        lock(&self.0.store).set(key, value)
+        lock(&self.0.store).set(key, value)?;
+        if (key, value) == ("locks", "off") {
+            self.drop_locks(|_| true)?;
+        }
+        Ok(())
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        let credit = self.my_credit()?;
+        let store = lock(&self.0.store);
+        let text = |key: &str, default: &str| anyhow::Ok(store.setting(key)?.unwrap_or_else(|| default.into()));
+        Ok(Settings {
+            locks: text("locks", "auto")?,
+            lock_minutes: text("lock-minutes", "10")?.parse().unwrap_or(10),
+            coauthor: text("coauthor", "off")?,
+            coauthor_hours: text("coauthor-hours", "4")?.parse().unwrap_or(4),
+            network: text("network", "public")?,
+            credit,
+        })
+    }
+
+    pub fn letter_text(&self, seq: i64) -> Result<Option<Letter>> {
+        let mail = lock(&self.0.store).letter(seq)?;
+        mail.map(|m| self.letter(m)).transpose()
+    }
+
+    pub fn overview(&self) -> Result<Overview> {
+        let device = self.device()?;
+        let mut agents: Vec<Seen> = lock(&self.0.sessions)
+            .iter()
+            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public() })
+            .collect();
+        for peer in lock(&self.0.store).peers()?.into_iter().filter(|p| !p.paused) {
+            let list = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
+            agents.extend(list.into_iter().map(|agent| Seen {
+                address: format!("{}@{}", agent.name, peer.name),
+                person: (!peer.mine).then(|| peer.person.clone()),
+                agent,
+            }));
+        }
+        let mut letters = self.log(200)?;
+        for l in &mut letters {
+            l.text = guard::one_line(&l.text, 300);
+        }
+        Ok(Overview {
+            person: self.person()?,
+            fingerprint: self.id().fmt_short().to_string(),
+            agents,
+            peers: self.peers()?,
+            rooms: self.rooms()?,
+            locks: self.locks()?,
+            credits: self.credits()?,
+            settings: self.settings()?,
+            letters,
+            device,
+        })
     }
 
     pub(crate) fn presence_changed(&self) {
@@ -996,6 +1131,7 @@ impl Node {
                 self.presence_changed();
             }
             self.expire_invites();
+            self.locks_changed();
             let _ = lock(&self.0.store).prune();
         }
     }
@@ -1009,24 +1145,42 @@ pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     (2..).map(|n| format!("{short}-{n}")).find(|name| !taken(name)).expect("numbers do not run out")
 }
 
-fn project_path(file: &str, cwd: &Path, base: &Path) -> Result<String> {
-    let given = Path::new(file.trim());
-    let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+/// The path inside the project, the same on every computer and in every worktree that lies in the folder.
+pub(crate) fn shared_path(file: &str, cwd: &Path, base: &Path) -> Result<String> {
     let mut full = PathBuf::new();
-    for part in cwd.join(given).components() {
+    for part in cwd.join(file.trim()).components() {
         match part {
             Component::ParentDir => drop(full.pop()),
             Component::CurDir => {}
             part => full.push(part),
         }
     }
+    let (full, base) = (real(&full), real(base));
+    let full = outside_worktree(&full, &base).unwrap_or(full);
     let inside = full.strip_prefix(&base).ok().with_context(|| format!("{file} is outside this project"))?;
-    let text = inside.to_string_lossy();
-    Ok(if text.is_empty() { ".".into() } else { guard::file_name(&text) })
+    let text = inside.to_str().context("the file's name is not valid text")?;
+    Ok(if text.is_empty() { ".".into() } else { text.into() })
 }
 
-fn overlap(a: &str, b: &str) -> bool {
+/// Follows links in the part that exists; a file about to be created does not yet.
+fn real(path: &Path) -> PathBuf {
+    for dir in path.ancestors() {
+        if let Ok(found) = dir.canonicalize() {
+            return found.join(path.strip_prefix(dir).unwrap_or(Path::new("")));
+        }
+    }
+    path.to_path_buf()
+}
+
+fn outside_worktree(full: &Path, base: &Path) -> Option<PathBuf> {
+    let top = full.ancestors().skip(1).take_while(|d| d.starts_with(base)).find(|d| d.join(".git").exists())?;
+    let pointer = std::fs::read_to_string(top.join(".git")).ok()?;
+    let git = real(&top.join(pointer.trim().strip_prefix("gitdir:")?.trim()));
+    let main = git.parent().filter(|p| p.ends_with(".git/worktrees"))?.parent()?.parent()?;
+    main.starts_with(base).then(|| main.join(full.strip_prefix(top).unwrap_or(full)))
+}
+
+pub(crate) fn overlap(a: &str, b: &str) -> bool {
     let (a, b) = (Path::new(a), Path::new(b));
     a == Path::new(".") || b == Path::new(".") || a.starts_with(b) || b.starts_with(a)
 }
@@ -1038,11 +1192,11 @@ mod tests {
     #[test]
     fn paths_stay_inside_the_project() {
         let (cwd, base) = (Path::new("/p/app/src"), Path::new("/p/app"));
-        assert_eq!(project_path("net/mod.rs", cwd, base).unwrap(), "src/net/mod.rs");
-        assert_eq!(project_path("/p/app/README.md", cwd, base).unwrap(), "README.md");
-        assert_eq!(project_path("../..", cwd, Path::new("/p")).unwrap(), ".");
-        assert!(project_path("/etc/passwd", cwd, base).is_err());
-        assert!(project_path("../../other/x", cwd, base).is_err());
+        assert_eq!(shared_path("net/mod.rs", cwd, base).unwrap(), "src/net/mod.rs");
+        assert_eq!(shared_path("/p/app/README.md", cwd, base).unwrap(), "README.md");
+        assert_eq!(shared_path("../..", cwd, Path::new("/p")).unwrap(), ".");
+        assert!(shared_path("/etc/passwd", cwd, base).is_err());
+        assert!(shared_path("../../other/x", cwd, base).is_err());
     }
 
     #[test]
