@@ -210,7 +210,7 @@ async fn a_worktree_in_the_project_counts_as_the_same_files() {
 }
 
 async fn claim(conn: &Connection, room: &str, paths: &[&str]) -> Answer {
-    let claim = Claim { id: new_id("c"), room: room.into(), agent: "evil".into(), paths: paths.iter().map(|p| p.to_string()).collect(), why: None, left_seconds: 60, over: true };
+    let claim = Claim { id: new_id("c"), room: room.into(), agent: "evil".into(), paths: paths.iter().map(|p| p.to_string()).collect(), why: None, left_seconds: 60, over: true, branch: None };
     serde_json::from_slice(&ask(conn, &serde_json::to_vec(&Frame::Claim(claim)).unwrap()).await.unwrap()).unwrap()
 }
 
@@ -245,9 +245,10 @@ async fn a_hostile_or_older_computer_does_little_harm() {
         age_seconds: u64::MAX,
         left_seconds: u64::MAX,
         elsewhere: false,
+        branch: None,
     };
     let locks = vec![lock("taken.rs", "game"), lock("plan2.md", "secret"), lock(".", "game"), lock("..", "game")];
-    let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None };
+    let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3 };
     ask(&conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap();
     let theirs: Vec<_> = a.node.locks().unwrap().into_iter().filter(|l| !l.here).collect();
     assert_eq!(theirs.len(), 1);
@@ -372,7 +373,7 @@ impl Guest {
     }
 
     async fn hello(&self, locks: Vec<Lock>) -> Answer {
-        let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None };
+        let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3 };
         serde_json::from_slice(&ask(&self.conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap()).unwrap()
     }
 }
@@ -575,4 +576,64 @@ async fn going_past_a_lock_works_for_a_claimed_folder_and_changing_ids() {
     let first = id("y.rs");
     guest.hello(vec![theirs("l-2", "y.rs")]).await;
     assert_eq!(id("y.rs"), first, "the row changed below an open menu");
+}
+
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git").arg("-C").arg(folder).args(["-c", "user.name=a", "-c", "user.email=a@b.co"]).args(args).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locks_can_count_per_branch() {
+    let (a, b, ann, ben) = connected().await;
+    for c in [&a, &b] {
+        git(&c.folder("game"), &["init", "-q", "-b", "main"]);
+        git(&c.folder("game"), &["commit", "-q", "--allow-empty", "-m", "x"]);
+    }
+    git(&b.folder("game"), &["checkout", "-q", "-b", "feature/net"]);
+    a.node.configure("lock-scope", "branch").unwrap();
+    a.edit(&ann, "one.rs").await;
+    assert!(!b.edit(&ben, "one.rs").await.blocked.is_empty(), "only one side counts per branch, so it counts everywhere");
+    b.node.configure_room("game", "lock-scope", Some("branch")).unwrap();
+    assert_eq!(b.edit(&ben, "one.rs").await.locked, ["one.rs"]);
+    until("both are known", || a.node.locks().unwrap().len() == 2).await;
+    assert_eq!(a.edit(&ann, "one.rs").await.locked, ["one.rs"]);
+    let branches: Vec<_> = a.node.locks().unwrap().into_iter().map(|l| l.branch.unwrap()).collect();
+    assert!(branches.contains(&"main".to_string()) && branches.contains(&"feature/net".to_string()));
+
+    git(&a.folder("game"), &["checkout", "-q", "-b", "feature/net"]);
+    assert_eq!(a.edit(&ann, "one.rs").await.blocked[0].holder, "game@arch");
+    assert_eq!(a.edit(&ann, "two.rs").await.locked, ["two.rs"]);
+    for n in 0..20 {
+        let file = format!("f{n}.rs");
+        let (x, y) = tokio::join!(a.edit(&ann, &file), b.edit(&ben, &file));
+        assert_eq!(x.locked.len() + y.locked.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_room_can_have_its_own_lock_settings() {
+    let a = Computer::new("mac", "Ann").await;
+    a.room("game");
+    a.room("site");
+    let (one, two, three) = (a.open("game"), a.open("game"), a.open("site"));
+    let four = a.open("site");
+    a.edit(&one, "x.rs").await;
+    a.edit(&three, "x.rs").await;
+    a.node.configure_room("game", "locks", Some("off")).unwrap();
+    assert!(a.node.locks().unwrap().iter().all(|l| l.room == "site"));
+    assert_eq!(a.edit(&two, "x.rs").await, Taken::default());
+    assert!(a.lock(&two, &["x.rs"]).await.unwrap_err().contains("in this room"));
+    assert!(!a.edit(&four, "x.rs").await.blocked.is_empty());
+    a.node.configure_room("site", "lock-minutes", Some("200")).unwrap();
+    a.edit(&four, "long.rs").await;
+    let long = a.node.locks().unwrap().into_iter().find(|l| l.path == "long.rs").unwrap();
+    assert!(long.until - long.since > 199 * 60_000);
+    a.node.configure_room("game", "locks", None).unwrap();
+    assert_eq!(a.edit(&two, "x.rs").await.locked, ["x.rs"]);
+    assert!(a.node.configure_room("nowhere", "locks", Some("off")).is_err());
+    assert!(a.node.configure_room("game", "network", Some("direct")).is_err());
+    assert_eq!(a.node.overview().unwrap().room_settings.len(), 1);
+    a.node.remove_room("site").unwrap();
+    assert!(a.node.overview().unwrap().room_settings.is_empty());
 }

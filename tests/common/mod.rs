@@ -74,7 +74,7 @@ impl Computer {
     }
 
     pub async fn say(&self, window: &Window, to: &str, text: &str) -> Result<Vec<(bool, String)>, String> {
-        let sent = self.node.send(&window.caller, Some(to.into()), text.into(), None).await;
+        let sent = self.node.send(&window.caller, Some(to.into()), text.into(), None, false).await;
         sent.map(|r| r.into_iter().map(|r| (r.ok, r.result)).collect()).map_err(|e| format!("{e:#}"))
     }
 }

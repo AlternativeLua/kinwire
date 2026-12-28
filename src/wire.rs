@@ -8,6 +8,10 @@ pub const MAIN: &[u8] = b"kinwire/1";
 pub const PAIR: &[u8] = b"kinwire/pair/1";
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
+/// What this version understands. 2 has locks, 3 has quiet mode and read receipts.
+pub const SPEAKS: u32 = 3;
+/// The name a person is written to by, on each of their computers.
+pub const HUMAN: &str = "human";
 const CODE_PREFIX: &str = "kinwire-";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,8 +24,12 @@ pub enum Frame {
         locks: Vec<Lock>,
         #[serde(default)]
         credit: Option<Credit>,
+        #[serde(default)]
+        speaks: u32,
     },
     Message(Envelope),
+    /// These messages were read. Only for computers that speak 3 or more.
+    Read { marks: Vec<ReadMark> },
     /// Asked before files are locked. Computers from before 0.2 refuse it.
     Claim(Claim),
     Ping,
@@ -38,6 +46,14 @@ pub enum Answer {
     Refused { reason: String },
     /// The answer to a claim when someone else has the files.
     Held { by: Vec<Lock> },
+    /// It arrived, and waits until quiet mode ends. Only for computers that speak 3 or more.
+    Quiet { minutes: u32 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReadMark {
+    pub id: String,
+    pub by: String,
 }
 
 /// Times are lengths, not clock readings, because two computers' clocks can differ.
@@ -53,6 +69,9 @@ pub struct Lock {
     /// Held by a third computer that the answering one is paired with.
     #[serde(default)]
     pub elsewhere: bool,
+    /// Set where locks count per branch. Two locks on different branches do not get in each other's way.
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -67,6 +86,8 @@ pub struct Claim {
     /// Wants to take the files over from an agent with less say.
     #[serde(default)]
     pub over: bool,
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 /// How a person wants to be named in `Co-authored-by` lines.
@@ -131,6 +152,9 @@ pub struct Agent {
     /// What its own user gave it. How far that counts is up to whoever reads it.
     #[serde(default)]
     pub level: Level,
+    /// Messages wait until its quiet time ends.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -145,6 +169,12 @@ pub struct Envelope {
     pub room: Option<String>,
     pub text: String,
     pub sent_at: i64,
+    /// Typed by a person, says the computer it comes from.
+    #[serde(default)]
+    pub human: bool,
+    /// Asks to get through quiet mode. The receiving side decides.
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

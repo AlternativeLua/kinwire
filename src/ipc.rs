@@ -1,6 +1,7 @@
 use crate::home::{Home, private};
 use crate::net::{Paired, PeerChange, PeerStatus};
 use crate::node::{Caller, Letter, Me, Node, Receipt, Who};
+use crate::store::Forget;
 use crate::wire::{Credit, Level};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -22,8 +23,14 @@ pub enum Request {
     Register(Caller),
     Unregister { session: String },
     Who(Caller),
-    Send { caller: Caller, to: Option<String>, text: String, reply_to: Option<String> },
-    Inbox { caller: Caller, limit: u32 },
+    Send { caller: Caller, to: Option<String>, text: String, reply_to: Option<String>, urgent: bool },
+    Say { to: Option<String>, text: String, reply_to: Option<String>, urgent: bool },
+    Inbox { caller: Caller, limit: u32, sent: bool },
+    MarkRead { caller: Caller, ids: Vec<String> },
+    Unread { caller: Caller },
+    Quiet { session: Option<String>, minutes: Option<u64> },
+    Forget { what: Forget },
+    ConfigureRoom { room: String, key: String, value: Option<String> },
     Announce { caller: Caller, working_on: Option<String>, files: Option<Vec<String>>, name: Option<String> },
     Status,
     Configure { key: String, value: String },
@@ -80,8 +87,14 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Register(caller) => json(node.register(caller)?),
         Request::Unregister { session } => json(node.unregister(&session)?),
         Request::Who(caller) => json(node.who(&caller)?),
-        Request::Send { caller, to, text, reply_to } => json(node.send(&caller, to, text, reply_to).await?),
-        Request::Inbox { caller, limit } => json(node.inbox(&caller, limit)?),
+        Request::Send { caller, to, text, reply_to, urgent } => json(node.send(&caller, to, text, reply_to, urgent).await?),
+        Request::Say { to, text, reply_to, urgent } => json(node.say(to, text, reply_to, urgent).await?),
+        Request::Inbox { caller, limit, sent } => json(node.inbox(&caller, limit, sent)?),
+        Request::MarkRead { caller, ids } => json(node.mark_read(&caller, &ids)?),
+        Request::Unread { caller } => json(node.unread(&caller)?),
+        Request::Quiet { session, minutes } => json(node.set_quiet(session.as_deref(), minutes)?),
+        Request::Forget { what } => json(node.forget(&what)?),
+        Request::ConfigureRoom { room, key, value } => json(node.configure_room(&room, &key, value.as_deref())?),
         Request::Announce { caller, working_on, files, name } => json(node.announce(&caller, working_on, files, name)?),
         Request::Status => json(Status {
             version: env!("CARGO_PKG_VERSION").into(),

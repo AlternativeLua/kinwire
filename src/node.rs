@@ -4,8 +4,8 @@ use crate::guard::{self, Limit, MAX_HOPS, Rates};
 use crate::home::Home;
 use crate::locks::{LockView, Table};
 use crate::net::{Link, Network, PeerStatus};
-use crate::store::{LOCAL, Mail, NewMail, Peer, SavedSession, Store};
-use crate::wire::{Agent, Answer, Credit, Envelope, Level, Invite, MAX_TEXT, new_id, now, valid_id};
+use crate::store::{Forget, LOCAL, Mail, NewMail, Peer, SavedSession, Store};
+use crate::wire::{Agent, Answer, Credit, Envelope, HUMAN, Invite, Level, MAX_TEXT, new_id, now, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
@@ -40,6 +40,8 @@ pub(crate) struct Inner {
     pub rates: Mutex<Rates>,
     /// Take this one before `sessions` or `store`, never after.
     pub locks: Mutex<Table>,
+    /// Quiet mode was changed, so its end has to be looked up again.
+    pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
 }
 
@@ -82,13 +84,14 @@ impl Session {
         }
     }
 
-    fn public(&self) -> Agent {
+    fn public(&self, quiet: bool) -> Agent {
         Agent {
             name: self.name.clone(),
             room: self.room.clone(),
             working_on: self.working_on.clone(),
             files: self.files.clone(),
             level: self.level,
+            quiet,
         }
     }
 }
@@ -109,6 +112,8 @@ pub struct Me {
     pub room: Option<String>,
     pub wakes: bool,
     pub level: Level,
+    /// Until when messages wait, or 0.
+    pub quiet_until: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +132,8 @@ pub struct Who {
     pub away: Vec<String>,
     /// In this session's room.
     pub locks: Vec<LockView>,
+    /// Where people can be written to, with the name of anyone but the user.
+    pub people: Vec<(String, Option<String>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +158,12 @@ pub struct Letter {
     pub state: String,
     pub note: String,
     pub incoming: bool,
+    /// The name of the person who typed it, if one did.
+    pub human: Option<String>,
+    pub to_human: bool,
+    pub urgent: bool,
+    pub read_at: i64,
+    pub readers: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -163,6 +176,11 @@ pub struct Settings {
     pub coauthor_hours: u64,
     pub network: String,
     pub credit: Option<Credit>,
+    pub lock_scope: String,
+    pub receipts: bool,
+    pub keep_days: u64,
+    /// For the whole computer, or 0.
+    pub quiet_until: i64,
 }
 
 /// Everything one screen needs to show what is going on.
@@ -177,8 +195,23 @@ pub struct Overview {
     pub locks: Vec<LockView>,
     pub credits: Vec<CreditView>,
     pub settings: Settings,
+    /// Settings of single rooms that differ: room, name, value.
+    pub room_settings: Vec<(String, String, String)>,
     /// Newest last, with long texts cut short.
     pub letters: Vec<Letter>,
+}
+
+/// Who writes: a session, or without one the person at this computer.
+#[derive(Clone)]
+struct Author {
+    session: String,
+    name: String,
+    room: Option<String>,
+    caller: Option<Caller>,
+}
+
+fn minutes_until(until: i64) -> u32 {
+    ((until - now()).max(0) as u64).div_ceil(60_000) as u32
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -211,6 +244,7 @@ impl Node {
             pairing: Mutex::default(),
             rates: Mutex::default(),
             locks: Mutex::default(),
+            quiet_set: Notify::new(),
             outcomes: broadcast::channel(256).0,
         }));
         for s in saved {
@@ -305,8 +339,8 @@ impl Node {
                     left_room = Some((s.id.clone(), s.room.clone()));
                 }
                 let folder = guard::slug(&s.cwd.file_name().unwrap_or_default().to_string_lossy());
-                if moved && !sessions[index].answers_to(&folder) {
-                    let name = free_name(&folder, |n| sessions.iter().any(|s| s.answers_to(n)));
+                if moved && (folder == HUMAN || !sessions[index].answers_to(&folder)) {
+                    let name = free_name(&folder, |n| n == HUMAN || sessions.iter().any(|s| s.answers_to(n)));
                     let old = std::mem::replace(&mut sessions[index].name, name);
                     sessions[index].earlier_names.push(old);
                 }
@@ -326,7 +360,7 @@ impl Node {
                     Some(name) => name,
                     None => guard::slug(&caller.cwd.file_name().unwrap_or_default().to_string_lossy()),
                 };
-                let name = free_name(&base, |n| sessions.iter().any(|s| s.answers_to(n)));
+                let name = free_name(&base, |n| n == HUMAN || sessions.iter().any(|s| s.answers_to(n)));
                 let own = lock(&self.0.store).level(&caller.session)?;
                 let level = own.map_or(default_level, Ok)?;
                 let wake = Arc::new(Notify::new());
@@ -360,12 +394,14 @@ impl Node {
             }
         }
         s.wake.notify_one();
+        let quiet_until = lock(&self.0.store).quiet(&s.id)?.unwrap_or(0);
         let me = Me {
             name: s.name.clone(),
             device: self.device()?,
             room: s.room.clone(),
             wakes: s.socket.is_some(),
             level: s.level,
+            quiet_until,
         };
         drop(sessions);
         if let Some((old, new)) = renamed {
@@ -502,19 +538,20 @@ impl Node {
         if peer.paused {
             return Vec::new();
         }
-        lock(&self.0.sessions).iter().filter(|s| peer.may_use(s.room.as_deref())).map(Session::public).collect()
+        lock(&self.0.sessions).iter().filter(|s| peer.may_use(s.room.as_deref())).map(|s| s.public(self.is_quiet(&s.id))).collect()
     }
 
     pub fn who(&self, caller: &Caller) -> Result<Who> {
-        let (name, room, wakes, level) =
-            self.with_session(caller, |s| (s.name.clone(), s.room.clone(), s.socket.is_some(), s.level))?;
+        let (id, name, room, wakes, level) =
+            self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.socket.is_some(), s.level))?;
         let device = self.device()?;
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
             .iter()
             .filter(|s| s.name != name)
-            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public() })
+            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public(self.is_quiet(&s.id)) })
             .collect();
         let mut away = Vec::new();
+        let mut people = vec![(format!("{HUMAN}@{device}"), None)];
         let peers = lock(&self.0.store).peers()?;
         for peer in peers {
             if !peer.may_use(room.as_deref()) {
@@ -523,6 +560,9 @@ impl Node {
             let trust = lock(&self.0.store).trust(&peer)?.unwrap_or_default();
             match self.link(peer.id).and_then(|l| l.agents()) {
                 Some(list) if !peer.paused => {
+                    if self.link(peer.id).is_some_and(|l| l.speaks() >= 3) {
+                        people.push((format!("{HUMAN}@{}", peer.name), (!peer.mine).then(|| peer.person.clone())));
+                    }
                     agents.extend(list.into_iter().filter(|a| peer.mine || a.room == room).map(|agent| Seen {
                         address: format!("{}@{}", agent.name, peer.name),
                         person: (!peer.mine).then(|| peer.person.clone()),
@@ -533,7 +573,8 @@ impl Node {
             }
         }
         let locks = self.locks()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
-        Ok(Who { me: Me { name, device, room, wakes, level }, agents, away, locks })
+        let quiet_until = lock(&self.0.store).quiet(&id)?.unwrap_or(0);
+        Ok(Who { me: Me { name, device, room, wakes, level, quiet_until }, agents, away, locks, people })
     }
 
     pub fn announce(
@@ -563,6 +604,7 @@ impl Node {
             ensure!(guard::is_slug(name), "a name can use a-z, 0-9, - and _, up to 32 characters");
             let computer = lock(&self.0.store).peers()?.iter().any(|p| p.name == *name);
             ensure!(!computer && *name != self.device()?, "{name} is the name of a computer; choose another name");
+            ensure!(name != HUMAN, "{HUMAN} is the name for the person here; choose another name");
         }
         let id = self.with_session(caller, |s| s.id.clone())?;
         let mut sessions = lock(&self.0.sessions);
@@ -604,6 +646,26 @@ impl Node {
         to: Option<String>,
         text: String,
         reply_to: Option<String>,
+        urgent: bool,
+    ) -> Result<Vec<Receipt>> {
+        let (session, name, room, level) =
+            self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.level))?;
+        ensure!(!urgent || level == Level::Lead, "only leads and people can mark a message as urgent; send it without that");
+        self.write(Author { session, name, room, caller: Some(caller.clone()) }, to, text, reply_to, urgent).await
+    }
+
+    /// The person at this computer writes, by their own hand.
+    pub async fn say(&self, to: Option<String>, text: String, reply_to: Option<String>, urgent: bool) -> Result<Vec<Receipt>> {
+        self.write(Author { session: HUMAN.into(), name: HUMAN.into(), room: None, caller: None }, to, text, reply_to, urgent).await
+    }
+
+    async fn write(
+        &self,
+        author: Author,
+        to: Option<String>,
+        text: String,
+        reply_to: Option<String>,
+        urgent: bool,
     ) -> Result<Vec<Receipt>> {
         ensure!(!text.trim().is_empty(), "the message is empty");
         ensure!(
@@ -615,8 +677,8 @@ impl Node {
         if let Some(kind) = guard::secret_in(&text) {
             bail!("not sent: the text looks like it contains {kind}. Take it out, or ask your user to share it themselves");
         }
-        let (session, me, room) = self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone()))?;
-
+        let human = author.caller.is_none();
+        let Author { session, name: me, room, .. } = author.clone();
         let mut envelope = Envelope {
             id: new_id("m"),
             thread: new_id("t"),
@@ -627,6 +689,8 @@ impl Node {
             room: room.clone(),
             text,
             sent_at: now(),
+            human,
+            urgent,
         };
         let mut answer_to = None;
         if let Some(id) = reply_to {
@@ -634,7 +698,7 @@ impl Node {
                 .received(&session, &id)?
                 .with_context(|| format!("there is no message {id} in your inbox"))?;
             envelope.thread = parent.envelope.thread.clone();
-            envelope.hop = parent.envelope.hop + 1;
+            envelope.hop = if human { 0 } else { parent.envelope.hop + 1 };
             envelope.reply_to = Some(parent.envelope.id.clone());
             ensure!(
                 envelope.hop <= MAX_HOPS,
@@ -661,17 +725,22 @@ impl Node {
                         .find(|p| p.id.to_string() == parent.peer)
                         .context("that computer is no longer paired")?;
                     envelope.room = parent.envelope.room;
-                    ensure!(peer.mine || envelope.room == room, "this session is no longer in the room that message came from");
+                    ensure!(human || peer.mine || envelope.room == room, "this session is no longer in the room that message came from");
                     ensure!(peer.may_use(envelope.room.as_deref()), "that room is no longer shared with {}", peer.name);
                     remote.push((peer, envelope.clone()));
                 }
             }
             (Some(to), _) if to.starts_with('#') => {
                 let name = &to[1..];
-                ensure!(room.as_deref() == Some(name), "this session is not in #{name}, so it cannot write there");
+                if human {
+                    ensure!(self.rooms()?.iter().any(|(n, _)| n == name), "there is no room called {name} here");
+                    envelope.room = Some(name.into());
+                } else {
+                    ensure!(room.as_deref() == Some(name), "this session is not in #{name}, so it cannot write there");
+                }
                 local = lock(&self.0.sessions)
                     .iter()
-                    .filter(|s| s.room == room && s.id != session)
+                    .filter(|s| s.room.as_deref() == Some(name) && s.id != session)
                     .map(|s| (s.id.clone(), s.name.clone()))
                     .collect();
                 remote = peers
@@ -682,18 +751,24 @@ impl Node {
                 ensure!(!local.is_empty() || !remote.is_empty(), "nobody else is in #{name}");
             }
             (Some(to), _) => {
-                let (name, place) = self.resolve(caller, to, &device, &peers)?;
+                let (name, place) = self.resolve(&author, to, &device, &peers)?;
                 envelope.to = Some(name.clone());
                 match place {
                     None => {
                         envelope.room = None;
-                        let id = self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?;
+                        let id = match name == HUMAN {
+                            true => HUMAN.to_string(),
+                            false => self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?,
+                        };
                         ensure!(id != session, "that is you");
                         local.push((id, name));
                     }
                     Some(peer) => {
+                        if human && !peer.mine {
+                            envelope.room = Some(self.room_of(&peer, &name)?);
+                        }
                         ensure!(
-                            peer.may_use(room.as_deref()),
+                            peer.may_use(envelope.room.as_deref()),
                             "{} belongs to {}, and this session is not in a room shared with them",
                             peer.name,
                             peer.person
@@ -730,6 +805,7 @@ impl Node {
                 None => lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default(),
             };
             let message = new_id("m");
+            let quiet = lock(&self.0.store).quiet(&id)?.filter(|_| !urgent && live.is_some());
             lock(&self.0.store).add_mail(&NewMail {
                 id: &message,
                 peer: LOCAL,
@@ -738,17 +814,20 @@ impl Node {
                 everyone: envelope.to.is_none(),
                 session: &id,
                 cwd: &cwd.to_string_lossy(),
-                state: "waiting",
+                // What is for a person is there at once, and counts as unread until they open it.
+                state: if id == HUMAN { "handed" } else { "waiting" },
             })?;
             lock(&self.0.store).note_local_sender(&e.id, &session)?;
-            let result = match live {
-                Some((_, _, wake)) => {
+            let result = match (live, quiet) {
+                (_, Some(until)) => held(minutes_until(until)),
+                (Some((_, _, wake)), None) => {
                     wake.notify_one();
-                    "delivered"
+                    "delivered".into()
                 }
-                None => "that session is closed; the next one in its folder gets this",
+                _ if id == HUMAN => "delivered; a person reads it when they look at kinwire".into(),
+                _ => "that session is closed; the next one in its folder gets this".into(),
             };
-            receipts.push(Receipt { id: e.id, to: format!("{name}@{device}"), result: result.into(), ok: true });
+            receipts.push(Receipt { id: e.id, to: format!("{name}@{device}"), result, ok: true });
         }
 
         let mut outcomes = self.0.outcomes.subscribe();
@@ -795,6 +874,7 @@ impl Node {
                             Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
                             Answer::Refused { reason } => (false, format!("refused: {reason}")),
                             Answer::Held { .. } => (false, "refused".into()),
+                            Answer::Quiet { minutes } => (true, held(minutes)),
                         };
                     }
                 }
@@ -805,7 +885,20 @@ impl Node {
         Ok(receipts)
     }
 
-    fn resolve(&self, caller: &Caller, to: &str, device: &str, peers: &[Peer]) -> Result<(String, Option<Peer>)> {
+    /// The room through which a person here can write to someone on another person's computer.
+    fn room_of(&self, peer: &Peer, agent: &str) -> Result<String> {
+        let agents = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
+        if let Some(room) = agents.into_iter().find(|a| a.name == agent).and_then(|a| a.room) {
+            return Ok(room);
+        }
+        match (agent == HUMAN, peer.rooms.as_slice()) {
+            (true, [room, ..]) | (false, [room]) => Ok(room.clone()),
+            (_, []) => bail!("no room is shared with {}", peer.name),
+            _ => bail!("{agent} is not open on {} right now; write to a room instead, such as #{}", peer.name, peer.rooms[0]),
+        }
+    }
+
+    fn resolve(&self, author: &Author, to: &str, device: &str, peers: &[Peer]) -> Result<(String, Option<Peer>)> {
         if let Some((name, place)) = to.split_once('@') {
             ensure!(guard::is_slug(name), "{to} is not an address; it looks like agent@computer");
             if place == device {
@@ -816,7 +909,14 @@ impl Node {
             })?;
             return Ok((name.into(), Some(peer.clone())));
         }
-        let (own, others): (Vec<_>, Vec<_>) = self.who(caller)?.agents.into_iter().partition(|a| a.person.is_none());
+        if to == HUMAN {
+            return Ok((HUMAN.into(), None));
+        }
+        let agents = match &author.caller {
+            Some(caller) => self.who(caller)?.agents,
+            None => self.everyone()?,
+        };
+        let (own, others): (Vec<_>, Vec<_>) = agents.into_iter().partition(|a| a.person.is_none());
         if let Some(other) = others.iter().find(|a| a.agent.name == to || a.address.ends_with(&format!("@{to}"))) {
             bail!("{} belongs to another person; use the full address if you mean it", other.address);
         }
@@ -826,7 +926,7 @@ impl Node {
             hits = agents.iter().filter(|a| a.address.split_once('@').is_some_and(|(_, d)| d == to)).collect();
         }
         match hits.as_slice() {
-            [one] => self.resolve(caller, &one.address, device, peers),
+            [one] => self.resolve(author, &one.address, device, peers),
             [] => bail!("nobody called {to} is online; write agent@computer to leave a message for a closed session"),
             many => bail!(
                 "{to} could be {}; use the full address",
@@ -871,9 +971,13 @@ impl Node {
             }
             None => e.reply_to = None,
         }
+        if e.human {
+            e.hop = 0;
+        }
         if e.hop > MAX_HOPS {
             return refuse("this exchange has gone on too long without a person");
         }
+        e.urgent = e.urgent && self.may_interrupt(peer, &e)?;
 
         // A message may only land in the room it names, unless it comes from the user's own computer.
         let fits = |room: &Option<String>| (peer.mine && e.room.is_none()) || *room == e.room;
@@ -883,8 +987,11 @@ impl Node {
             .filter(|s| fits(&s.room) && e.to.as_deref().is_none_or(|name| s.answers_to(name)))
             .map(|s| (s.id.clone(), s.name.clone(), s.cwd.clone(), Some(s.wake.clone())))
             .collect();
-        let live = !targets.is_empty();
-        if let (false, Some(name)) = (live, &e.to) {
+        let mut live = !targets.is_empty();
+        if e.to.as_deref() == Some(HUMAN) {
+            targets = vec![(HUMAN.into(), HUMAN.into(), PathBuf::new(), None)];
+            live = true;
+        } else if let (false, Some(name)) = (live, &e.to) {
             let known = lock(&self.0.store).known_sessions(false)?;
             for s in known.into_iter().filter(|s| s.name == *name) {
                 if fits(&self.room_for(&s.cwd)?) {
@@ -905,8 +1012,21 @@ impl Node {
             targets.push((String::new(), String::new(), PathBuf::new(), None));
         }
 
-        if !live && lock(&self.0.store).waiting_from(&peer_id, &targets[0].0)? >= MAX_WAITING {
+        let quiet: Option<i64> = match live && !e.urgent {
+            true => {
+                let store = lock(&self.0.store);
+                let until: Vec<Option<i64>> = targets.iter().map(|(id, ..)| if id == HUMAN { Ok(None) } else { store.quiet(id) }).collect::<Result<_>>()?;
+                // Delivered if anyone gets it now, or else held until the first of them does.
+                until.into_iter().collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().min())
+            }
+            false => None,
+        };
+        if (!live || quiet.is_some()) && lock(&self.0.store).waiting_from(&peer_id, &targets[0].0)? >= MAX_WAITING {
             return Ok(Answer::Later { seconds: 600 });
+        }
+        // What a person writes to a room is for the people in it too.
+        if e.human && everyone {
+            targets.push((HUMAN.into(), String::new(), PathBuf::new(), None));
         }
         let limits = [
             Limit { key: format!("in:{peer_id}"), cost: targets.len(), per_minute: 30, per_hour: 300 },
@@ -935,23 +1055,101 @@ impl Node {
                 everyone,
                 session: &session,
                 cwd: &cwd.to_string_lossy(),
-                state: "waiting",
+                state: if session == HUMAN { "handed" } else { "waiting" },
             })?;
             if let Some(wake) = wake {
                 wake.notify_one();
             }
         }
-        Ok(if live { Answer::Delivered } else { Answer::Stored })
+        let understands = self.link(peer.id).is_some_and(|l| l.speaks() >= 3);
+        Ok(match quiet {
+            Some(until) if understands => Answer::Quiet { minutes: minutes_until(until) },
+            None if live => Answer::Delivered,
+            _ => Answer::Stored,
+        })
+    }
+
+    /// Only people and leads get through quiet mode, and another person's leads only where the user here accepted them as such.
+    fn may_interrupt(&self, peer: &Peer, e: &Envelope) -> Result<bool> {
+        let trust = lock(&self.0.store).trust(peer)?.unwrap_or_default();
+        let given = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
+        let lead = given.iter().any(|a| a.name == e.from && a.level.min(trust) == Level::Lead);
+        let limit = Limit { key: format!("urgent:{}", peer.id), cost: 1, per_minute: 3, per_hour: 12 };
+        Ok((e.human || lead) && (peer.mine || lock(&self.0.rates).allow(&[limit])))
+    }
+
+    fn is_quiet(&self, session: &str) -> bool {
+        lock(&self.0.store).quiet(session).ok().flatten().is_some()
+    }
+
+    /// Holds messages for a while, for one session or the whole computer. `None` ends it.
+    pub fn set_quiet(&self, session: Option<&str>, minutes: Option<u64>) -> Result<String> {
+        let device = self.device()?;
+        let (id, who) = match session {
+            None => (String::new(), "this computer".to_string()),
+            Some(name) => {
+                let name = name.strip_suffix(&format!("@{device}")).unwrap_or(name);
+                let id = lock(&self.0.sessions).iter().find(|s| s.name == name).map(|s| s.id.clone());
+                (id.with_context(|| format!("there is no open session called {name} here"))?, name.to_string())
+            }
+        };
+        ensure!(minutes.is_none_or(|m| (1..=7 * 24 * 60).contains(&m)), "quiet mode can last from a minute to 7 days");
+        lock(&self.0.store).set_quiet(&id, minutes.map(|m| now() + m as i64 * 60_000))?;
+        self.quiet_changed();
+        self.0.quiet_set.notify_one();
+        Ok(match minutes {
+            Some(_) => format!("messages for {who} wait until quiet mode ends"),
+            None => format!("quiet mode is off for {who}"),
+        })
+    }
+
+    fn quiet_changed(&self) {
+        for s in lock(&self.0.sessions).iter() {
+            s.wake.notify_one();
+        }
+        self.presence_changed();
+    }
+
+    /// Messages that really are in front of their reader now.
+    pub fn mark_read(&self, caller: &Caller, ids: &[String]) -> Result<()> {
+        let (session, name) = self.with_session(caller, |s| (s.id.clone(), s.name.clone()))?;
+        self.were_read(&session, &name, ids)
+    }
+
+    fn were_read(&self, session: &str, name: &str, ids: &[String]) -> Result<()> {
+        let tell = lock(&self.0.store).setting("receipts")?.as_deref() != Some("off");
+        if lock(&self.0.store).mark_read(session, ids, name, tell)? > 0 && tell {
+            for link in lock(&self.0.links).values() {
+                link.wake.notify_one();
+            }
+        }
+        Ok(())
+    }
+
+    /// Handed to this session, but not seen in it yet.
+    pub fn unread(&self, caller: &Caller) -> Result<Vec<String>> {
+        let session = self.with_session(caller, |s| s.id.clone())?;
+        lock(&self.0.store).unread(&session)
+    }
+
+    pub fn forget(&self, what: &Forget) -> Result<usize> {
+        if let Forget::OlderThan { days } = what {
+            ensure!((0..=3650).contains(days), "that is not a number of days");
+        }
+        if let Forget::With { computer } = what {
+            ensure!(lock(&self.0.store).peers()?.iter().any(|p| p.name == *computer), "there is no paired computer called {computer}");
+        }
+        lock(&self.0.store).forget(what)
     }
 
     fn sender_of(&self, mail: &Mail, reader: Level) -> Result<Option<Sender>> {
         if mail.peer == LOCAL {
-            let from = lock(&self.0.sessions).iter().find(|s| s.answers_to(&mail.envelope.from)).map(|s| s.level);
+            let from = lock(&self.0.sessions).iter().find(|s| s.answers_to(&mail.envelope.from)).map(|s| s.level).filter(|_| !mail.envelope.human);
             return Ok(Some(Sender { device: None, person: self.person()?, mine: true, say: from.map_or(Ordering::Equal, |l| l.cmp(&reader)) }));
         }
         let peers = lock(&self.0.store).peers()?;
         let Some(peer) = peers.into_iter().find(|p| p.id.to_string() == mail.peer) else { return Ok(None) };
-        let say = self.say_of(&peer, &mail.envelope.from, reader)?;
+        let say = if mail.envelope.human { Ordering::Equal } else { self.say_of(&peer, &mail.envelope.from, reader)? };
         Ok(Some(Sender { device: Some(peer.name), person: peer.person, mine: peer.mine, say }))
     }
 
@@ -962,7 +1160,11 @@ impl Node {
                 let state = lock(&self.0.sessions)
                     .iter_mut()
                     .find(|s| Arc::ptr_eq(&s.wake, &wake))
-                    .map(|s| (s.saved(), s.room.clone(), std::mem::take(&mut s.notices)));
+                    .map(|s| {
+                        // Kinwire's own news waits for the end of quiet mode as well.
+                        let notices = if self.is_quiet(&s.id) { Vec::new() } else { std::mem::take(&mut s.notices) };
+                        (s.saved(), s.room.clone(), notices)
+                    });
                 let Some((SavedSession { id, name, cwd, socket: Some(socket), .. }, room, notices)) = state else { return };
                 if !notices.is_empty()
                     && let Err(error) = deliver::post(&socket, "kinwire", &format!("[kinwire notice] {}", notices.join("\n"))).await
@@ -989,10 +1191,12 @@ impl Node {
     fn claim(&self, session: &str, cwd: &Path, room: Option<&str>) -> Result<Vec<Mail>> {
         let store = lock(&self.0.store);
         let peers = store.peers()?;
+        let quiet = store.quiet(session)?.is_some();
         let mut size = 0;
         let mail: Vec<Mail> = store
             .waiting(session, room)?
             .into_iter()
+            .filter(|m| !quiet || m.envelope.urgent)
             .filter(|m| {
                 let place = m.envelope.room.as_deref();
                 m.peer == LOCAL
@@ -1055,7 +1259,12 @@ impl Node {
             None => "removed".into(),
         };
         let e = mail.envelope;
-        let target = e.to.or_else(|| e.room.as_ref().map(|r| format!("#{r}"))).unwrap_or_default();
+        let target = e.to.filter(|_| !mail.everyone).or_else(|| e.room.as_ref().map(|r| format!("#{r}"))).unwrap_or_default();
+        let human = match (e.human, &sender, mail.incoming) {
+            (false, ..) => None,
+            (_, Some(s), true) => Some(s.person.clone()),
+            _ => Some(self.person()?),
+        };
         let (from, to) = match mail.incoming {
             true => (format!("{}@{other}", e.from), target),
             false => (e.from, format!("{target}@{other}")),
@@ -1073,17 +1282,31 @@ impl Node {
             state: mail.state,
             note: if mail.peer == LOCAL { String::new() } else { mail.note },
             incoming: mail.incoming,
+            human,
+            to_human: mail.incoming && mail.session == HUMAN,
+            urgent: e.urgent,
+            read_at: mail.read_at,
+            readers: mail.readers,
         })
     }
 
-    pub fn inbox(&self, caller: &Caller, limit: u32) -> Result<Vec<Letter>> {
+    /// With `sent`, what this session wrote and what became of it.
+    pub fn inbox(&self, caller: &Caller, limit: u32, sent: bool) -> Result<Vec<Letter>> {
         let (session, room) = self.with_session(caller, |s| (s.saved(), s.room.clone()))?;
+        let limit = limit.clamp(1, 50);
+        if sent {
+            let mail = lock(&self.0.store).sent_by(&session.id, limit)?;
+            return mail.into_iter().map(|m| self.letter(m)).collect();
+        }
         if session.socket.is_none() {
             let seqs: Vec<i64> = self.claim(&session.id, &session.cwd, room.as_deref())?.iter().map(|m| m.seq).collect();
             lock(&self.0.store).hand_over(&seqs, &session.id, &session.name)?;
         }
-        let mail = lock(&self.0.store).inbox(&session.id, limit.clamp(1, 50))?;
-        mail.into_iter().filter(|m| matches!(m.state.as_str(), "handed" | "handing")).map(|m| self.letter(m)).collect()
+        let mail = lock(&self.0.store).inbox(&session.id, limit)?;
+        let mail: Vec<Mail> = mail.into_iter().filter(|m| matches!(m.state.as_str(), "handed" | "handing")).collect();
+        let ids: Vec<String> = mail.iter().filter(|m| m.read_at == 0).map(|m| m.id.clone()).collect();
+        self.were_read(&session.id, &session.name, &ids)?;
+        mail.into_iter().map(|m| self.letter(m)).collect()
     }
 
     pub fn log(&self, limit: u32) -> Result<Vec<Letter>> {
@@ -1119,6 +1342,11 @@ impl Node {
             "person" => ensure!(guard::person(value) == value, "a name can use letters, digits, spaces and - ' ., up to 32 characters"),
             "network" => drop(Network::parse(value)?),
             "locks" => ensure!(matches!(value, "auto" | "manual" | "off"), "locks can be auto, manual or off"),
+            "lock-scope" => ensure!(matches!(value, "project" | "branch"), "lock-scope can be project or branch"),
+            "receipts" => ensure!(matches!(value, "on" | "off"), "receipts can be on or off"),
+            "keep-days" => {
+                ensure!(value.parse().is_ok_and(|d: u64| (1..=365).contains(&d)), "keep-days is a number from 1 to 365")
+            }
             "level" => drop(Level::parse(value)?),
             "lock-minutes" => {
                 ensure!(value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)), "lock-minutes is a number from 1 to 480")
@@ -1132,8 +1360,11 @@ impl Node {
             _ => bail!("there is no setting called {key}"),
         }
         lock(&self.0.store).set(key, value)?;
-        if (key, value) == ("locks", "off") {
-            self.drop_locks(|_| true)?;
+        if key == "locks" {
+            self.drop_locks_where_off()?;
+        }
+        if key == "keep-days" {
+            lock(&self.0.store).prune()?;
         }
         if key == "level" {
             let level = Level::parse(value)?;
@@ -1147,6 +1378,22 @@ impl Node {
         Ok(())
     }
 
+    /// A setting for one room only. `None` goes back to what counts everywhere.
+    pub fn configure_room(&self, room: &str, key: &str, value: Option<&str>) -> Result<()> {
+        ensure!(matches!(key, "locks" | "lock-minutes" | "lock-scope"), "{key} is not a setting of single rooms; locks, lock-minutes and lock-scope are");
+        ensure!(self.rooms()?.iter().any(|(n, _)| n == room), "there is no room called {room} here");
+        if let Some(value) = value {
+            let fine = match key {
+                "locks" => matches!(value, "auto" | "manual" | "off"),
+                "lock-scope" => matches!(value, "project" | "branch"),
+                _ => value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)),
+            };
+            ensure!(fine, "{key} cannot be {value}");
+        }
+        lock(&self.0.store).set_room(room, key, value)?;
+        self.drop_locks_where_off()
+    }
+
     pub fn settings(&self) -> Result<Settings> {
         let credit = self.my_credit()?;
         let store = lock(&self.0.store);
@@ -1158,20 +1405,28 @@ impl Node {
             coauthor_hours: text("coauthor-hours", "4")?.parse().unwrap_or(4),
             network: text("network", "public")?,
             level: Level::parse(&text("level", "member")?)?,
+            lock_scope: text("lock-scope", "project")?,
+            receipts: text("receipts", "on")? != "off",
+            keep_days: text("keep-days", "30")?.parse().unwrap_or(30),
+            quiet_until: store.quiet("")?.unwrap_or(0),
             credit,
         })
     }
 
     pub fn letter_text(&self, seq: i64) -> Result<Option<Letter>> {
         let mail = lock(&self.0.store).letter(seq)?;
+        if let Some(m) = mail.as_ref().filter(|m| m.incoming && m.session == HUMAN && m.read_at == 0) {
+            self.were_read(HUMAN, HUMAN, std::slice::from_ref(&m.id))?;
+        }
         mail.map(|m| self.letter(m)).transpose()
     }
 
-    pub fn overview(&self) -> Result<Overview> {
+    /// Every open agent on every computer, as the person here sees them.
+    fn everyone(&self) -> Result<Vec<Seen>> {
         let device = self.device()?;
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
             .iter()
-            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public() })
+            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public(self.is_quiet(&s.id)) })
             .collect();
         let peers = lock(&self.0.store).peers()?;
         for peer in peers.into_iter().filter(|p| !p.paused) {
@@ -1183,21 +1438,27 @@ impl Node {
                 agent: Agent { level: agent.level.min(trust), ..agent },
             }));
         }
+        Ok(agents)
+    }
+
+    pub fn overview(&self) -> Result<Overview> {
         let mut letters = self.log(200)?;
         for l in &mut letters {
             l.text = guard::one_line(&l.text, 300);
         }
+        let room_settings = lock(&self.0.store).room_settings()?;
         Ok(Overview {
             person: self.person()?,
             fingerprint: self.id().fmt_short().to_string(),
-            agents,
+            agents: self.everyone()?,
             peers: self.peers()?,
             rooms: self.rooms()?,
             locks: self.locks()?,
             credits: self.credits()?,
             settings: self.settings()?,
+            room_settings,
             letters,
-            device,
+            device: self.device()?,
         })
     }
 
@@ -1210,8 +1471,24 @@ impl Node {
 
     async fn housekeeping(self) {
         let mut addr = self.0.endpoint.addr();
+        let mut quiet = lock(&self.0.store).quiets().unwrap_or_default();
+        let tick = Duration::from_secs(15);
+        let mut next = tokio::time::Instant::now() + tick;
         while !self.0.endpoint.is_closed() {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            // Quiet mode ends on time, and the rest is looked at every now and then.
+            let ends = quiet.iter().map(|(_, until)| *until).min().map_or(tick, |until| Duration::from_millis((until - now()).max(0) as u64 + 20));
+            tokio::select! {
+                _ = tokio::time::sleep(ends.min(next.saturating_duration_since(tokio::time::Instant::now()))) => {}
+                _ = self.0.quiet_set.notified() => {}
+            }
+            let current = lock(&self.0.store).quiets().unwrap_or_default();
+            if std::mem::replace(&mut quiet, current).len() > quiet.len() {
+                self.quiet_changed();
+            }
+            if tokio::time::Instant::now() < next {
+                continue;
+            }
+            next = tokio::time::Instant::now() + tick;
             let gone: Vec<String> = lock(&self.0.sessions)
                 .iter()
                 .filter(|s| s.pid.is_some_and(|pid| !alive(pid)) || s.socket.as_ref().is_some_and(|p| !p.exists()))
@@ -1231,6 +1508,10 @@ impl Node {
             let _ = lock(&self.0.store).prune();
         }
     }
+}
+
+fn held(minutes: u32) -> String {
+    format!("held: they want quiet for {minutes} more min, and get it then")
 }
 
 /// What the person agrees to when they give another person's agents more say.
@@ -1253,6 +1534,14 @@ pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// The path inside the project, the same on every computer and in every worktree that lies in the folder.
 pub(crate) fn shared_path(file: &str, cwd: &Path, base: &Path) -> Result<String> {
+    let (full, base) = (absolute(file, cwd), real(base));
+    let full = outside_worktree(&full, &base).unwrap_or(full);
+    let inside = full.strip_prefix(&base).ok().with_context(|| format!("{file} is outside this project"))?;
+    let text = inside.to_str().context("the file's name is not valid text")?;
+    Ok(if text.is_empty() { ".".into() } else { text.into() })
+}
+
+fn absolute(file: &str, cwd: &Path) -> PathBuf {
     let mut full = PathBuf::new();
     for part in cwd.join(file.trim()).components() {
         match part {
@@ -1261,11 +1550,23 @@ pub(crate) fn shared_path(file: &str, cwd: &Path, base: &Path) -> Result<String>
             part => full.push(part),
         }
     }
-    let (full, base) = (real(&full), real(base));
-    let full = outside_worktree(&full, &base).unwrap_or(full);
-    let inside = full.strip_prefix(&base).ok().with_context(|| format!("{file} is outside this project"))?;
-    let text = inside.to_str().context("the file's name is not valid text")?;
-    Ok(if text.is_empty() { ".".into() } else { text.into() })
+    real(&full)
+}
+
+/// The git branch checked out where the file is, or the commit when there is none.
+pub(crate) fn branch_of(file: &str, cwd: &Path) -> Option<String> {
+    let full = absolute(file, cwd);
+    let top = full.ancestors().find(|d| d.join(".git").exists())?;
+    let git = top.join(".git");
+    let git = match git.is_dir() {
+        true => git,
+        false => real(&top.join(std::fs::read_to_string(&git).ok()?.trim().strip_prefix("gitdir:")?.trim())),
+    };
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    Some(match head.trim().strip_prefix("ref: refs/heads/") {
+        Some(branch) => branch.to_string(),
+        None => format!("commit-{}", head.trim().chars().take(12).collect::<String>()),
+    })
 }
 
 /// Follows links in the part that exists; a file about to be created does not yet.

@@ -38,14 +38,14 @@ async fn main() -> Result<()> {
     let mut times = Vec::new();
     for n in 0..COUNT {
         let sent = Instant::now();
-        let receipts = node.send(&me, Some("#game".into()), format!("message {n} from {role}"), None).await?;
+        let receipts = node.send(&me, Some("#game".into()), format!("message {n} from {role}"), None, false).await?;
         ensure!(receipts.iter().all(|r| r.ok && r.result == "delivered"), "{receipts:?}");
         times.push(sent.elapsed());
         sleep(Duration::from_millis(3100)).await;
     }
     let start = Instant::now();
     loop {
-        let got = node.inbox(&me, 50)?;
+        let got = node.inbox(&me, 50, false)?;
         if got.len() >= COUNT {
             ensure!(got.iter().enumerate().all(|(n, l)| l.text == format!("message {n} from {other}")), "wrong order or text");
             break;

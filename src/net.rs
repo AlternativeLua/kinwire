@@ -1,14 +1,16 @@
 use crate::guard::{self, Limit};
 use crate::node::{Node, Outcome, free_name, lock};
 use crate::store::Peer;
-use crate::wire::{Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, now, random};
+use crate::wire::{
+    Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, ReadMark, SPEAKS, now, random, valid_id,
+};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
@@ -81,6 +83,7 @@ pub(crate) struct Link {
     pub peer: EndpointId,
     conns: Mutex<Vec<Connection>>,
     agents: Mutex<Option<Vec<Agent>>>,
+    speaks: AtomicU32,
     pub wake: Notify,
     pub hello_due: AtomicBool,
     /// Someone here wants to reach the other computer, so the next call need not wait.
@@ -96,6 +99,11 @@ impl Link {
         let mut conns = lock(&self.conns);
         conns.retain(|c| c.close_reason().is_none());
         conns.last().cloned()
+    }
+
+    /// Which version of the language the other computer understands.
+    pub fn speaks(&self) -> u32 {
+        self.speaks.load(Ordering::Relaxed)
     }
 
     pub fn agents(&self) -> Option<Vec<Agent>> {
@@ -210,6 +218,7 @@ impl Node {
             peer,
             conns: Mutex::default(),
             agents: Mutex::default(),
+            speaks: AtomicU32::new(0),
             wake: Notify::new(),
             hello_due: AtomicBool::new(true),
             call_now: AtomicBool::new(false),
@@ -309,6 +318,7 @@ impl Node {
                 addr: Some(self.0.endpoint.addr()),
                 locks: self.locks_for(peer),
                 credit: self.my_credit()?,
+                speaks: SPEAKS,
             };
             match ask(conn, &hello).await {
                 Ok(Answer::Later { seconds }) => {
@@ -323,6 +333,19 @@ impl Node {
             }
         }
         loop {
+            while link.speaks() >= 3 {
+                let (seqs, marks): (Vec<i64>, Vec<ReadMark>) = lock(&self.0.store).receipts_due(peer.id)?.into_iter().unzip();
+                if marks.is_empty() {
+                    break;
+                }
+                match ask(conn, &Frame::Read { marks }).await? {
+                    Answer::Later { seconds } => {
+                        later = Some(later.unwrap_or(900).min(seconds.clamp(5, 900)));
+                        break;
+                    }
+                    _ => lock(&self.0.store).receipts_told(&seqs)?,
+                }
+            }
             let queued = lock(&self.0.store).queued(peer.id)?;
             if queued.is_empty() {
                 return Ok(later.map(Duration::from_secs));
@@ -354,6 +377,10 @@ impl Node {
                     }
                     Answer::Refused { reason } => lock(&self.0.store).settle(mail.seq, "refused", reason)?,
                     Answer::Stored => lock(&self.0.store).settle(mail.seq, "stored", "")?,
+                    Answer::Quiet { minutes } => {
+                        let note = format!("waits for the end of quiet mode, {} min", (*minutes).min(10_080));
+                        lock(&self.0.store).settle(mail.seq, "stored", &note)?
+                    }
                     _ => lock(&self.0.store).settle(mail.seq, "sent", "")?,
                 }
                 let _ = self.0.outcomes.send(Outcome { id: mail.envelope.id, peer: peer.id, answer });
@@ -408,7 +435,19 @@ impl Node {
                 tracing::error!("could not answer about locks: {error:#}");
                 Answer::Later { seconds: 60 }
             }),
-            Ok(Frame::Hello { agents, addr, locks, credit }) => {
+            Ok(Frame::Read { marks }) => {
+                let limit = Limit { key: format!("read:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
+                if !lock(&self.0.rates).allow(&[limit]) {
+                    return Answer::Later { seconds: 30 };
+                }
+                for mark in marks.iter().take(100).filter(|m| valid_id(&m.id) && guard::is_slug(&m.by)) {
+                    if let Err(error) = lock(&self.0.store).was_read(&peer.id.to_string(), mark) {
+                        tracing::error!("could not note that a message was read: {error:#}");
+                    }
+                }
+                Answer::Ok
+            }
+            Ok(Frame::Hello { agents, addr, locks, credit, speaks }) => {
                 let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
                 if !lock(&self.0.rates).allow(&[limit]) {
                     return Answer::Later { seconds: 20 };
@@ -426,6 +465,10 @@ impl Node {
                     })
                     .collect();
                 *lock(&link.agents) = Some(agents);
+                // Receipts may have waited to learn whether the other side understands them.
+                if link.speaks.swap(speaks, Ordering::Relaxed) != speaks {
+                    link.wake.notify_one();
+                }
                 self.heard_locks(&peer, locks);
                 if let Err(error) = self.heard_credit(&peer, credit) {
                     tracing::error!("could not keep a name for commits: {error:#}");

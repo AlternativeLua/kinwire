@@ -30,6 +30,7 @@ fn agent(address: &str, room: &str, level: Level, says: &str) -> Seen {
         working_on: (!says.is_empty()).then(|| says.into()),
         files: vec![],
         level,
+        quiet: false,
     };
     Seen { address: address.into(), person: None, agent }
 }
@@ -48,6 +49,11 @@ fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str) -> Letter {
         state: state.into(),
         note: String::new(),
         incoming: true,
+        human: None,
+        to_human: false,
+        urgent: false,
+        read_at: 0,
+        readers: String::new(),
     }
 }
 
@@ -64,6 +70,7 @@ fn full() -> Overview {
         until: now() + 12 * 60_000 - 1000,
         auto: false,
         ignored: false,
+        branch: None,
     };
     Overview {
         device: "mac".into(),
@@ -91,7 +98,12 @@ fn full() -> Overview {
             coauthor_hours: 4,
             network: "public".into(),
             credit: None,
+            lock_scope: "project".into(),
+            receipts: true,
+            keep_days: 30,
+            quiet_until: 0,
         },
+        room_settings: vec![],
         letters: vec![
             letter(50, "net@arch", "api", "Which port does the server use?", "handed"),
             letter(55, "api", "net@arch", "7777, set in config.toml", "sent"),

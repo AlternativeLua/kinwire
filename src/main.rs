@@ -7,10 +7,11 @@ use kinwire::locks::{LockView, Taken};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
 use kinwire::node::{more_say, Caller, Node, Overview, Settings};
-use kinwire::wire::{Credit, Invite, Level};
+use kinwire::store::Forget;
+use kinwire::wire::{Credit, Invite, Level, now};
 use serde::Deserialize;
 use serde_json::json;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -57,8 +58,45 @@ enum Cmd {
     /// Name people in the commits their agents helped with
     #[command(subcommand)]
     Coauthor(CoauthorCmd),
+    /// Write to an agent (api@laptop), a room (#game) or a person (human@laptop) yourself
+    Say {
+        to: String,
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+        /// Get through quiet mode
+        #[arg(long)]
+        urgent: bool,
+    },
+    /// Hold incoming messages for a while: `kinwire quiet 2h`, or `kinwire quiet off`
+    Quiet {
+        /// Such as 30m, 2h or 1d
+        time: Option<String>,
+        /// Only for one session here
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Delete messages from this computer for good
+    #[command(group = clap::ArgGroup::new("what").required(true))]
+    Forget {
+        #[arg(long, group = "what")]
+        all: bool,
+        /// Older than this many days
+        #[arg(long, group = "what")]
+        older_than: Option<i64>,
+        /// With this computer
+        #[arg(long, group = "what")]
+        with: Option<String>,
+        #[arg(long, group = "what")]
+        room: Option<String>,
+    },
     /// Show the settings, or change one: `kinwire set locks manual`
-    Set { name: Option<String>, value: Option<String> },
+    Set {
+        name: Option<String>,
+        value: Option<String>,
+        /// Only in this room; the value `default` goes back to what counts everywhere
+        #[arg(long)]
+        room: Option<String>,
+    },
     /// Link project folders to rooms
     #[command(subcommand)]
     Room(RoomCmd),
@@ -203,11 +241,14 @@ async fn run(command: Cmd) -> Result<()> {
             return Ok(());
         }
         Cmd::Hook { event, .. } if event == "edit" => return before_edit(&home).await,
-        Cmd::Hook { event, .. } => return hook(&home, &event).await,
+        Cmd::Hook { event, .. } if event == "prompt" || event == "turn" => return seen(&home).await,
+        Cmd::Hook { event, .. } if event == "start" || event == "end" => return hook(&home, &event).await,
+        // A newer plugin may know hooks that this program does not.
+        Cmd::Hook { .. } => return Ok(()),
         Cmd::Stop => return ipc::stop(&home).await,
         Cmd::Restart => ipc::stop(&home).await?,
         Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } | Cmd::Locks => {}
-        Cmd::Set { name: None, .. } | Cmd::Level { level: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
+        Cmd::Set { name: None, .. } | Cmd::Quiet { time: None, .. } | Cmd::Level { level: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
         Cmd::Room(RoomCmd::List) | Cmd::Peer(PeerCmd::List) => {}
         _ => person_only()?,
     }
@@ -294,11 +335,51 @@ async fn run(command: Cmd) -> Result<()> {
             }
         }
         Cmd::Coauthor(command) => coauthor(&home, command, &status).await?,
-        Cmd::Set { name: Some(name), value: Some(value) } => {
+        Cmd::Say { to, text, urgent } => {
+            let request = Request::Say { to: Some(to), text: text.join(" "), reply_to: None, urgent };
+            for r in ipc::call::<ipc::Receipts>(&home, &request).await? {
+                println!("{}: {}", r.to, r.result);
+            }
+        }
+        Cmd::Quiet { time: None, .. } => {
+            let s: Settings = ipc::call(&home, &Request::Settings).await?;
+            match s.quiet_until > now() {
+                true => println!("Quiet mode is on for {} more min.", ((s.quiet_until - now()) as u64).div_ceil(60_000)),
+                false => println!("Quiet mode is off. Turn it on with: kinwire quiet 2h"),
+            }
+        }
+        Cmd::Quiet { time: Some(time), agent } => {
+            let minutes = if time == "off" { None } else { Some(length(&time)?) };
+            let done: String = ipc::call(&home, &Request::Quiet { session: agent, minutes }).await?;
+            println!("Done: {done}. Messages marked urgent by people and leads still get through.");
+        }
+        Cmd::Forget { all, older_than, with, room } => {
+            let (what, words) = match (all, older_than, with, room) {
+                (true, ..) => (Forget::All, "all messages".to_string()),
+                (_, Some(days), ..) => (Forget::OlderThan { days }, format!("messages older than {days} days")),
+                (_, _, Some(computer), _) => (Forget::With { computer: computer.clone() }, format!("messages with {computer}")),
+                (_, _, _, Some(name)) => (Forget::Room { name: name.clone() }, format!("messages in #{name}")),
+                _ => unreachable!(),
+            };
+            println!("This deletes {words} from this computer. The other side keeps its own copy, and messages on their way stay.");
+            if !confirm("It cannot be undone. Delete them?")? {
+                println!("Nothing was deleted.");
+                return Ok(());
+            }
+            let count: usize = ipc::call(&home, &Request::Forget { what }).await?;
+            println!("Deleted {count}.");
+        }
+        Cmd::Set { name: Some(name), value: Some(value), room: Some(room) } => {
+            let value = Some(value).filter(|v| v != "default");
+            let words = value.clone().unwrap_or_else(|| "as everywhere else".into());
+            ask(Request::ConfigureRoom { room: room.clone(), key: name.clone(), value }).await?;
+            println!("{name} in #{room} is now {words}.");
+        }
+        Cmd::Set { name: Some(name), value: Some(value), room: None } => {
             if name == "network" {
                 bail!("use: kinwire network {value}");
             }
-            if !matches!(name.as_str(), "locks" | "lock-minutes" | "level" | "coauthor" | "coauthor-hours") {
+            if !matches!(name.as_str(), "locks" | "lock-minutes" | "lock-scope" | "level" | "coauthor" | "coauthor-hours" | "receipts" | "keep-days") {
                 bail!("there is no setting called {name}; see: kinwire set");
             }
             ask(Request::Configure { key: name.clone(), value: value.clone() }).await?;
@@ -307,15 +388,22 @@ async fn run(command: Cmd) -> Result<()> {
                 hooks(&home, value != "off").await?;
             }
         }
-        Cmd::Set { name: Some(name), value: None } => bail!("say what {name} should be: kinwire set {name} <value>"),
+        Cmd::Set { name: Some(name), value: None, .. } => bail!("say what {name} should be: kinwire set {name} <value>"),
         Cmd::Set { name: None, .. } => {
             let s: Settings = ipc::call(&home, &Request::Settings).await?;
             println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
             println!("lock-minutes    {:<10} how long a file stays locked after an edit", s.lock_minutes);
+            println!("lock-scope      {:10} project (locks count everywhere) or branch (only on the same git branch)", s.lock_scope);
+            println!("receipts        {:10} on or off: tell senders when their message was read", if s.receipts { "on" } else { "off" });
+            println!("keep-days       {:<10} how long messages are kept here", s.keep_days);
             println!("level           {:10} lead, member or helper: what new sessions here start as", s.level.name());
             println!("coauthor        {:10} off, helped or everyone; see: kinwire coauthor list", s.coauthor);
             println!("coauthor-hours  {:<10} how far back help counts", s.coauthor_hours);
             println!("network         {:10} change with: kinwire network <mode>", s.network);
+            let all: Overview = ipc::call(&home, &Request::Overview).await?;
+            for (room, key, value) in all.room_settings {
+                println!("in #{room}: {key} {value}");
+            }
         }
         Cmd::Room(RoomCmd::List) => rooms(&home).await?,
         Cmd::Room(RoomCmd::Add { name, folder }) => {
@@ -400,8 +488,7 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Log { limit } => {
             let letters: ipc::Letters = ipc::call(&home, &Request::Log { limit }).await?;
             for l in letters {
-                let note = if l.note.is_empty() { String::new() } else { format!(": {}", l.note) };
-                println!("[{}{note}] to {}\n{}\n", l.state, l.to, mcp::show(&l));
+                println!("[{}] to {}\n{}\n", mcp::fate(&l), l.to, mcp::show(&l));
             }
         }
         Cmd::Network { mode } => {
@@ -580,6 +667,65 @@ struct EditInput {
 struct EditTarget {
     #[serde(alias = "notebook_path")]
     file_path: String,
+}
+
+#[derive(Deserialize)]
+struct SeenInput {
+    session_id: String,
+    cwd: PathBuf,
+    transcript_path: Option<PathBuf>,
+    prompt: Option<String>,
+}
+
+/// A message counts as read once it stands in the conversation: in what was just submitted, or in what is written down of it.
+async fn seen(home: &Home) -> Result<()> {
+    let input: SeenInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
+    let mark = "[kinwire message ";
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: None,
+    };
+    let ids: Vec<String> = match input.prompt {
+        Some(prompt) => prompt
+            .split(mark)
+            .skip(1)
+            .filter_map(|rest| rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').next())
+            .filter(|id| kinwire::wire::valid_id(id))
+            .map(String::from)
+            .collect(),
+        None if ipc::running(home).await => {
+            let waiting: Vec<String> = ipc::call(home, &Request::Unread { caller: caller.clone() }).await?;
+            let Some(path) = input.transcript_path.filter(|_| !waiting.is_empty()) else { return Ok(()) };
+            let mut file = std::fs::File::open(path)?;
+            let length = file.metadata()?.len();
+            file.seek(SeekFrom::Start(length.saturating_sub(16 * 1024 * 1024)))?;
+            let mut text = Vec::new();
+            file.read_to_end(&mut text)?;
+            let text = String::from_utf8_lossy(&text);
+            waiting.into_iter().filter(|id| text.contains(&format!("{mark}{id}"))).collect()
+        }
+        None => Vec::new(),
+    };
+    if !ids.is_empty() && ipc::running(home).await {
+        let request = Request::MarkRead { caller, ids };
+        tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
+    }
+    Ok(())
+}
+
+/// `30m`, `2h` or `1d` in minutes.
+fn length(text: &str) -> Result<u64> {
+    let (number, unit) = text.split_at(text.trim_end_matches(char::is_alphabetic).len());
+    let number: u64 = number.parse().map_err(|_| anyhow::anyhow!("say how long, such as 30m, 2h or 1d"))?;
+    Ok(number
+        * match unit {
+            "" | "m" | "min" => 1,
+            "h" => 60,
+            "d" => 24 * 60,
+            _ => bail!("say how long, such as 30m, 2h or 1d"),
+        })
 }
 
 /// Lets the edit through whenever it cannot find out, so that kinwire never stops work on its own account.

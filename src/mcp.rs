@@ -29,12 +29,18 @@ struct SendInput {
     to: Option<String>,
     /// The id of the message this answers.
     reply_to: Option<String>,
+    /// Gets through quiet mode. Only leads may set it, and only for what cannot wait.
+    #[serde(default)]
+    urgent: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct InboxInput {
     /// How many of the newest messages to show, up to 50. Default 10.
     limit: Option<u32>,
+    /// Show what this session sent instead, and whether it was read.
+    #[serde(default)]
+    sent: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -128,8 +134,31 @@ pub fn had_before(taken: &Taken) -> Option<String> {
     })
 }
 
+/// What became of a message.
+pub fn fate(l: &Letter) -> String {
+    if l.read_at > 0 {
+        let by = match l.readers.as_str() {
+            "" => String::new(),
+            names => format!(" by {}", names.replace("human", "a person")),
+        };
+        return format!("read{by} {}", ago(l.read_at));
+    }
+    match l.state.as_str() {
+        "queued" => "waits until that computer is connected".into(),
+        "stored" if !l.note.is_empty() => format!("there, {}", l.note),
+        "stored" | "waiting" => "there, waits for the session".into(),
+        "refused" => format!("refused: {}", l.note),
+        _ => "delivered, not read yet".into(),
+    }
+}
+
 pub fn show(letter: &Letter) -> String {
-    let person = letter.person.as_ref().map(|p| format!(" (another person: {p})")).unwrap_or_default();
+    let person = match (&letter.human, &letter.person) {
+        (Some(name), Some(_)) => format!(" (typed by another person: {name})"),
+        (Some(name), None) => format!(" (typed by your user, {name})"),
+        (None, Some(name)) => format!(" (another person: {name})"),
+        (None, None) => String::new(),
+    };
     let room = letter.room.as_ref().map(|r| format!(", room #{r}")).unwrap_or_default();
     let reply = letter.reply_to.as_ref().map(|r| format!(", answers {r}")).unwrap_or_default();
     let body = letter.text.lines().map(|l| format!("  | {l}")).collect::<Vec<_>>().join("\n");
@@ -162,6 +191,9 @@ impl Server {
         if !who.me.wakes {
             out.push_str(" Messages cannot wake this session; read them with `inbox`.");
         }
+        if who.me.quiet_until > now() {
+            write!(out, " Quiet mode is on for {} more min; messages wait until then.", ((who.me.quiet_until - now()) as u64).div_ceil(60_000))?;
+        }
         if who.agents.is_empty() {
             out.push_str("\nNo other agents are online.");
         }
@@ -174,6 +206,9 @@ impl Server {
             if let Some(room) = &seen.agent.room {
                 write!(out, ", #{room}")?;
             }
+            if seen.agent.quiet {
+                out.push_str(", quiet for now");
+            }
             if let Some(text) = &seen.agent.working_on {
                 write!(out, ", says: \"{text}\"")?;
             }
@@ -181,11 +216,17 @@ impl Server {
                 write!(out, ", files: {}{}", seen.agent.files.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if seen.agent.files.len() > 8 { ", and more" } else { "" })?;
             }
         }
+        let people = who.people.iter().map(|(address, name)| match name {
+            Some(name) => format!("{address} ({name})"),
+            None => format!("{address} (your user)"),
+        });
+        write!(out, "\nPeople, who read when they look at kinwire: {}", people.collect::<Vec<_>>().join(", "))?;
         if !who.locks.is_empty() {
             out.push_str("\nLocked files in this room:");
         }
         for l in who.locks.iter().take(40) {
-            write!(out, "\n- {} by {}, {}", l.path, l.holder, left(l))?;
+            let branch = l.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default();
+            write!(out, "\n- {}{branch} by {}, {}", l.path, l.holder, left(l))?;
         }
         if who.locks.len() > 40 {
             write!(out, "\n- and {} more", who.locks.len() - 40)?;
@@ -197,12 +238,12 @@ impl Server {
     }
 
     #[tool(
-        description = "Send a message to an agent on another computer, to everyone in this session's room, or as a reply. The text leaves this computer and may be read by another person. `Delivered` means it reached the session, not that it was read.",
+        description = "Send a message to an agent on another computer, to everyone in this session's room, to a person (`human@computer`), or as a reply. The text leaves this computer and may be read by another person. `Delivered` means it reached the session, not that it was read.",
         annotations(open_world_hint = true)
     )]
     async fn send(&self, Parameters(input): Parameters<SendInput>) -> Result<CallToolResult, ErrorData> {
         let request =
-            Request::Send { caller: self.caller.clone(), to: input.to, text: input.text, reply_to: input.reply_to };
+            Request::Send { caller: self.caller.clone(), to: input.to, text: input.text, reply_to: input.reply_to, urgent: input.urgent };
         match self.ask::<ipc::Receipts>(request).await {
             Err(error) => said(Err(error)),
             Ok(receipts) => {
@@ -214,13 +255,15 @@ impl Server {
     }
 
     #[tool(
-        description = "Read this session's recent messages again, oldest first. New messages arrive on their own, so there is no need to poll this.",
+        description = "Read this session's recent messages again, oldest first. With `sent`, see what it wrote and whether that was read. New messages arrive on their own, so there is no need to poll this.",
         annotations(read_only_hint = true)
     )]
     async fn inbox(&self, Parameters(input): Parameters<InboxInput>) -> Result<CallToolResult, ErrorData> {
-        let request = Request::Inbox { caller: self.caller.clone(), limit: input.limit.unwrap_or(10) };
+        let request = Request::Inbox { caller: self.caller.clone(), limit: input.limit.unwrap_or(10), sent: input.sent };
         said(self.ask::<ipc::Letters>(request).await.map(|letters| match letters.is_empty() {
+            true if input.sent => "This session has sent nothing yet.".into(),
             true => "The inbox is empty.".into(),
+            false if input.sent => letters.iter().map(|l| format!("{} to {}, {}: {}", l.id, l.to, ago(l.sent_at), fate(l))).collect::<Vec<_>>().join("\n"),
             false => letters.iter().map(show).collect::<Vec<_>>().join("\n\n"),
         }))
     }
