@@ -148,6 +148,14 @@ pub(crate) async fn ask(conn: &Connection, frame: &Frame) -> Result<Answer> {
     .context("no answer in time")?
 }
 
+/// Waits before the next try, and longer each time nothing happened meanwhile.
+async fn rest(link: &Link, pause: Duration) -> Duration {
+    match timeout(pause, link.wake.notified()).await {
+        Ok(()) => pause,
+        Err(_) => (pause * 2).min(LONGEST_PAUSE),
+    }
+}
+
 fn path_of(conn: &Connection) -> Option<(String, Duration)> {
     let paths = conn.paths();
     let path = paths.iter().find(|p| p.is_selected())?;
@@ -188,7 +196,7 @@ impl Node {
         if self.id().as_bytes() > link.peer.as_bytes() {
             let _ = timeout(Duration::from_millis(800), link.wake.notified()).await;
         }
-        while !link.closed.load(Ordering::Relaxed) && !self.0.endpoint.is_closed() {
+        'link: while !link.closed.load(Ordering::Relaxed) && !self.0.endpoint.is_closed() {
             let Some(peer) = self.known(link.peer) else { return };
             if peer.paused {
                 link.wake.notified().await;
@@ -196,19 +204,28 @@ impl Node {
             }
             let Some(conn) = link.live() else {
                 *lock(&link.agents) = None;
-                tokio::select! {
-                    dialled = timeout(DIAL_WAIT, self.0.endpoint.connect(peer.addr.clone(), MAIN)) => match dialled {
-                        Ok(Ok(conn)) => {
-                            self.adopt(&link, conn);
-                            continue;
+                let mut dial = std::pin::pin!(timeout(DIAL_WAIT, self.0.endpoint.connect(peer.addr.clone(), MAIN)));
+                // Being woken is no reason to give up a call that is on its way, unless it is no longer wanted.
+                let dialled = loop {
+                    tokio::select! {
+                        dialled = &mut dial => break dialled,
+                        _ = link.wake.notified() => {
+                            let unwanted = link.closed.load(Ordering::Relaxed) || self.known(link.peer).is_none_or(|p| p.paused);
+                            if unwanted || link.live().is_some() {
+                                continue 'link;
+                            }
                         }
-                        Ok(Err(error)) => tracing::debug!("{}: {error:#}", peer.name),
-                        Err(_) => tracing::debug!("{}: no answer", peer.name),
-                    },
-                    _ = link.wake.notified() => if link.live().is_some() { continue },
+                    }
+                };
+                match dialled {
+                    Ok(Ok(conn)) => {
+                        self.adopt(&link, conn);
+                        continue;
+                    }
+                    Ok(Err(error)) => tracing::debug!("{}: {error:#}", peer.name),
+                    Err(_) => tracing::debug!("{}: no answer", peer.name),
                 }
-                let _ = timeout(pause, link.wake.notified()).await;
-                pause = (pause * 2).min(LONGEST_PAUSE);
+                pause = rest(&link, pause).await;
                 continue;
             };
             match self.work(&link, &peer, &conn).await {
@@ -228,8 +245,7 @@ impl Node {
                     }
                     tracing::debug!("{}: {error:#}", peer.name);
                     conn.close(VarInt::from_u32(0), b"starting over");
-                    let _ = timeout(pause, link.wake.notified()).await;
-                    pause = (pause * 2).min(LONGEST_PAUSE);
+                    pause = rest(&link, pause).await;
                 }
             }
         }

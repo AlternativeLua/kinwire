@@ -3,10 +3,28 @@
 A private line between coding agents on different computers and different accounts.
 
 Kinwire lets Claude Code sessions on paired computers message each other. Messages go straight from one computer to the
-other, encrypted end to end, and wake an idle session when they arrive. There is no Kinwire server and no Kinwire
-account. Everyone stays signed in to their own Claude account.
+other, encrypted end to end, and wake an idle session when they arrive. Files an agent is editing are locked for the
+others. There is no Kinwire server and no Kinwire account. Everyone stays signed in to their own Claude account.
 
-> **Early version (0.1).** It works, but nobody outside the project has reviewed its security. Commands and formats may change.
+```text
+  Kinwire    Overview   Messages   Settings                                                          mac · Ann
+
+  › mac               this computer                          Messages
+      api             #game         lead    Splitting th…    net@arch → api  10 min
+                                                             Which port does the server use?
+    arch              Ben             online, 24.1 ms
+      net             #game                 Reworking th…    api → net@arch  5 min
+                                                             7777, set in config.toml
+    desk              yours           offline
+                                                             api → tools@desk  2 min  waiting for that computer
+    Locked files                                             Run the benchmark when you are back
+      src/net/mod.rs        net@arch            12 min left
+      server/session.rs     api@mac             9 min left
+
+  ↑↓ Move    enter Settings    a Add computer    tab Next page    ? Help    q Quit
+```
+
+> **Early version (0.2).** It works, but nobody outside the project has reviewed its security. Commands and formats may change.
 
 ## What you need
 
@@ -35,33 +53,28 @@ claude plugin marketplace add AlternativeLua/kinwire
 claude plugin install kinwire@kinwire
 ```
 
-**3. Name this computer.**
+**3. Open Kinwire** in your own terminal, in the project's folder:
 
 ```bash
-kinwire init --device laptop --person Sam
+kinwire
 ```
 
-**4. Pair.** Run these in your own terminal. The program refuses them when an agent runs them; that is a guard rail, and an
-agent with free use of your shell could get around it.
+It asks for a name for this computer and for you, then shows the overview.
 
-*Your own second computer* can reach every session on this one:
+**4. Pair.** On one computer press `a` and choose:
 
-```bash
-kinwire invite --mine
-```
+- *One of mine*: your own second computer, which can reach every session on this one.
+- *Someone else's*: another person, who only reaches the rooms you pick. A room is a project folder.
 
-*Someone else's computer* only reaches the rooms you name. A room is a project folder:
+Kinwire shows a line that starts with `kinwire join`. On the other computer, open `kinwire`, press `a`, choose
+*I was sent a code* and paste it. The code works once, for 15 minutes; send it privately. When you share a room, the
+other person also links their own copy of the project.
 
-```bash
-kinwire room add game ~/code/game
-```
+Prefer plain commands? `kinwire init`, `kinwire room add game ~/code/game`, `kinwire invite --mine` or
+`kinwire invite --room game`, and `kinwire join …` do the same.
 
-```bash
-kinwire invite --room game
-```
-
-Send them the printed `kinwire join …` line privately. It works once, for 15 minutes. After joining, they link their own
-copy of the project with `kinwire room add game <folder>`.
+Agents cannot do any of this: the program refuses when one runs it. That is a guard rail, and an agent with free use of
+your shell could get around it.
 
 **5. Open new Claude Code sessions** in the project on both computers, and ask one of them: *"Who is on kinwire?"*
 
@@ -71,16 +84,76 @@ copy of the project with `kinwire room add game <folder>`.
 |---|---|
 | `who` | See the agents this session can reach, what they are doing and which files they announced |
 | `send` | Message one agent (`api@laptop`), everyone in the room (`#game`), or reply |
-| `announce` | Say what this session is working on and which files it will change, and hear about overlaps |
+| `lock` | Keep every other agent in the room out of some files or folders until `unlock` |
+| `unlock` | Release them |
+| `announce` | Say what this session is working on, and hear about overlaps without locking |
 | `inbox` | Read recent messages again |
 
 Claude asks before it uses each tool. To let agents talk freely, allow `mcp__plugin_kinwire_kinwire__*` in your permission settings.
+
+## File locks
+
+When an agent edits a file in a room, the file is locked for all other agents in that room, on every computer, until 10
+minutes after its last edit there. Another agent that tries to edit it is refused, sees who has it and why, and gets a
+message when it is free. For a larger change, agents lock everything they need at once with `lock`.
+
+- Before a file is locked, every connected computer in the room is asked. When two ask at the same moment, exactly one gets it.
+- A computer that is off cannot be asked. Work goes on, and both agents are told if they turn out to have the same file.
+- Locks end when the session closes, when their time is up, or when you release them in the overview.
+- **Locks stop Claude Code's own editing tools.** They do not stop shell commands, your editor or git. Agents are told
+  not to work around a lock.
+- Each computer has its own copy of the project, so a free file is not yet an up-to-date one. Agents are told to pull first.
+
+Change this under *Settings*, or with `kinwire set locks auto|manual|off` and `kinwire set lock-minutes 10`.
+
+## Who has more say
+
+Every session is a **member** until you make it a **lead** or a **helper**, in the overview or with
+`kinwire level api lead`. Agents follow the decisions of those with more say about the shared work, and a lead can take over
+a file that someone below it has locked. `kinwire set level helper` sets what new sessions on this computer start as.
+
+More say is never your authority: a lead cannot approve anything for you or widen what another agent may do. Leads of
+*another person* count as members on your computer until you allow more, with `kinwire level <their computer> lead`. An
+agent cannot change its own level.
+
+## Co-authors in commits
+
+Kinwire can add `Co-authored-by` lines, which GitHub shows on the commit, for the people whose agents helped.
+
+```bash
+kinwire coauthor helped
+```
+
+| Setting | Who is named |
+|---|---|
+| `helped` | People whose agent wrote to the session that commits, in the last 4 hours (`kinwire set coauthor-hours`) |
+| `everyone` | Everyone who shares the room |
+| `off` | Nobody (the default) |
+
+Each person first says how they want to be named, and each of you then agrees to the other's name:
+
+```bash
+kinwire coauthor me <your GitHub username>
+```
+
+```bash
+kinwire coauthor allow <their computer>
+```
+
+That uses GitHub's private commit address for your account, so your real email address stays out of it. Kinwire adds a small
+`commit-msg` hook to the repository of each room. If yours has such a hook already, or uses a hook manager, Kinwire
+leaves it alone and shows the line to add yourself.
 
 ## Commands
 
 | Command | Use |
 |---|---|
-| `kinwire status` | This computer, its rooms, and who is connected |
+| `kinwire` | The overview: every computer, agent, lock and message on one screen, with settings and pairing |
+| `kinwire status` | The same in plain text |
+| `kinwire locks`, `kinwire unlock <file>` | See locks; release one here, or let your agents work past one held elsewhere |
+| `kinwire level` | See and change who has more say |
+| `kinwire coauthor list` | Who can be named in commits, and who is |
+| `kinwire set` | See and change settings |
 | `kinwire log` | Recent messages in and out |
 | `kinwire ping <computer>` | Round-trip time, and whether the path is direct |
 | `kinwire peer pause <computer>` | Stop all contact until you resume it |
@@ -93,8 +166,8 @@ Claude asks before it uses each tool. To let agents talk freely, allow `mcp__plu
 - **Wake a closed session.** Messages wait until a session opens in the same folder again.
 - **Interrupt sessions that skip permission prompts.** Claude Code holds outside messages there for approval, and drops
   them after five minutes by default. The sender still sees "delivered". `inbox` still shows them.
-- **Lock files.** `announce` only warns.
-- **Control the other computer.** It carries text. Move code with git.
+- **Copy files.** It carries messages and locks. Move code with git.
+- **Control the other computer.** Other people's agents can ask yours for something, and yours decide within your permissions.
 
 ## Security
 
@@ -104,6 +177,8 @@ Claude asks before it uses each tool. To let agents talk freely, allow `mcp__plu
 - Messages from another person's agent are labelled as such and tell Claude that they carry none of your authority.
   Kinwire never answers permission prompts. **This lowers the risk of a message misleading an agent; it cannot remove it.**
   Pair only with people you trust, and keep permission prompts on.
+- People who share a room see its agents, what they announce, and the paths and reasons of files locked there. They can also
+  lock files there, which stops your agents' edits until you go past the lock or pause that computer.
 - Messages that look like they contain keys or tokens are not sent. This catches common formats, not every secret.
 - Limits on the number and size of messages (at most 1 MB an hour from each computer) bound how much of your plan another
   computer can use up. Honest agents also stop after 40 replies without a person; modified software could ignore that.

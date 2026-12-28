@@ -296,10 +296,10 @@ fn overview_items(d: &Overview, look: Look, width: usize) -> Vec<Item> {
             (_, _, Some(problem)) => (format!("offline, {problem}"), look.warn()),
             _ => ("offline".into(), QUIET),
         };
-        let state = fit(&state, width.saturating_sub(18 + 16));
+        let state = fit(&state, width.saturating_sub(18 + 14));
         items.push((
             Some(Row::Computer(p.name.clone())),
-            Line::from(vec![strong(column(&p.name, 18)), quiet(column(&whose, 16)), Span::styled(state, style)]),
+            Line::from(vec![strong(column(&p.name, 18)), quiet(column(&whose, 14)), Span::styled(state, style)]),
         ));
         items.extend(agents(&p.name));
     }
@@ -424,7 +424,7 @@ fn settings(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
     add(Some("Agents"), Set::Level, "New sessions start as", s.level.name().into(), true);
     add(None, Set::Locks, "File locks", locks_name(&s.locks).into(), true);
     add(None, Set::LockMinutes, "Locked after an edit for", format!("{} min", s.lock_minutes), true);
-    add(Some("Co-authors in commits"), Set::Coauthor, "Name", coauthor_name(&s.coauthor).into(), true);
+    add(Some("Co-authors in commits"), Set::Coauthor, "Who is named", coauthor_name(&s.coauthor).into(), true);
     add(None, Set::CoauthorHours, "Help counts for", format!("{} h", s.coauthor_hours), true);
     add(None, Set::Me, "Others name me as", me_name(s), false);
     for c in &d.credits {
@@ -466,7 +466,7 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     // Follows the cursor when a small window cannot show the whole form.
     let scroll = cursor.map_or(scroll, |(_, y): (u16, u16)| y.saturating_sub(shown.saturating_sub(1))).min(furthest);
     frame.render_widget(Clear, area);
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(QUIET).title(Line::from(vec![plain(" "), strong(title), plain(" ")]));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(QUIET).title(Span::styled(format!(" {title} "), STRONG.remove_modifier(Modifier::DIM)));
     frame.render_widget(block, area);
     let body = area.inner(Margin::new(3, 2));
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);

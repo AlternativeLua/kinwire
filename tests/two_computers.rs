@@ -554,3 +554,28 @@ async fn an_older_database_is_carried_over() {
     assert_eq!(node.device().unwrap(), "mac");
     assert!(node.log(10).unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_agent_does_not_keep_computers_apart() {
+    let (a, mut b) = friends().await;
+    let ann = a.open("game");
+    let ben = b.open("game");
+    until("connected", || !a.sees(&ann).is_empty()).await;
+    b.node.stop().await;
+    until("gone", || a.sees(&ann).is_empty()).await;
+    let busy = |n: usize| drop(a.node.announce(&ann.caller, Some(format!("step {n}")), None, None).unwrap());
+    for n in 0..40 {
+        busy(n);
+        sleep(Duration::from_millis(10)).await;
+    }
+    drop(ben);
+    b.restart().await;
+    let ben = b.open("game");
+    let start = std::time::Instant::now();
+    while a.sees(&ann).is_empty() || b.sees(&ben).is_empty() {
+        busy(0);
+        drop(b.node.announce(&ben.caller, Some("me too".into()), None, None).unwrap());
+        assert!(start.elapsed() < Duration::from_secs(4), "still apart");
+        sleep(Duration::from_millis(1)).await;
+    }
+}
