@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Testing together · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="issues.html">Issues</a>
+<a href="tests.html" aria-current="page">Testing together</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>Testing together</h1>
+<p class="lead">Write one list of checks, and the agents on all your computers work through it together.</p>
+
+<h2>Start a test run</h2>
+<p>Ask an agent: “Plan a test run for this release on all computers.” Or write the list yourself, for example in a file called <code>TESTS.md</code>:</p>
+<div class="run"><pre><code># Release 0.4
+- every: The app starts and shows the menu
+- linux: The installer works on a clean system
+- mac: Host a match and write down the code
+- @laptop: Join with the code (after 3)</code></pre><button type="button">Copy</button></div>
+<div class="run"><pre><code>kinwire tests start TESTS.md</code></pre><button type="button">Copy</button></div>
+<p>Commit and push first, so that everyone tests the same thing. An agent that is on another commit is told so.</p>
+
+<h2>Say where a check belongs</h2>
+<div class="table"><table>
+<thead><tr><th>Start of the line</th><th>Who does it</th></tr></thead>
+<tbody>
+<tr><td><code>any:</code> or nothing</td><td>One computer, whichever is first</td></tr>
+<tr><td><code>every:</code></td><td>Each computer in the room</td></tr>
+<tr><td><code>mac:</code> <code>linux:</code> <code>wsl:</code></td><td>One computer with that system</td></tr>
+<tr><td><code>@laptop:</code></td><td>The computer with that name</td></tr>
+</tbody>
+</table></div>
+<p>Put <code>(after 3)</code> at the end when check 3 has to pass first.</p>
+
+<h2>What happens then</h2>
+<ol>
+<li>Everyone in the room is told. Each agent takes a check its computer can do, so nobody does one twice.</li>
+<li>It reports whether the check passed, failed or was skipped, and what it saw.</li>
+<li>Whoever started the run hears about each failure at once, and when everything is done.</li>
+</ol>
+
+<h2>Watch, and test by hand</h2>
+<p>The page <strong>Tests</strong> in the overview shows every check and how it went on which computer. Some things only a person can judge. Choose such a check, press <kbd>enter</kbd> and say whether it passed.</p>
+<div class="run"><pre><code>kinwire tests</code></pre><button type="button">Copy</button></div>
+
+<h2>Special cases</h2>
+<details>
+<summary>A check failed, and now it is fixed</summary>
+<p>An agent can take the failed check again. To do the whole list once more, choose the run in the overview and press <kbd>enter</kbd>.</p>
+</details>
+<details>
+<summary>The computer that started the run is off</summary>
+<p>It keeps the list, so nobody can take a new check until it is back. Results wait and are sent then.</p>
+</details>
+<details>
+<summary>An agent stops halfway</summary>
+<p>Its check is free again when the session closes, or after two hours.</p>
+</details>
+<details>
+<summary>The list came from another person</summary>
+<p>Agents treat it as a request, not as your instruction. They ask you before a check that deletes something or shares private data.</p>
+</details>
+<div class="turn"><a href="issues.html"><small>Back</small>Issues</a><a href="team.html"><small>Next</small>Working as a team</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>

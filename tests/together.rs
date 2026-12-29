@@ -351,18 +351,18 @@ async fn everyone_sees_what_an_agent_does_and_waits_for() {
     a.node.before_edit(&caller, &file).await.unwrap();
     let (caller, file) = edit(&ben, "src/net.rs");
     assert_eq!(b.node.before_edit(&caller, &file).await.unwrap().blocked.len(), 1);
-    shows("waits", Some("Editing src/net.rs"), Some("src/net.rs (game@mac)")).await;
+    shows("waits", Some("Editing src/ui.rs"), Some("src/net.rs (game@mac)")).await;
     a.node.unlock_files(&ann.caller, None).unwrap();
-    shows("works", Some("Editing src/net.rs"), None).await;
+    shows("works", Some("Editing src/ui.rs"), None).await;
 
     // Its user has to allow something. A tool that began before that says nothing about it.
     b.node.turned(&ben.caller, Turn::Asks { question: false }).unwrap();
-    shows("waits", Some("Editing src/net.rs"), Some("its user to allow something")).await;
+    shows("waits", Some("Editing src/ui.rs"), Some("its user to allow something")).await;
     b.node.turned(&ben.caller, Turn::Went { began: kinwire::wire::now() - 60_000 }).unwrap();
-    shows("waits", Some("Editing src/net.rs"), Some("its user to allow something")).await;
+    shows("waits", Some("Editing src/ui.rs"), Some("its user to allow something")).await;
     tokio::time::sleep(Duration::from_millis(5)).await;
     b.node.turned(&ben.caller, Turn::Went { began: kinwire::wire::now() }).unwrap();
-    shows("works", Some("Editing src/net.rs"), None).await;
+    shows("works", Some("Editing src/ui.rs"), None).await;
 
     // An issue says more than a file, and its own words more than an issue.
     b.claim(&ben, "42").await.unwrap();
@@ -374,4 +374,20 @@ async fn everyone_sees_what_an_agent_does_and_waits_for() {
     shows("idle", Some("Netcode"), None).await;
     tokio::time::sleep(Duration::from_millis(2100)).await;
     assert!(status(&a).age_seconds >= 2 && status(&b).age_seconds >= 2, "since when");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_hears_at_once_what_it_can_do_next() {
+    let (a, b, ann, ben) = pair().await;
+    for _ in 0..10 {
+        let run = a.plan(&ann, &["every: Starts", "@arch: Joins (after 1)", "@arch: Leaves (after 2)"]).await.unwrap().run.id;
+        until("it is there", || b.node.runs().unwrap().iter().any(|v| v.run.id == run)).await;
+        a.report(&ann, 1, "pass", "").await.unwrap();
+        let next = b.report(&ben, 1, "pass", "").await.unwrap();
+        assert!(next.contains("can still do: 2."), "{next}");
+        let next = b.report(&ben, 2, "pass", "").await.unwrap();
+        assert!(next.contains("can still do: 3."), "{next}");
+        a.node.remove_run(&run).unwrap();
+        until("it is gone", || b.node.runs().unwrap().is_empty()).await;
+    }
 }

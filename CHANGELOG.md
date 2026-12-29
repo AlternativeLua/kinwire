@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+### Features
+- Agents claim GitHub issues before they start on them, so two never do the same one, on any computer. The ones that suit an agent come first.
+- Test runs: one list of checks that agents on all computers work through together, with checks for every computer, for one system or for one computer, in the right order.
+- Live status: each agent has one line that says what it is doing, what it is waiting for, and since when. It uses nothing of your Claude plan.
+- Two new pages in the overview, Issues and Tests, and the commands `kinwire issues` and `kinwire tests`. People can hand out issues and do checks themselves.
+
+### Improvements
+- The overview uses its whole width for the agents, with the latest messages below.
+- `kinwire status` shows what the agents are doing.
+
 ## 0.3.3
 
 ### Fixes

@@ -640,36 +640,42 @@ impl Node {
     pub async fn before_edit(&self, caller: &Caller, file: &str) -> Result<Taken> {
         let Some(mut place) = self.lock_place(caller)? else { return Ok(Taken::default()) };
         self.keep_issues(&place.session)?;
-        let mode = self.lock_mode(&place.room)?;
-        if mode == Mode::Off {
-            return Ok(Taken::default());
-        }
-        self.hear_first(&place.room).await?;
         // A file outside the project, or one with a name that cannot be shared, is nobody else's concern.
         let Ok(path) = lockable(file, &place) else { return Ok(Taken::default()) };
-        (place.branch, place.tree) = self.branch_for(&place, file)?;
-        self.edits(&place.session, &path);
-        if mode == Mode::Auto {
-            let taken = self.take(&place, vec![path], None, self.auto_minutes(&place.room)?, How::Edit).await;
-            self.status_changed();
-            return taken;
+        let mode = self.lock_mode(&place.room)?;
+        if mode != Mode::Off {
+            self.hear_first(&place.room).await?;
+            (place.branch, place.tree) = self.branch_for(&place, file)?;
         }
+        let taken = match mode {
+            Mode::Auto => self.take(&place, vec![path.clone()], None, self.auto_minutes(&place.room)?, How::Edit).await?,
+            Mode::Manual => self.pass_by(&place, &path).await?,
+            Mode::Off => Taken::default(),
+        };
+        if taken.blocked.is_empty() {
+            self.edits(&place.session, &path);
+        }
+        self.status_changed();
+        Ok(taken)
+    }
+
+    /// An edit where only locks by name count: it takes no new one, but keeps to those of others.
+    async fn pass_by(&self, place: &Place, path: &str) -> Result<Taken> {
         let peers = lock(&self.0.store).peers()?;
         let (clashes, own) = {
             let mut table = lock(&self.0.locks);
             table.expire();
-            let clashes = table.against(&place.spot(), &path, &place.session, None, &peers);
+            let clashes = table.against(&place.spot(), path, &place.session, None, &peers);
             if !clashes.is_empty() {
-                table.wait_for(&place.session, &place.spot(), &path, holder_of(&clashes));
+                table.wait_for(&place.session, &place.spot(), path, holder_of(&clashes));
             }
-            let own = table.held.iter().any(|h| place.has(h) && covers(&h.path, &path));
+            let own = table.held.iter().any(|h| place.has(h) && covers(&h.path, path));
             (clashes, own)
         };
         if own {
-            return self.take(&place, vec![path], None, 1, How::Edit).await;
+            return self.take(place, vec![path.into()], None, 1, How::Edit).await;
         }
-        self.status_changed();
-        Ok(Taken { blocked: self.blocks(&place, &path, clashes, &peers)?, ..Taken::default() })
+        Ok(Taken { blocked: self.blocks(place, path, clashes, &peers)?, ..Taken::default() })
     }
 
     async fn take(&self, place: &Place, paths: Vec<String>, why: Option<String>, lease: u64, how: How) -> Result<Taken> {

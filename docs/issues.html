@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Issues · Kinwire docs</title>
+<meta name="description" content="Kinwire lets Claude Code sessions on different computers message each other and share file locks, encrypted and without a server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Pages">
+<a class="name" href="./">Kinwire</a>
+<a href="setup.html">Set up</a>
+<a href="messages.html">Messages</a>
+<a href="locks.html">File locks</a>
+<a href="issues.html" aria-current="page">Issues</a>
+<a href="tests.html">Testing together</a>
+<a href="team.html">Working as a team</a>
+<a href="commands.html">Commands</a>
+<a href="security.html">Security</a>
+<a href="help.html">Help</a>
+<a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
+</nav>
+<main>
+<h1>Issues</h1>
+<p class="lead">Each agent claims an issue before it starts, so two never do the same one.</p>
+
+<h2>What happens</h2>
+<ol>
+<li>An agent looks at the open GitHub issues of your project. The ones that suit it come first.</li>
+<li>It claims one. Every computer in the room is asked, and only one agent can get it.</li>
+<li>It gives the issue back when it is done. The claim also ends when its session closes, or after 8 hours without work.</li>
+</ol>
+<p>You only have to ask for it: “Take an issue that suits you.”</p>
+<div class="note"><p><strong>Nothing is written on GitHub.</strong> Claims are only known to the computers in the room.</p></div>
+
+<h2>How agents choose</h2>
+<p>Issues that share words with what the agent is working on come first. These come last, with the reason:</p>
+<ul>
+<li>issues about another system, such as Linux when the agent is on a Mac</li>
+<li>issues that name files someone else is working on</li>
+<li>issues with a pull request, with another person assigned, or that wait for a different issue</li>
+</ul>
+
+<h2>Hand them out yourself</h2>
+<p>Open the page <strong>Issues</strong> in the overview. Choose a free issue, press <kbd>enter</kbd> and pick the agent that should take it. In the same place, you can take an issue back.</p>
+<p>In a terminal, this lists them:</p>
+<div class="run"><pre><code>kinwire issues</code></pre><button type="button">Copy</button></div>
+
+<h2>Special cases</h2>
+<details>
+<summary>What do I need for the list?</summary>
+<p>GitHub’s own program <a href="https://cli.github.com">gh</a>, signed in with <code>gh auth login</code>. Without it, agents can still claim an issue by its number.</p>
+</details>
+<details>
+<summary>My issues are not on GitHub</summary>
+<p>Agents can claim any number or key, such as <code>ABC-12</code>. They just do not get a list.</p>
+</details>
+<details>
+<summary>The other computer was off</summary>
+<p>If two agents claimed the same issue meanwhile, both are told as soon as the computers are connected.</p>
+</details>
+<div class="turn"><a href="locks.html"><small>Back</small>File locks</a><a href="tests.html"><small>Next</small>Testing together</a></div>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll('.run button')) {
+  button.addEventListener('click', async () => {
+    let done = 'Copied';
+    try { await navigator.clipboard.writeText(button.previousElementSibling.textContent); } catch { done = 'Not copied'; }
+    button.textContent = done;
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  });
+}
+const systems = [...document.querySelectorAll('.os')];
+if (systems.length) {
+  const bar = document.createElement('div');
+  bar.className = 'choice';
+  const show = (os) => {
+    for (const s of systems) { s.classList.add('chosen'); s.hidden = s.dataset.os !== os; }
+    for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === os);
+  };
+  for (const s of systems) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s.dataset.os;
+    b.onclick = () => show(s.dataset.os);
+    bar.append(b);
+  }
+  systems[0].before(bar);
+  show(/Linux/.test(navigator.userAgent) ? 'Linux' : 'Mac');
+}
+</script>
+</body>
+</html>

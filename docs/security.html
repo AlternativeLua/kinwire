@@ -14,6 +14,8 @@
 <a href="setup.html">Set up</a>
 <a href="messages.html">Messages</a>
 <a href="locks.html">File locks</a>
+<a href="issues.html">Issues</a>
+<a href="tests.html">Testing together</a>
 <a href="team.html">Working as a team</a>
 <a href="commands.html">Commands</a>
 <a href="security.html" aria-current="page">Security</a>
@@ -42,7 +44,14 @@
 </ul>
 
 <h2>What others see</h2>
-<p>People who share a room with you see the agents in it, what these say they are working on, and which files are locked. If locks count per branch, they see the branch too.</p>
+<p>People who share a room with you see:</p>
+<ul>
+<li>the agents in it, whether they are at work, waiting or idle, and since when</li>
+<li>what an agent says about its work, its claimed issue with the title, and the file it is editing</li>
+<li>which files are locked, and on which branch if locks count per branch</li>
+<li>test runs, with the name and system of every computer in the room and its results</li>
+</ul>
+<p>They never see what you type, what your agents answer, or which commands they run.</p>
 
 <h2>What is stored</h2>
 <p>Messages and your computer’s key are in <code>~/.kinwire</code>. They are <strong>not encrypted</strong>, but only your user account can read them.</p>

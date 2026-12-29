@@ -204,6 +204,32 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
         assert_eq!(typed(), count, "{prompt}");
     }
 
+    // What Claude Code's hooks say becomes the status, and nothing of what the tool was about gets into it.
+    for (event, more, state, waits_for) in [
+        ("asks", r#""tool_name":"Bash","tool_input":{"command":"cat ~/private"}"#, "waits", Some("its user to allow something")),
+        (
+            "tool",
+            r#""tool_name":"Bash","tool_input":{"command":"cat ~/private"},"tool_response":{},"duration_ms":0"#,
+            "works",
+            None,
+        ),
+        ("asks", r#""tool_name":"AskUserQuestion","tool_input":{"questions":[]}"#, "waits", Some("an answer from its user")),
+        ("idle", r#""message":"Claude is waiting for your input","notification_type":"idle_prompt""#, "idle", None),
+        ("new-in-a-later-plugin", r#""x":1"#, "idle", None),
+    ] {
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        let input = format!(
+            r#"{{"session_id":"s-1","transcript_path":"/x.jsonl","cwd":{:?},"permission_mode":"default",{more}}}"#,
+            project
+        );
+        let out = kinwire(home.path(), &["hook", event], &input);
+        assert!(out.status.success() && out.stdout.is_empty(), "{event}: {out:?}");
+        let all: kinwire::node::Overview = ipc::call(&home, &ipc::Request::Overview).await.unwrap();
+        let status = &all.agents[0].agent.status;
+        assert_eq!((status.state.as_str(), status.waits_for.as_deref()), (state, waits_for), "{event}");
+        assert!(!serde_json::to_string(&all).unwrap().contains("private\""));
+    }
+
     // Ended some other way, it comes back with the next edit.
     ipc::stop(&home).await.unwrap();
     assert!(!ipc::running(&home).await);

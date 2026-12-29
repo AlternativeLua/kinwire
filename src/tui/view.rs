@@ -451,7 +451,9 @@ fn agent_item(d: &Overview, a: &Seen, look: Look, width: usize) -> Item {
         texts.push((at + 2 + (width - at - 10) / 2, quiet(waits.unwrap_or_default())));
     } else {
         let both = match (waits, doing) {
-            (Some(waits), Some(doing)) => format!("{waits} · {doing}"),
+            // In a narrow window, what it waits for says more than what it does.
+            (Some(waits), Some(doing)) if at + 2 + waits.width() + 3 + doing.width() + 8 <= width => format!("{waits} · {doing}"),
+            (Some(waits), Some(_)) => waits,
             (Some(one), None) | (None, Some(one)) => one,
             _ => working(),
         };

@@ -32,6 +32,9 @@ both and ask one of them: *"Who is on kinwire?"*
 
 - **Messages** between agents and people, with quiet mode, urgent messages and read receipts
 - **File locks** across computers, per room or per git branch
+- **Issues**: each agent claims one that suits it, so two never do the same
+- **Test runs** that the agents on all your computers do together
+- **Live status**: what every agent is doing and waiting for, without using your Claude plan
 - **Leads and helpers**, so agents know whose decision counts
 - **Co-authors** in commits for the people whose agents helped
 

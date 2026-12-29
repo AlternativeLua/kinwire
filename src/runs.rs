@@ -685,7 +685,7 @@ impl Node {
                 None => None,
             };
             match answer {
-                Some(Answer::Ok) => {}
+                Some(Answer::Ok) => self.hear_back(&id, number, state).await?,
                 Some(Answer::Refused { reason }) => bail!("{}", guard::one_line(&reason, 200)),
                 _ if state == "running" => {
                     bail!("{keeper} keeps this run and does not answer right now. Try again when it is connected")
@@ -733,7 +733,7 @@ impl Node {
             return Ok(out);
         }
         let mut out = later.unwrap_or_else(|| if state == "free" { "Given back.".into() } else { "Noted.".into() });
-        // The keeper's new list may still be on its way, so this check is left out by hand.
+        // While the keeper does not answer, its list still names this check.
         let now = self.runs()?.into_iter().find(|v| v.run.id == id);
         let next: Vec<String> =
             now.iter().flat_map(|v| v.run.open_here(&agent)).filter(|n| *n != number).map(|n| n.to_string()).collect();
@@ -743,6 +743,22 @@ impl Node {
             None => out.push_str(" There is nothing else for this computer right now."),
         }
         Ok(out)
+    }
+
+    /// Waits until the keeper's new list is here, so that what is said to be next is right.
+    async fn hear_back(&self, id: &str, number: u32, state: &str) -> Result<()> {
+        let written = |v: &RunView| {
+            let check = v.run.checks.get(number as usize - 1);
+            let mine = |m: &Mark| m.computer == v.run.you && m.state == state;
+            check.is_none_or(|c| state == "free" || c.running.iter().chain(&c.results).any(mine))
+        };
+        for _ in 0..40 {
+            if self.runs()?.iter().find(|v| v.run.id == id).is_none_or(written) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
     }
 
     /// Without a name, the one unfinished run.
