@@ -4,8 +4,9 @@ use crate::guard::{self, Limit, MAX_HOPS, Rates};
 use crate::home::Home;
 use crate::locks::{LockView, Table};
 use crate::net::{Link, Network, PeerStatus};
+use crate::runs::{RunView, Runs};
 use crate::store::{Forget, LOCAL, Mail, NewMail, Peer, SavedSession, Store};
-use crate::wire::{Agent, Answer, Credit, Envelope, HUMAN, Invite, Level, MAX_TEXT, new_id, now, valid_id};
+use crate::wire::{Agent, Answer, Credit, Envelope, HUMAN, Invite, Level, MAX_TEXT, Status, Turn, new_id, now, system, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
@@ -25,6 +26,8 @@ const MAX_WAITING: usize = 200;
 const MAX_BATCH: usize = 128 * 1024;
 const MAX_FILES: usize = 20;
 const MAX_NOTICES: usize = 60;
+/// A turn that has shown no sign for this long has probably ended.
+const NO_SIGN_MS: i64 = 30 * 60_000;
 /// Before the time at which the quiet mode that holds a message ends.
 pub const QUIET_NOTE: &str = "quiet until ";
 const SEND_WAIT: Duration = Duration::from_secs(4);
@@ -45,6 +48,8 @@ pub(crate) struct Inner {
     /// Take this one before `sessions` or `store`, never after.
     pub locks: Mutex<Table>,
     pub started: std::time::Instant,
+    /// Likewise, and never together with `locks`.
+    pub runs: Mutex<Runs>,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -69,6 +74,14 @@ pub(crate) struct Session {
     pub working_on: Option<String>,
     pub files: Vec<String>,
     pub level: Level,
+    pub turn: Turn,
+    /// The last sign of life from its hooks.
+    pub sign: i64,
+    /// What it says it waits for.
+    pub waits_for: Option<String>,
+    pub last_file: Option<String>,
+    /// As it was last worked out, and since when it has been so.
+    pub status: (Status, i64),
     /// Kinwire's own news for this session, such as a file that is free again.
     pub notices: Vec<String>,
     pub wake: Arc<Notify>,
@@ -97,6 +110,7 @@ impl Session {
             files: self.files.clone(),
             level: self.level,
             quiet,
+            status: Status { age_seconds: ((now() - self.status.1).max(0) / 1000) as u64, ..self.status.0.clone() },
         }
     }
 }
@@ -122,6 +136,10 @@ pub struct Me {
     /// How locks work in its room: auto, manual or off.
     #[serde(default)]
     pub locks: String,
+    #[serde(default)]
+    pub working_on: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +158,15 @@ pub struct Who {
     pub away: Vec<String>,
     /// In this session's room.
     pub locks: Vec<LockView>,
+    /// The issues agents in this room are on.
+    #[serde(default)]
+    pub claims: Vec<LockView>,
+    /// What this computer runs.
+    #[serde(default)]
+    pub system: String,
+    /// What the other computers run, where they said so.
+    #[serde(default)]
+    pub systems: Vec<(String, String)>,
     /// Where people can be written to, with the name of anyone but the user.
     pub people: Vec<(String, Option<String>)>,
 }
@@ -203,6 +230,10 @@ pub struct Overview {
     pub peers: Vec<PeerStatus>,
     pub rooms: Vec<(String, PathBuf)>,
     pub locks: Vec<LockView>,
+    #[serde(default)]
+    pub claims: Vec<LockView>,
+    #[serde(default)]
+    pub runs: Vec<RunView>,
     pub credits: Vec<CreditView>,
     pub settings: Settings,
     /// The computer that used an invite from here last, and when.
@@ -258,6 +289,7 @@ impl Node {
             rates: Mutex::default(),
             locks: Mutex::default(),
             started: std::time::Instant::now(),
+            runs: Mutex::default(),
             quiet_set: Notify::new(),
             outcomes: broadcast::channel(256).0,
         }));
@@ -280,6 +312,7 @@ impl Node {
             }
         }
         lock(&node.0.locks).load(held, waiting);
+        node.load_runs()?;
         tokio::spawn(node.clone().accept_loop());
         for peer in peers {
             node.open_link(peer.id);
@@ -306,6 +339,10 @@ impl Node {
 
     pub fn device(&self) -> Result<String> {
         Ok(lock(&self.0.store).setting("device")?.unwrap_or_else(|| "this-computer".into()))
+    }
+
+    pub fn system(&self) -> Result<String> {
+        Ok(lock(&self.0.store).setting("system")?.unwrap_or_else(system))
     }
 
     pub fn person(&self) -> Result<String> {
@@ -409,6 +446,11 @@ impl Node {
                     working_on: None,
                     files: Vec::new(),
                     level,
+                    turn: Turn::Idle,
+                    sign: now(),
+                    waits_for: None,
+                    last_file: None,
+                    status: (Status::default(), now()),
                     notices: Vec::new(),
                     wake,
                 });
@@ -427,6 +469,8 @@ impl Node {
         let quiet_until = lock(&self.0.store).quiet(&s.id)?.unwrap_or(0);
         let locks = lock(&self.0.store).room_setting(s.room.as_deref().unwrap_or_default(), "locks")?.unwrap_or_else(|| "auto".into());
         let me = Me {
+            working_on: s.working_on.clone(),
+            files: s.files.clone(),
             name: s.name.clone(),
             device: self.device()?,
             room: s.room.clone(),
@@ -438,6 +482,7 @@ impl Node {
         drop(sessions);
         if let Some((old, new)) = renamed {
             self.move_locks(&old, &new)?;
+            self.move_checks(&old, &new);
         }
         if let Some((id, room)) = left_room {
             self.leave_rooms_but(&id, room.as_deref())?;
@@ -455,6 +500,7 @@ impl Node {
         }
         drop(sessions);
         self.end_locks(session)?;
+        self.end_checks(session)?;
         self.presence_changed();
         Ok(())
     }
@@ -562,9 +608,95 @@ impl Node {
             && !s.notices.contains(&text)
         {
             let full = s.notices.len() + 1 == MAX_NOTICES;
-            s.notices.push(if full { "More happened to your locks than fits here; use the kinwire `who` tool to see them.".into() } else { text });
+            s.notices.push(if full { "More happened than fits here; use the kinwire `who` and `tests` tools to see how things stand.".into() } else { text });
             s.wake.notify_one();
         }
+    }
+
+    /// Works out anew what every session here is busy with. Nothing of this comes from its conversation, and it costs no usage.
+    fn refresh_status(&self) -> bool {
+        let (names, here) = (self.session_names(), self.device().unwrap_or_default());
+        #[derive(Default)]
+        struct Found {
+            check: Option<String>,
+            claim: Option<String>,
+            waits: Option<String>,
+        }
+        let mut found: HashMap<String, Found> = HashMap::new();
+        {
+            let table = lock(&self.0.locks);
+            for id in names.keys() {
+                let waits = table.waits_of(id, &names, &here);
+                let file = waits.first().map(|(path, holder)| {
+                    let more = if waits.len() > 1 { format!(" and {} more", waits.len() - 1) } else { String::new() };
+                    format!("{path}{more}{}", holder.as_ref().map(|h| format!(" ({h})")).unwrap_or_default())
+                });
+                let claim = table.claim_of(id).map(|(name, title)| format!("Issue {name}{}", title.map(|t| format!(": {t}")).unwrap_or_default()));
+                found.insert(id.clone(), Found { check: None, claim, waits: file });
+            }
+        }
+        {
+            let runs = lock(&self.0.runs);
+            for (id, entry) in &mut found {
+                let (busy, turn) = runs.tasks_of(id);
+                (entry.check, entry.waits) = (busy, entry.waits.take().or(turn));
+            }
+        }
+        let mut changed = false;
+        for s in lock(&self.0.sessions).iter_mut() {
+            let Found { check, claim, waits } = found.remove(&s.id).unwrap_or_default();
+            // Some ends are never told, as when the user breaks a turn off.
+            let turn = if s.turn == Turn::Works && now() - s.sign > NO_SIGN_MS { Turn::Idle } else { s.turn };
+            let editing = s.last_file.as_ref().filter(|_| turn != Turn::Idle).map(|f| format!("Editing {f}"));
+            let doing = check.or_else(|| s.working_on.clone()).or(claim).or(editing);
+            let (state, waits_for) = match turn {
+                Turn::Asks { question: true } => ("waits", Some("an answer from its user".to_string())),
+                Turn::Asks { question: false } => ("waits", Some("its user to allow something".into())),
+                Turn::Idle => ("idle", s.waits_for.clone().or(waits)),
+                _ => {
+                    let waits_for = s.waits_for.clone().or(waits);
+                    (if waits_for.is_some() { "waits" } else { "works" }, waits_for)
+                }
+            };
+            let status = Status { state: state.into(), doing, waits_for, age_seconds: 0 };
+            if s.status.0 != status {
+                s.status = (status, now());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn status_changed(&self) {
+        if self.refresh_status() {
+            self.tell_presence();
+        }
+    }
+
+    pub(crate) fn edits(&self, session: &str, path: &str) {
+        if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == session) {
+            (s.last_file, s.sign) = (Some(guard::file_name(path)), now());
+        }
+    }
+
+    /// What a hook of Claude Code says about a session.
+    pub fn turned(&self, caller: &Caller, turn: Turn) -> Result<()> {
+        self.with_session(caller, |s| {
+            let asked = matches!(s.turn, Turn::Asks { .. });
+            match turn {
+                // One tool can finish while another still waits to be allowed.
+                Turn::Went { began } if !asked || began > s.sign => (s.turn, s.sign) = (Turn::Works, now()),
+                Turn::Went { .. } => {}
+                turn => {
+                    if turn == Turn::Works && s.turn == Turn::Idle {
+                        s.last_file = None;
+                    }
+                    (s.turn, s.sign) = (turn, now());
+                }
+            }
+        })?;
+        self.status_changed();
+        Ok(())
     }
 
     pub(crate) fn visible_to(&self, peer: &Peer) -> Vec<Agent> {
@@ -577,19 +709,21 @@ impl Node {
     pub fn who(&self, caller: &Caller) -> Result<Who> {
         let (id, name, room, wakes, level) =
             self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.socket.is_some(), s.level))?;
+        let (working_on, files) = self.with_session(caller, |s| (s.working_on.clone(), s.files.clone()))?;
         let device = self.device()?;
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
             .iter()
             .filter(|s| s.name != name)
             .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public(self.is_quiet(&s.id)) })
             .collect();
-        let mut away = Vec::new();
+        let (mut away, mut systems) = (Vec::new(), Vec::new());
         let mut people = vec![(format!("{HUMAN}@{device}"), None)];
         let peers = lock(&self.0.store).peers()?;
         for peer in peers {
             if !peer.may_use(room.as_deref()) {
                 continue;
             }
+            systems.extend(self.link(peer.id).and_then(|l| l.about().system).map(|s| (peer.name.clone(), s)));
             let trust = lock(&self.0.store).trust(&peer)?.unwrap_or_default();
             match self.link(peer.id).and_then(|l| l.agents()) {
                 Some(list) if !peer.paused => {
@@ -606,8 +740,9 @@ impl Node {
             }
         }
         let locks = self.locks()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
+        let claims = self.claims()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
         let quiet_until = lock(&self.0.store).quiet(&id)?.unwrap_or(0);
-        Ok(Who { me: Me { name, device, room, wakes, level, quiet_until, locks: String::new() }, agents, away, locks, people })
+        Ok(Who { claims, system: self.system()?, systems, me: Me { name, device, room, wakes, level, quiet_until, locks: String::new(), working_on, files }, agents, away, locks, people })
     }
 
     pub fn announce(
@@ -616,6 +751,7 @@ impl Node {
         working_on: Option<String>,
         files: Option<Vec<String>>,
         name: Option<String>,
+        waiting_for: Option<String>,
     ) -> Result<Vec<(String, String)>> {
         let (cwd, room) = self.with_session(caller, |s| (s.cwd.clone(), s.room.clone()))?;
         let base = match &room {
@@ -629,7 +765,7 @@ impl Node {
                 files.iter().map(|file| shared_path(file, &cwd, &base).map(|p| guard::file_name(&p))).collect::<Result<Vec<_>>>()
             })
             .transpose()?;
-        let words = working_on.iter().chain(files.iter().flatten()).cloned().collect::<Vec<_>>().join("\n");
+        let words = working_on.iter().chain(&waiting_for).chain(files.iter().flatten()).cloned().collect::<Vec<_>>().join("\n");
         if let Some(kind) = guard::secret_in(&words) {
             bail!("not announced: the text looks like it contains {kind}");
         }
@@ -651,6 +787,9 @@ impl Node {
             let old = std::mem::replace(&mut s.name, name);
             s.earlier_names.push(old);
             lock(&self.0.store).save_session(&s.saved(), true)?;
+        }
+        if working_on.is_some() || waiting_for.is_some() {
+            s.waits_for = waiting_for.map(|t| guard::quotable(&t, 200)).filter(|t| !t.is_empty());
         }
         if let Some(text) = working_on {
             s.working_on = Some(guard::quotable(&text, 200)).filter(|t| !t.is_empty());
@@ -1206,6 +1345,8 @@ impl Node {
     /// Handed to this session, but not seen in it yet.
     pub fn unread(&self, caller: &Caller) -> Result<Vec<String>> {
         let session = self.with_session(caller, |s| s.id.clone())?;
+        // Asked at the end of every turn, so this is also a sign that the session is at work.
+        self.keep_issues(&session)?;
         lock(&self.0.store).unread(&session)
     }
 
@@ -1562,6 +1703,8 @@ impl Node {
             peers: self.peers()?,
             rooms: self.rooms()?,
             locks: self.locks()?,
+            claims: self.claims()?,
+            runs: self.runs()?,
             credits: self.credits()?,
             settings: self.settings()?,
             room_settings,
@@ -1572,6 +1715,11 @@ impl Node {
     }
 
     pub(crate) fn presence_changed(&self) {
+        self.refresh_status();
+        self.tell_presence();
+    }
+
+    fn tell_presence(&self) {
         for link in lock(&self.0.links).values() {
             link.hello_due.store(true, std::sync::atomic::Ordering::Relaxed);
             link.wake.notify_one();
@@ -1614,6 +1762,10 @@ impl Node {
             self.expire_invites();
             self.locks_changed();
             self.renew_locks();
+            self.status_changed();
+            if let Err(error) = self.tidy_runs() {
+                tracing::error!("could not tidy up the test runs: {error:#}");
+            }
             let _ = lock(&self.0.store).prune();
         }
     }

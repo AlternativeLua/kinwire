@@ -1,8 +1,9 @@
 use crate::home::{Home, private};
 use crate::net::{Paired, PeerChange, PeerStatus};
 use crate::node::{Caller, Letter, Me, Node, Receipt, Who};
+use crate::runs::{Plan, Report};
 use crate::store::Forget;
-use crate::wire::{Credit, Level};
+use crate::wire::{Credit, Level, Turn};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -33,7 +34,8 @@ pub enum Request {
     Quiet { session: Option<String>, minutes: Option<u64> },
     Forget { what: Forget },
     ConfigureRoom { room: String, key: String, value: Option<String> },
-    Announce { caller: Caller, working_on: Option<String>, files: Option<Vec<String>>, name: Option<String> },
+    Announce { caller: Caller, working_on: Option<String>, files: Option<Vec<String>>, name: Option<String>, #[serde(default)] waiting_for: Option<String> },
+    Turn { caller: Caller, turn: Turn },
     Status,
     Configure { key: String, value: String },
     Invite { mine: bool, rooms: Vec<String>, minutes: i64 },
@@ -51,6 +53,13 @@ pub enum Request {
     Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64>, #[serde(default)] take_over: bool },
     Unlock { caller: Caller, files: Option<Vec<String>> },
     BeforeEdit { caller: Caller, file: String },
+    ClaimIssue { caller: Caller, issue: String, title: Option<String>, take_over: bool },
+    ReleaseIssue { caller: Caller, issue: Option<String> },
+    Claims,
+    PlanRun { caller: Option<Caller>, plan: Box<Plan> },
+    Runs { caller: Option<Caller> },
+    Report { caller: Option<Caller>, report: Box<Report> },
+    RemoveRun { run: String },
     Locks,
     BreakLock { id: String },
     SetLevel { session: String, level: Level },
@@ -107,7 +116,8 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Quiet { session, minutes } => json(node.set_quiet(session.as_deref(), minutes)?),
         Request::Forget { what } => json(node.forget(&what)?),
         Request::ConfigureRoom { room, key, value } => json(node.configure_room(&room, &key, value.as_deref())?),
-        Request::Announce { caller, working_on, files, name } => json(node.announce(&caller, working_on, files, name)?),
+        Request::Announce { caller, working_on, files, name, waiting_for } => json(node.announce(&caller, working_on, files, name, waiting_for)?),
+        Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),
         Request::Status => json(Status {
             version: env!("CARGO_PKG_VERSION").into(),
             device: node.device()?,
@@ -139,6 +149,14 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::SetTrust { computer, level } => json(node.set_trust(&computer, level)?),
         Request::Unlock { caller, files } => json(node.unlock_files(&caller, files.as_deref())?),
         Request::BeforeEdit { caller, file } => json(node.before_edit(&caller, &file).await?),
+        Request::ClaimIssue { caller, issue, title, take_over } => json(node.claim_issue(&caller, &issue, title, take_over).await?),
+        Request::ReleaseIssue { caller, issue } => json(node.release_issue(&caller, issue.as_deref())?),
+        Request::Claims => json(node.claims()?),
+        Request::PlanRun { caller, plan } => json(node.plan_run(caller.as_ref(), *plan).await?),
+        Request::Runs { caller: Some(caller) } => json(node.runs_in(&caller)?),
+        Request::Runs { caller: None } => json((String::new(), node.runs()?)),
+        Request::Report { caller, report } => json(node.report(caller.as_ref(), *report).await?),
+        Request::RemoveRun { run } => json(node.remove_run(&run)?),
         Request::Locks => json(node.locks()?),
         Request::BreakLock { id } => json(node.break_lock(&id)?),
         Request::Settings => json(node.settings()?),

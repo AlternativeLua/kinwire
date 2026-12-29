@@ -4,21 +4,27 @@ use crate::credit;
 use crate::guard;
 use crate::home::Home;
 use crate::ipc::{self, Request};
+use crate::issues::{self, Around, Issues};
+use crate::locks::{LockView, issue_name};
+use crate::mcp;
 use crate::net::{Paired, PeerChange};
 use crate::node::{Letter, Overview};
+use crate::runs::{self, Plan, Planned, Report};
 use crate::short;
 use crate::store::Forget;
-use crate::wire::{Credit, Invite, Level, now};
+use crate::wire::{Credit, HUMAN, Invite, Level, now};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::execute;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
+const ASK_GITHUB: Duration = Duration::from_secs(60);
 const REFRESH: Duration = Duration::from_millis(500);
 const TOAST: Duration = Duration::from_secs(6);
 const LOCK_MINUTES: [u64; 7] = [5, 10, 20, 30, 60, 120, 240];
@@ -30,16 +36,20 @@ const KEEP_DAYS: [u64; 7] = [1, 3, 7, 14, 30, 90, 365];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
     Overview,
+    Issues,
+    Tests,
     Messages,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Overview, Tab::Messages, Tab::Settings];
+    const ALL: [Tab; 5] = [Tab::Overview, Tab::Issues, Tab::Tests, Tab::Messages, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
+            Tab::Issues => "Issues",
+            Tab::Tests => "Tests",
             Tab::Messages => "Messages",
             Tab::Settings => "Settings",
         }
@@ -53,8 +63,22 @@ pub enum Row {
     Computer(String),
     Agent(String),
     Lock(String),
+    /// By its room and its key.
+    Issue(String, String),
+    Run(String),
+    Check(String, u32),
     Letter(i64),
     Set(Set),
+}
+
+/// An issue as the overview shows it.
+pub struct IssueLine {
+    pub room: String,
+    pub key: String,
+    pub title: String,
+    pub url: String,
+    pub claim: Option<LockView>,
+    pub remarks: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +121,12 @@ pub enum Act {
     Copy(String),
     Say { to: Option<String>, reply: Option<String>, text: String, urgent: bool },
     Forget(Forget),
+    /// Asks GitHub about the projects in these rooms.
+    Issues(Vec<(String, PathBuf)>),
+    Browse(String),
+    StartRun { room: String, file: String },
+    RunAgain { room: String, run: String },
+    Report { room: String, run: String, check: u32, state: &'static str, note: Option<String> },
     Start,
 }
 
@@ -111,6 +141,7 @@ pub enum Event {
     Joined(Paired),
     Github(Credit),
     Letter(Box<Letter>),
+    Issues(Vec<(String, Result<Issues, String>)>),
     /// An answer to work the person waits for, with the number it was started under.
     Answer(u64, Box<Event>),
 }
@@ -176,6 +207,8 @@ pub enum Form {
     Rename(String),
     Github,
     Relay,
+    NewRun,
+    Failed { room: String, run: String, check: u32 },
 }
 
 #[derive(Debug, Clone)]
@@ -211,8 +244,8 @@ pub struct App {
     pub data: Option<Overview>,
     pub problem: Option<String>,
     pub tab: Tab,
-    pub row: [Option<Row>; 3],
-    pub place: [usize; 3],
+    pub row: [Option<Row>; 5],
+    pub place: [usize; 5],
     pub layers: Vec<Layer>,
     pub toast: Option<(bool, String, Instant)>,
     /// What the person waits for, by number. Leaving a form gives up on its answer, which then changes nothing on screen.
@@ -227,6 +260,9 @@ pub struct App {
     begun: Vec<(Form, Vec<Field>, Vec<Field>)>,
     /// Messages that were left with escape, by the address they are for. One that is on its way stays until it has arrived.
     drafts: Vec<Draft>,
+    /// What GitHub said, by room, and when it was asked.
+    pub issues: HashMap<String, Result<Issues, String>>,
+    asked: Option<Instant>,
 }
 
 impl App {
@@ -235,8 +271,10 @@ impl App {
             data: None,
             problem: None,
             tab: Tab::Overview,
-            row: [None, None, None],
-            place: [0; 3],
+            row: [const { None }; 5],
+            place: [0; 5],
+            issues: HashMap::new(),
+            asked: None,
             layers: Vec::new(),
             toast: None,
             waiting: Vec::new(),
@@ -267,6 +305,14 @@ impl App {
                 rows.extend(d.locks.iter().map(|l| Row::Lock(l.id.clone())));
                 rows
             }
+            Tab::Issues => self.issue_lines().into_iter().map(|l| Row::Issue(l.room, l.key)).collect(),
+            Tab::Tests => {
+                let of = |v: &runs::RunView| {
+                    let checks = (1..=v.run.checks.len() as u32).map(|n| Row::Check(v.run.id.clone(), n)).collect::<Vec<_>>();
+                    std::iter::once(Row::Run(v.run.id.clone())).chain(checks)
+                };
+                d.runs.iter().flat_map(of).collect()
+            }
             Tab::Messages => d.letters.iter().rev().map(|l| Row::Letter(l.seq)).collect(),
             Tab::Settings => {
                 let mut rows = vec![Set::Device, Set::Person, Set::Network];
@@ -282,6 +328,37 @@ impl App {
                 rows.into_iter().map(Row::Set).collect()
             }
         }
+    }
+
+    /// Room by room: first what someone is on, then what is free.
+    pub fn issue_lines(&self) -> Vec<IssueLine> {
+        let Some(d) = &self.data else { return Vec::new() };
+        let mut lines = Vec::new();
+        for (room, _) in &d.rooms {
+            let list = self.issues.get(room).and_then(|r| r.as_ref().ok()).map(|i| i.list.as_slice()).unwrap_or_default();
+            let mut claims: Vec<&LockView> = d.claims.iter().filter(|c| c.room == *room).collect();
+            claims.sort_by_key(|c| (c.path.len(), c.path.clone()));
+            for claim in &claims {
+                let issue = list.iter().find(|i| i.number.to_string() == claim.path);
+                lines.push(IssueLine {
+                    room: room.clone(),
+                    key: claim.path.clone(),
+                    title: issue.map(|i| i.title.clone()).or_else(|| claim.why.clone()).unwrap_or_default(),
+                    url: issue.map(|i| i.url.clone()).unwrap_or_default(),
+                    claim: Some((*claim).clone()),
+                    remarks: Vec::new(),
+                });
+            }
+            for fit in issues::fit(list, &Around::default()) {
+                let key = fit.issue.number.to_string();
+                if claims.iter().any(|c| c.path == key) {
+                    continue;
+                }
+                let (title, url) = (fit.issue.title.clone(), fit.issue.url.clone());
+                lines.push(IssueLine { room: room.clone(), key, title, url, claim: None, remarks: fit.remarks });
+            }
+        }
+        lines
     }
 
     pub fn selected(&self) -> Option<&Row> {
@@ -372,7 +449,16 @@ impl App {
 
     /// At most one of the acts is one to wait for.
     pub fn on(&mut self, event: Event) -> Vec<Act> {
-        let acts = self.handle(event);
+        let mut acts = self.handle(event);
+        // GitHub is only asked while someone looks at the page.
+        if self.tab == Tab::Issues
+            && let Some(d) = &self.data
+            && !d.rooms.is_empty()
+            && self.asked.is_none_or(|at| at.elapsed() > ASK_GITHUB)
+        {
+            self.asked = Some(Instant::now());
+            acts.push(Act::Issues(d.rooms.clone()));
+        }
         for what in acts.iter().filter_map(waiting_for) {
             self.started += 1;
             self.waiting.push((self.started, what));
@@ -400,6 +486,10 @@ impl App {
             (Event::Github(_) | Event::Opened(_), None) => Vec::new(),
             (event, Some(at)) => {
                 self.layers.remove(at);
+                // What it was opened from has done its part as well.
+                if matches!(event, Event::Done(_)) && at == self.layers.len() && matches!(self.layers.last(), Some(Layer::Menu { .. })) {
+                    self.layers.pop();
+                }
                 self.handle(event)
             }
             (event, None) => self.handle(event),
@@ -480,6 +570,10 @@ impl App {
                     at: 0,
                 });
             }
+            Event::Issues(all) => {
+                self.issues = all.into_iter().collect();
+                self.settle();
+            }
             Event::Letter(letter) => self.layers.insert(0, Layer::Reading { letter, scroll: 0 }),
         }
         Vec::new()
@@ -534,10 +628,13 @@ impl App {
             KeyCode::Char('q') | KeyCode::Esc => self.leave(),
             KeyCode::Char('?') => self.layers.push(Layer::Help),
             KeyCode::Char('1') => self.go(Tab::Overview),
-            KeyCode::Char('2') => self.go(Tab::Messages),
-            KeyCode::Char('3') => self.go(Tab::Settings),
-            KeyCode::Tab => self.go(Tab::ALL[(self.tab as usize + 1) % 3]),
-            KeyCode::BackTab => self.go(Tab::ALL[(self.tab as usize + 2) % 3]),
+            KeyCode::Char('2') => self.go(Tab::Issues),
+            KeyCode::Char('3') => self.go(Tab::Tests),
+            KeyCode::Char('4') => self.go(Tab::Messages),
+            KeyCode::Char('5') => self.go(Tab::Settings),
+            KeyCode::Tab => self.go(Tab::ALL[(self.tab as usize + 1) % 5]),
+            KeyCode::BackTab => self.go(Tab::ALL[(self.tab as usize + 4) % 5]),
+            KeyCode::Char('n') if self.tab == Tab::Tests => self.layers.extend(self.new_run()),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::PageUp => self.step(-10),
@@ -609,6 +706,18 @@ impl App {
         let layer = match self.selected() {
             Some(Row::Letter(seq)) => return vec![Act::Read(*seq)],
             Some(Row::Set(_)) => return self.change(1),
+            Some(Row::Issue(room, key)) => match self.issue_menu(d, room, key) {
+                Some(layer) => layer,
+                None => return Vec::new(),
+            },
+            Some(Row::Run(id)) => match run_menu(d, id) {
+                Some(layer) => layer,
+                None => return Vec::new(),
+            },
+            Some(Row::Check(id, number)) => match check_menu(d, id, *number) {
+                Some(layer) => layer,
+                None => return Vec::new(),
+            },
             Some(Row::Here) => {
                 self.go(Tab::Settings);
                 return Vec::new();
@@ -644,9 +753,10 @@ impl App {
             }
             Some(Row::Agent(address)) => {
                 let Some(a) = d.agents.iter().find(|a| a.address == *address) else { return Vec::new() };
-                let mut text = match &a.agent.working_on {
-                    Some(t) => format!("Says: {t}"),
-                    None => "Has not said what it is working on.".into(),
+                let status = crate::mcp::standing_now(&a.agent);
+                let mut text = match status.trim_start_matches(", ") {
+                    "" => "Has not said what it is working on.".to_string(),
+                    words => sentence(words.replace('"', "")),
                 };
                 if !a.agent.files.is_empty() {
                     text.push_str(&format!("\n\nFiles: {}", a.agent.files.join(", ")));
@@ -669,7 +779,7 @@ impl App {
             }
             Some(Row::Lock(id)) => {
                 let Some(l) = d.locks.iter().find(|l| l.id == *id) else { return Vec::new() };
-                let mut text = format!("Locked by {} in #{}, {}.", l.holder, l.room, crate::mcp::left(l));
+                let mut text = format!("Locked by {} in #{}, {}.", l.holder, l.room, mcp::left(l));
                 if let Some(why) = &l.why {
                     text.push_str(&format!("\nSays: {why}"));
                 }
@@ -690,6 +800,56 @@ impl App {
         };
         self.layers.push(layer);
         Vec::new()
+    }
+
+    fn issue_menu(&self, d: &Overview, room: &str, key: &str) -> Option<Layer> {
+        let line = self.issue_lines().into_iter().find(|l| l.room == room && l.key == key)?;
+        let name = issue_name(key);
+        let mut text = line.title.clone();
+        let mut items: Vec<(String, Choice)> = Vec::new();
+        if let Some(c) = &line.claim {
+            let whose = c.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
+            text.push_str(&format!("\n\n{}{whose} is on it.", c.holder));
+            items.push((format!("Write to {}", c.holder), Choice::Write(c.holder.clone())));
+            let (label, done) = match c.here {
+                true => ("Take it back from it", format!("Issue {name} is free")),
+                false => ("Let my agents take it anyway", format!("Agents here may take issue {name} for the next hour or more")),
+            };
+            if !c.ignored {
+                items.push((label.into(), Choice::Do(Act::Call(Request::BreakLock { id: c.id.clone() }, done))));
+            }
+        } else {
+            for remark in &line.remarks {
+                text.push_str(&format!("\n{}", sentence(remark.clone())));
+            }
+            let ask = format!("Please take issue {name}, “{}”. Call the kinwire `claim` tool for it first, so that nobody else starts on it.", line.title);
+            let agents = d.agents.iter().filter(|a| a.agent.room.as_deref() == Some(room)).take(10);
+            items.extend(agents.map(|a| {
+                let act = Act::Say { to: Some(a.address.clone()), reply: None, text: ask.clone(), urgent: false };
+                (format!("Ask {} to take it", a.address), Choice::Do(act))
+            }));
+            if items.is_empty() {
+                text.push_str(&format!("\n\nNo agent is open in #{room} to give it to."));
+            }
+        }
+        if !line.url.is_empty() {
+            items.push(("Open it on GitHub".into(), Choice::Do(Act::Browse(line.url))));
+        }
+        let title = format!("Issue {name}");
+        Some(if items.is_empty() { Layer::Note { title, text } } else { Layer::Menu { title, text, items, at: 0, chosen: None } })
+    }
+
+    fn new_run(&self) -> Option<Layer> {
+        let d = self.data.as_ref()?;
+        let Some((room, folder)) = d.rooms.first() else {
+            return Some(Layer::Note { title: "Start a test run".into(), text: "A test run belongs to a room. Link a project folder first, under Settings.".into() });
+        };
+        Some(ask(
+            Form::NewRun,
+            "Start a test run",
+            "The file is a Markdown list with one check per line, such as “- mac: The app opens”. A line can begin with any, every, mac, linux, wsl or @computer.",
+            vec![Field::new("Room", room), Field::new("File", &folder.join("TESTS.md").display().to_string())],
+        ))
     }
 
     /// Settings change in place: arrows step through the values, and what needs typing opens a form.
@@ -951,6 +1111,8 @@ impl App {
             }),
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
             Form::Relay => Ok(Act::Network(values[0].clone())),
+            Form::NewRun => Ok(Act::StartRun { room: values[0].trim_start_matches('#').into(), file: values[1].clone() }),
+            Form::Failed { room, run, check } => Ok(Act::Report { room, run, check, state: "fail", note: Some(values[0].clone()) }),
             Form::Join => {
                 let code = values[0].clone();
                 if let Some(short) = short::parse(&code) {
@@ -973,7 +1135,7 @@ impl App {
             }
             Ok(act) => {
                 // Forms whose answer may be refused stay open, so nothing typed is lost.
-                let stays = matches!(act, Act::LinkRoom { .. } | Act::FindGithub(_) | Act::Network(_));
+                let stays = matches!(act, Act::LinkRoom { .. } | Act::FindGithub(_) | Act::Network(_) | Act::StartRun { .. } | Act::Report { .. });
                 if stays {
                     *sent = Some(self.started + 1);
                 } else {
@@ -1001,6 +1163,8 @@ fn waiting_for(act: &Act) -> Option<&'static str> {
         Act::LinkRoom { .. } => Some("Linking the folder"),
         Act::Read(_) => Some("Opening"),
         Act::Say { .. } => Some("Sending"),
+        Act::StartRun { .. } | Act::RunAgain { .. } => Some("Starting the test run"),
+        Act::Report { .. } => Some("Writing it down"),
         Act::Start => Some("Starting"),
         _ => None,
     }
@@ -1066,6 +1230,53 @@ fn forget_menu(d: &Overview) -> Layer {
     items.extend(d.peers.iter().map(|p| sure(format!("Messages with {}", p.name), Forget::With { computer: p.name.clone() })));
     items.push(sure("All messages".into(), Forget::All));
     Layer::Menu { title: "Delete messages".into(), text: String::new(), items, at: 0, chosen: None }
+}
+
+fn run_menu(d: &Overview, id: &str) -> Option<Layer> {
+    let v = d.runs.iter().find(|v| v.run.id == id)?;
+    let run = &v.run;
+    let title = run.title.clone();
+    let commit = run.commit.as_ref().map(|c| format!("\nFor commit {}{}.", runs::short(c), run.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default()));
+    let (done, all) = run.count();
+    let outcome = if done == 0 { String::new() } else { format!(": {}", run.outcome()) };
+    let by = view::name_of(d, &format!("{}@{}", run.by, run.name(0)));
+    let text = format!("Started {} by {by} in #{}.{}\n\n{done} of {all} done{outcome}.", runs::since(run.age_seconds), run.room, commit.unwrap_or_default());
+    if !v.here {
+        let away = if v.connected { "" } else { " It is not connected right now, so this may be out of date." };
+        return Some(Layer::Note { title, text: format!("{text}\n\n{} keeps this test run. Only there can it be started again or removed.{away}", run.name(0)) });
+    }
+    let sure = Layer::Menu {
+        title: "Remove this test run?".into(),
+        text: "Its results are gone then, on every computer.".into(),
+        items: vec![("Keep it".into(), Choice::Close), ("Remove it".into(), Choice::Do(Act::Call(Request::RemoveRun { run: id.into() }, "The test run is removed".into())))],
+        at: 0,
+        chosen: None,
+    };
+    let items = vec![
+        ("Do all checks again, with the commit I have now".into(), Choice::Do(Act::RunAgain { room: run.room.clone(), run: id.into() })),
+        ("Remove it".into(), Choice::Open(Box::new(sure))),
+    ];
+    Some(Layer::Menu { title, text, items, at: 0, chosen: None })
+}
+
+/// A person can do a check too, for the computer they sit at.
+fn check_menu(d: &Overview, id: &str, number: u32) -> Option<Layer> {
+    let v = d.runs.iter().find(|v| v.run.id == id)?;
+    let check = v.run.checks.get(number as usize - 1)?;
+    let title = format!("Check {number}");
+    let text = format!("{}\n\nFor {}.\n{}", check.text, v.run.place(check), v.run.parts(check).into_iter().map(sentence).collect::<Vec<_>>().join("\n"));
+    if !v.run.open_to(number, HUMAN) {
+        return Some(Layer::Note { title, text });
+    }
+    let (room, run) = (v.run.room.clone(), v.run.id.clone());
+    let said = |state| Choice::Do(Act::Report { room: room.clone(), run: run.clone(), check: number, state, note: None });
+    let failed = ask(Form::Failed { room: room.clone(), run: run.clone(), check: number }, "What went wrong?", "Everyone in the room sees this.", vec![Field::new("In a few words", "")]);
+    let items = vec![
+        (format!("It passed on {}", d.device), said("pass")),
+        (format!("It failed on {}", d.device), Choice::Open(Box::new(failed))),
+        ("Skip it".into(), said("skip")),
+    ];
+    Some(Layer::Menu { title, text, items, at: 0, chosen: None })
 }
 
 fn quiet_for(session: Option<String>, minutes: u64) -> Act {
@@ -1285,6 +1496,50 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             let later = if wiped { "" } else { ". The text is wiped from the files once the other program that reads them closes" };
             done(if count == 1 { format!("1 message deleted{later}") } else { format!("{count} messages deleted{later}") })
         }
+        Act::Issues(rooms) => {
+            let mut asking = tokio::task::JoinSet::new();
+            for (room, folder) in rooms {
+                asking.spawn(async move { (room, issues::open(&folder).await.map_err(|error| format!("{error:#}"))) });
+            }
+            Ok(Event::Issues(asking.join_all().await))
+        }
+        Act::Browse(url) => {
+            let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+            let opened = tokio::process::Command::new(program).arg(&url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().await;
+            match opened.is_ok_and(|s| s.success()) {
+                true => done(String::new()),
+                false => done(format!("Open it yourself: {url}")),
+            }
+        }
+        Act::StartRun { room, file } => {
+            let path = folder(&file);
+            let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            let (title, checks) = runs::checklist(&text);
+            let title = title.unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            let (commit, branch, _) = mcp::commit_of(path.parent().unwrap_or(&path)).await;
+            let plan = Plan { room: Some(room), title, checks, commit, branch, again: None };
+            let planned: Planned = ipc::call(home, &Request::PlanRun { caller: None, plan: Box::new(plan) }).await?;
+            done(format!("The test run is started. {}", planned.remarks.join(" ")))
+        }
+        Act::RunAgain { room, run } => {
+            let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+            let (commit, branch, _) = match rooms.iter().find(|(n, _)| *n == room) {
+                Some((_, path)) => mcp::commit_of(path).await,
+                None => (None, None, None),
+            };
+            let plan = Plan { room: Some(room), commit, branch, again: Some(run), ..Plan::default() };
+            let planned: Planned = ipc::call(home, &Request::PlanRun { caller: None, plan: Box::new(plan) }).await?;
+            done(format!("The test run is started again. {}", planned.remarks.join(" ")))
+        }
+        Act::Report { room, run, check, state, note } => {
+            let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+            let commit = match rooms.iter().find(|(n, _)| *n == room) {
+                Some((_, path)) => mcp::commit_of(path).await.0,
+                None => None,
+            };
+            let report = Report { run: Some(run), check, state: state.into(), note, commit };
+            done(ipc::call(home, &Request::Report { caller: None, report: Box::new(report) }).await?)
+        }
         Act::Copy(text) => {
             tokio::task::spawn_blocking(move || copy(&text)).await?;
             done(String::new())
@@ -1342,7 +1597,7 @@ pub async fn open(home: Home) -> Result<()> {
         fetching &= !matches!(event, Event::Data(_));
         for act in app.on(event) {
             let (home, tx, ticket) = (home.clone(), tx.clone(), app.ticket(&act));
-            let must_finish = !matches!(act, Act::Join(_) | Act::OpenCode(_) | Act::FindGithub(_) | Act::Invite { .. } | Act::Read(_));
+            let must_finish = !matches!(act, Act::Join(_) | Act::OpenCode(_) | Act::FindGithub(_) | Act::Invite { .. } | Act::Read(_) | Act::Issues(_) | Act::Browse(_));
             let work = async move {
                 let event = perform(&home, act).await.unwrap_or_else(|error| Event::Done(Err(error)));
                 let _ = tx.send(Event::Answer(ticket, Box::new(event)));

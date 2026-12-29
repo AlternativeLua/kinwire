@@ -1,5 +1,7 @@
 use super::{App, Field, Layer, Row, Set, Tab};
-use crate::node::{Letter, Overview, Settings, held_until};
+use crate::locks::issue_name;
+use crate::runs::{self, Standing};
+use crate::node::{Letter, Overview, Seen, Settings, held_until};
 use crate::wire::{Level, now};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
@@ -266,6 +268,8 @@ pub fn draw(app: &App, frame: &mut Frame) {
     match &app.data {
         Some(data) => match app.tab {
             Tab::Overview => overview(app, data, look, frame, body, part),
+            Tab::Issues => issues(app, data, look, frame, body),
+            Tab::Tests => tests(app, data, look, frame, body),
             Tab::Messages => messages(app, data, look, frame, body),
             Tab::Settings => settings(app, data, look, frame, body),
         },
@@ -314,7 +318,7 @@ fn header(app: &App, look: Look, frame: &mut Frame, area: Rect) {
     frame.render_widget(Line::from(left), area);
     if let Some(d) = &app.data {
         let who = format!("{} · {}", d.device, d.person);
-        if area.width as usize > 46 + who.width() {
+        if area.width as usize > 64 + who.width() {
             frame.render_widget(Line::from(quiet(who)).right_aligned(), area);
         }
     }
@@ -357,6 +361,14 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     }
     match app.selected() {
         Some(Row::Letter(_)) => vec![("enter", "Read"), ("r", "Reply"), ("m", "Write"), ("d", "Delete"), ("?", "Keys"), ("esc", "Quit")],
+        _ if app.tab == Tab::Tests => {
+            let open = app.selected().map(|_| ("enter", "Open"));
+            open.into_iter().chain([("n", "New test run"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]).collect()
+        }
+        _ if app.tab == Tab::Issues => {
+            let open = app.selected().map(|_| ("enter", "Open"));
+            open.into_iter().chain([("m", "Write"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]).collect()
+        }
         Some(Row::Set(_)) => vec![("↑↓", "Move"), ("enter", "Change"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")],
         row => {
             let open = if row == Some(&Row::Here) { "Settings" } else { "Open" };
@@ -389,21 +401,61 @@ fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, a
 }
 
 fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, part: u16) {
-    let (left, right) = if area.width >= 100 {
-        let [left, _, right] =
-            Layout::horizontal([Constraint::Percentage(55), Constraint::Length(6), Constraint::Min(20)]).areas(area);
-        (left, Some(right))
-    } else if area.height >= 17 && !d.letters.is_empty() {
+    let (top, bottom) = if area.height >= 17 && !d.letters.is_empty() {
         let [top, _, bottom] =
-            Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length(area.height / 3)]).areas(area);
+            Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length((area.height / 3).min(10))]).areas(area);
         (top, Some(bottom))
     } else {
         (area, None)
     };
-    list(overview_items(d, look, left.width as usize, part), app.selected(), look, frame, left);
-    if let Some(right) = right.filter(|_| !d.letters.is_empty()) {
-        recent(d, look, frame, right);
+    list(overview_items(d, look, top.width as usize, part), app.selected(), look, frame, top);
+    if let Some(bottom) = bottom {
+        recent(d, look, frame, bottom);
     }
+}
+
+/// One line for an agent: what it does, what it waits for, and since when.
+fn agent_item(d: &Overview, a: &Seen, look: Look, width: usize) -> Item {
+    let s = &a.agent.status;
+    let level = match a.agent.level {
+        Level::Lead => plain("lead"),
+        Level::Member => plain(""),
+        Level::Helper => quiet("helper"),
+    };
+    let (dot, color) = match s.state.as_str() {
+        "works" => ("●", look.good()),
+        "waits" => ("●", look.warn()),
+        "idle" => ("○", QUIET),
+        _ => (" ", QUIET),
+    };
+    let doing = a.agent.working_on.clone().filter(|_| s.doing.is_none()).or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
+    let waits = s.waits_for.as_ref().map(|w| format!("waits for {w}")).or_else(|| (s.state == "idle").then(|| "idle".into()));
+    let mut texts = vec![(INDENT, plain(a.agent.name.clone()))];
+    let at = if width >= 72 { FOURTH } else { SECOND };
+    if at == FOURTH {
+        texts.extend([(SECOND, quiet(a.agent.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default())), (THIRD, level)]);
+    }
+    texts.push((at, Span::styled(dot, color)));
+    let working = || if s.state == "works" { "at work".to_string() } else { String::new() };
+    if width >= 96 {
+        texts.push((at + 2, quiet(doing.unwrap_or_else(working))));
+        texts.push((at + 2 + (width - at - 10) / 2, quiet(waits.unwrap_or_default())));
+    } else {
+        let both = match (waits, doing) {
+            (Some(waits), Some(doing)) => format!("{waits} · {doing}"),
+            (Some(one), None) | (None, Some(one)) => one,
+            _ => working(),
+        };
+        texts.push((at + 2, quiet(both)));
+    }
+    let since = (!s.state.is_empty()).then(|| ago(now() - s.age_seconds as i64 * 1000));
+    let right = match (a.agent.quiet, since) {
+        (true, Some(since)) => Some(format!("quiet, {since}")),
+        (true, None) => Some("quiet".into()),
+        (false, since) => since,
+    };
+    let room = width.saturating_sub(right.as_ref().map_or(0, |r| r.width() + 2));
+    Item { row: Some(Row::Agent(a.address.clone())), left: cells(room, texts), right: right.map(quiet) }
 }
 
 /// `direct, 24.1 ms` as a whole number of milliseconds, which is as exact as anyone needs here.
@@ -417,24 +469,7 @@ fn speed(path: &str) -> String {
 fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item> {
     let agents = |at: &str| {
         let end = format!("@{at}");
-        d.agents
-            .iter()
-            .filter(|a| a.address.ends_with(&end))
-            .map(|a| {
-                let level = match a.agent.level {
-                    Level::Lead => plain("lead"),
-                    Level::Member => plain(""),
-                    Level::Helper => quiet("helper"),
-                };
-                let texts = vec![
-                    (INDENT, plain(a.agent.name.clone())),
-                    (SECOND, quiet(a.agent.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default())),
-                    (THIRD, level),
-                    (FOURTH, quiet(a.agent.working_on.clone().unwrap_or_default())),
-                ];
-                Item { row: Some(Row::Agent(a.address.clone())), left: cells(if a.agent.quiet { width.saturating_sub(7) } else { width }, texts), right: a.agent.quiet.then(|| quiet("quiet")) }
-            })
-            .collect::<Vec<Item>>()
+        d.agents.iter().filter(|a| a.address.ends_with(&end)).map(|a| agent_item(d, a, look, width)).collect::<Vec<Item>>()
     };
     let here = cells(width, vec![(0, strong(d.device.clone())), (SECOND, quiet("this computer"))]);
     let hush = minutes_left(d.settings.quiet_until);
@@ -477,6 +512,93 @@ fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item
         Item { row: Some(Row::Lock(l.id.clone())), left: cells(width.saturating_sub(right.width() + 2), texts), right: Some(quiet(right)) }
     }));
     items
+}
+
+/// What an agent that says nothing about its work has claimed.
+fn on_issue(d: &Overview, address: &str) -> Option<String> {
+    let claim = d.claims.iter().find(|c| c.holder == address)?;
+    let title = claim.why.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+    Some(format!("Issue {}{title}", issue_name(&claim.path)))
+}
+
+fn issues(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+    if d.rooms.is_empty() {
+        frame.render_widget(quiet("Issues belong to a project. Link its folder first, under Settings"), area);
+        return;
+    }
+    let width = area.width as usize;
+    let lines = app.issue_lines();
+    let number = lines.iter().map(|l| issue_name(&l.key).width()).max().unwrap_or(0).max(3) + 2;
+    let at = (width * 3 / 5).max(number + 12);
+    let mut items: Vec<Item> = Vec::new();
+    for (room, _) in &d.rooms {
+        if !items.is_empty() {
+            items.push(Item::gap());
+        }
+        items.push(Item::heading(&format!("#{room}")));
+        let count = items.len();
+        items.extend(lines.iter().filter(|l| l.room == *room).map(|l| {
+            let mut texts = vec![(0, plain(issue_name(&l.key))), (number, plain(l.title.clone()))];
+            let (dot, color, words) = match &l.claim {
+                Some(c) if c.ignored => ("○", QUIET, format!("{}, ignored here", c.holder)),
+                Some(c) => ("●", look.good(), c.holder.clone()),
+                None if l.remarks.is_empty() => ("○", QUIET, "free".into()),
+                None => ("○", QUIET, l.remarks.join("; ")),
+            };
+            texts.extend([(at, Span::styled(dot, color)), (at + 2, quiet(words))]);
+            let time = l.claim.as_ref().map(|c| quiet(ago(c.since)));
+            let room = width.saturating_sub(time.as_ref().map_or(0, |t| t.content.width() + 2));
+            Item { row: Some(Row::Issue(l.room.clone(), l.key.clone())), left: cells(room, texts), right: time }
+        }));
+        let say = match app.issues.get(room) {
+            None => Some("Asking GitHub…".to_string()),
+            Some(Err(error)) => Some(format!("Not listed: {error}")),
+            Some(Ok(_)) if items.len() == count => Some("No open issues".into()),
+            _ => None,
+        };
+        items.extend(say.map(|text| Item { row: None, left: vec![quiet(fit(&text, width))], right: None }));
+    }
+    list(items, app.selected(), look, frame, area);
+}
+
+fn tests(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+    if d.runs.is_empty() {
+        let text = "No test runs yet. Ask a session to plan one, or press n to start one from a checklist";
+        frame.render_widget(quiet(fit(text, area.width as usize)), area);
+        return;
+    }
+    let width = area.width as usize;
+    let text_at = INDENT + 4;
+    let wide = width >= 90;
+    let place_at = if wide { width * 2 / 5 } else { width / 2 };
+    let state_at = if wide { place_at + 18 } else { place_at };
+    let mut items: Vec<Item> = Vec::new();
+    for v in &d.runs {
+        if !items.is_empty() {
+            items.push(Item::gap());
+        }
+        let run = &v.run;
+        let (done, all) = run.count();
+        let right = if v.connected { format!("{done} of {all} done") } else { format!("{} is offline", run.name(0)) };
+        let commit = run.commit.as_ref().map(|c| format!(", commit {}", runs::short(c))).unwrap_or_default();
+        let texts = vec![(0, strong(run.title.clone())), (place_at, quiet(format!("#{}{commit}", run.room)))];
+        items.push(Item { row: Some(Row::Run(run.id.clone())), left: cells(width.saturating_sub(right.width() + 2), texts), right: Some(quiet(right)) });
+        for (n, check) in run.checks.iter().enumerate() {
+            let (dot, color) = match run.standing(check) {
+                Standing::Passed => ("✓", look.good()),
+                Standing::Failed => ("●", look.bad()),
+                Standing::Running | Standing::Partly => ("●", look.warn()),
+                Standing::Open | Standing::Waits | Standing::Skipped => ("○", QUIET),
+            };
+            let mut texts = vec![(INDENT, quiet(format!("{:>2}", n + 1))), (text_at, plain(check.text.clone()))];
+            if wide {
+                texts.push((place_at, quiet(run.place(check))));
+            }
+            texts.extend([(state_at, Span::styled(dot, color)), (state_at + 2, quiet(run.words(check)))]);
+            items.push(Item { row: Some(Row::Check(run.id.clone(), n as u32 + 1)), left: cells(width, texts), right: None });
+        }
+    }
+    list(items, app.selected(), look, frame, area);
 }
 
 fn state_of(l: &Letter, look: Look) -> Option<Vec<Span<'static>>> {
@@ -703,11 +825,12 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 ("↑ ↓", "Move through the list"),
                 ("enter", "Open what is chosen"),
                 ("← →", "Change a setting"),
-                ("tab, 1 2 3", "Go to another page"),
+                ("tab, 1 to 5", "Go to another page"),
                 ("m", "Write a message"),
                 ("r", "Reply to a message"),
                 ("d", "Delete a message"),
                 ("a", "Add a computer"),
+                ("n", "Start a test run, on the page Tests"),
                 ("esc", "Go back, or quit"),
                 ("q", "Quit"),
                 ("", "Kinwire keeps running after you quit"),

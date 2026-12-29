@@ -16,6 +16,10 @@ const MAX_HELD: usize = 100;
 const MAX_THEIRS: usize = 300;
 const MAX_WAITING: usize = 200;
 const MAX_MINUTES: u64 = 480;
+/// More than one or two at a time is hoarding.
+const MAX_ISSUES: usize = 3;
+/// Issues are claimed as locks inside git's own folder, where no file can be locked. So computers with an older kinwire respect them.
+const ISSUES: &str = ".git/kinwire/issue/";
 const CLAIM_WAIT: Duration = Duration::from_secs(2);
 /// How long the others have after the start to say what they have locked.
 const FIRST_WORDS: Duration = Duration::from_secs(3);
@@ -193,7 +197,54 @@ pub(crate) fn valid_path(path: &str) -> bool {
         && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+fn issue_of(path: &str) -> Option<&str> {
+    path.strip_prefix(ISSUES).filter(|key| valid_issue(key))
+}
+
+fn valid_issue(key: &str) -> bool {
+    (1..=40).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !key.starts_with('-')
+}
+
+/// `42`, `#42`, `ABC-12` or the address of an issue. The same issue always gives the same key.
+pub fn issue_key(text: &str) -> Result<String> {
+    let text = text.trim();
+    let last = match text.split_once("/issues/") {
+        Some((_, rest)) => rest.split(['/', '?', '#']).next().unwrap_or_default(),
+        None => text.trim_start_matches('#'),
+    };
+    let key = if last.bytes().all(|b| b.is_ascii_digit()) { last.trim_start_matches('0') } else { last };
+    ensure!(valid_issue(key), "name an issue by its number, such as 42");
+    Ok(key.to_uppercase())
+}
+
+pub fn issue_name(key: &str) -> String {
+    if key.bytes().all(|b| b.is_ascii_digit()) { format!("#{key}") } else { key.into() }
+}
+
+/// What a lock is on, in words.
+pub fn thing(path: &str) -> String {
+    issue_of(path).map_or_else(|| path.into(), |key| format!("issue {}", issue_name(key)))
+}
+
 impl Table {
+    /// What a session waits for, newest first, and who has it.
+    pub fn waits_of(&self, session: &str, names: &HashMap<String, String>, here: &str) -> Vec<(String, Option<String>)> {
+        let holder = |w: &Waiting| {
+            let own = self.held.iter().find(|h| h.session != session && clash(&w.room, &w.path, &h.room, &h.path));
+            let own = own.map(|h| format!("{}@{here}", names.get(&h.session).map_or("agent", String::as_str)));
+            let theirs = || self.theirs.values().flatten().find(|t| clash(&w.room, &w.path, &t.lock.room, &t.lock.path)).map(|t| t.holder.clone());
+            let denied = || self.denied.iter().find(|d| clash(&w.room, &w.path, &d.room, &d.path)).map(|d| d.holder.clone());
+            own.or_else(theirs).or_else(denied)
+        };
+        self.waiting.iter().rev().filter(|w| w.session == session).map(|w| (w.path.clone(), holder(w))).collect()
+    }
+
+    /// The issue a session claimed last, with its title.
+    pub fn claim_of(&self, session: &str) -> Option<(String, Option<String>)> {
+        let claims = self.held.iter().filter(|h| h.session == session).filter_map(|h| Some((issue_of(&h.path)?, h)));
+        claims.max_by_key(|(_, h)| h.since).map(|(key, h)| (issue_name(key), h.why.clone()))
+    }
+
     pub fn load(&mut self, held: Vec<Held>, waiting: Option<String>) {
         self.held = held;
         self.waiting = waiting.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
@@ -277,6 +328,10 @@ impl Table {
     }
 
     fn wait_for(&mut self, session: &str, at: &Spot, path: &str, holder: Option<(EndpointId, i64)>) {
+        // There are other issues to do, so nobody waits for one.
+        if issue_of(path).is_some() {
+            return;
+        }
         let (room, branch) = (at.room, at.branch);
         let holder = holder.map(|(peer, until)| (peer.to_string(), until));
         let known = |w: &&mut Waiting| w.session == session && w.room == room && w.path == path && w.branch == *branch && w.tree == *at.tree;
@@ -357,7 +412,7 @@ pub enum Mode {
     Off,
 }
 
-fn minutes(ms: i64) -> u64 {
+pub(crate) fn minutes(ms: i64) -> u64 {
     (ms.max(0) as u64).div_ceil(60_000)
 }
 
@@ -390,7 +445,7 @@ impl Node {
             }
             lock(&self.0.store).save_locks(&table.held)?;
         }
-        for h in self.drop_locks(|h| off.contains(&h.room))?.into_iter().filter(|h| !h.auto) {
+        for h in self.drop_locks(|h| off.contains(&h.room) && issue_of(&h.path).is_none())?.into_iter().filter(|h| !h.auto) {
             self.tell(&h.session, format!("Your user switched file locks off in #{}, so your lock on {} has ended.", h.room, h.path));
         }
         self.presence_changed();
@@ -459,12 +514,56 @@ impl Node {
             bail!("not locked: the reason looks like it contains {kind}");
         }
         let why = why.map(|w| guard::quotable(&w, 120)).filter(|w| !w.is_empty());
-        self.take(&place, paths, why, lease.unwrap_or(60).clamp(1, MAX_MINUTES), How::Named { over }).await
+        let taken = self.take(&place, paths, why, lease.unwrap_or(60).clamp(1, MAX_MINUTES), How::Named { over }).await;
+        self.status_changed();
+        taken
+    }
+
+    /// Makes an issue this session's, on every computer in the room, whatever the settings for files are.
+    pub async fn claim_issue(&self, caller: &Caller, issue: &str, title: Option<String>, over: bool) -> Result<Taken> {
+        let place = self.lock_place(caller)?.context("issues are claimed inside a room, and this folder is not in one")?;
+        self.hear_first(&place.room).await?;
+        let path = format!("{ISSUES}{}", issue_key(issue)?);
+        {
+            let mut table = lock(&self.0.locks);
+            table.expire();
+            let others: Vec<String> =
+                table.held.iter().filter(|h| h.session == place.session && h.path != path).filter_map(|h| issue_of(&h.path)).map(issue_name).collect();
+            ensure!(others.len() < MAX_ISSUES, "this session already has {}. Finish or release one of them first", others.join(", "));
+        }
+        let title = title.filter(|t| guard::secret_in(t).is_none()).map(|t| guard::quotable(&t, 120)).filter(|t| !t.is_empty());
+        self.take(&place, vec![path], title, MAX_MINUTES, How::Named { over }).await
+    }
+
+    /// Without an issue, everything this session claimed.
+    pub fn release_issue(&self, caller: &Caller, issue: Option<&str>) -> Result<Vec<String>> {
+        let place = self.lock_place(caller)?.context("issues are claimed inside a room, and this folder is not in one")?;
+        let path = issue.map(|i| issue_key(i).map(|key| format!("{ISSUES}{key}"))).transpose()?;
+        let gone = self.drop_locks(|h| h.session == place.session && issue_of(&h.path).is_some() && path.as_ref().is_none_or(|p| *p == h.path))?;
+        Ok(gone.iter().filter_map(|h| issue_of(&h.path)).map(issue_name).collect())
+    }
+
+    /// A claim lasts as long as its session works.
+    pub(crate) fn keep_issues(&self, session: &str) -> Result<()> {
+        let lease = MAX_MINUTES as i64 * 60_000;
+        let mut table = lock(&self.0.locks);
+        table.expire();
+        let old = |h: &&mut Held| h.session == session && issue_of(&h.path).is_some() && h.until < now() + lease - 10 * 60_000;
+        let mut renewed = false;
+        for h in table.held.iter_mut().filter(old) {
+            h.until = now() + lease;
+            renewed = true;
+        }
+        if renewed {
+            lock(&self.0.store).save_locks(&table.held)?;
+        }
+        Ok(())
     }
 
     /// Runs before an edit. Says what stands in the way, and in automatic mode takes the lock.
     pub async fn before_edit(&self, caller: &Caller, file: &str) -> Result<Taken> {
         let Some(mut place) = self.lock_place(caller)? else { return Ok(Taken::default()) };
+        self.keep_issues(&place.session)?;
         let mode = self.lock_mode(&place.room)?;
         if mode == Mode::Off {
             return Ok(Taken::default());
@@ -473,8 +572,11 @@ impl Node {
         // A file outside the project, or one with a name that cannot be shared, is nobody else's concern.
         let Ok(path) = lockable(file, &place) else { return Ok(Taken::default()) };
         (place.branch, place.tree) = self.branch_for(&place, file)?;
+        self.edits(&place.session, &path);
         if mode == Mode::Auto {
-            return self.take(&place, vec![path], None, self.auto_minutes(&place.room)?, How::Edit).await;
+            let taken = self.take(&place, vec![path], None, self.auto_minutes(&place.room)?, How::Edit).await;
+            self.status_changed();
+            return taken;
         }
         let peers = lock(&self.0.store).peers()?;
         let (clashes, own) = {
@@ -490,6 +592,7 @@ impl Node {
         if own {
             return self.take(&place, vec![path], None, 1, How::Edit).await;
         }
+        self.status_changed();
         Ok(Taken { blocked: self.blocks(&place, &path, clashes, &peers)?, ..Taken::default() })
     }
 
@@ -635,7 +738,7 @@ impl Node {
                 person: (!peer.mine).then(|| peer.person.clone()),
                 why: lock.why,
                 minutes_left: lock.left_seconds.div_ceil(60),
-                told: place.wakes && !lock.elsewhere && !table.waits_full(session),
+                told: place.wakes && !lock.elsewhere && issue_of(&path).is_none() && !table.waits_full(session),
                 outranked: !over && !lock.elsewhere && self.level_here(&peer, &lock.agent) < *level,
                 path,
             });
@@ -650,7 +753,7 @@ impl Node {
                 taken.blocked.extend(self.blocks(place, &path, clashes, &peers)?);
             }
             if taken.blocked.is_empty() {
-                bail!("someone else asked for the same files at the same moment; try again");
+                bail!("someone else asked for the same at the same moment; try again");
             }
             return Ok(taken);
         }
@@ -711,14 +814,18 @@ impl Node {
 
     fn tell_yielded(&self, yielded: Vec<Held>, who: &str) {
         for h in yielded {
-            self.tell(
-                &h.session,
-                format!(
+            let text = match issue_of(&h.path) {
+                Some(key) => format!(
+                    "{who} has more say than you and took over issue {}. Stop working on it, commit and push what you have, and tell {who} where it is.",
+                    issue_name(key)
+                ),
+                None => format!(
                     "{who} has more say than you and took over {}, which you had locked. Stop changing it. \
                      If you have changes there that they cannot see yet, commit and push them, or tell {who} what they are.",
                     h.path
                 ),
-            );
+            };
+            self.tell(&h.session, text);
         }
     }
 
@@ -920,12 +1027,19 @@ impl Node {
                     }
                     notices.push((
                         h.session.clone(),
-                        format!(
-                            "{} now has {} locked too. Either the computers could not ask each other, or a person there chose \
-                             to go past your lock. Agree with them before you change it further.",
-                            new.holder,
-                            guard::file_name(&new.lock.path)
-                        ),
+                        match issue_of(&h.path) {
+                            Some(key) => format!(
+                                "{} has claimed issue {} too, because the computers could not ask each other. Agree now who does it; the other one calls `release`.",
+                                new.holder,
+                                issue_name(key)
+                            ),
+                            None => format!(
+                                "{} now has {} locked too. Either the computers could not ask each other, or a person there chose \
+                                 to go past your lock. Agree with them before you change it further.",
+                                new.holder,
+                                guard::file_name(&new.lock.path)
+                            ),
+                        },
                     ));
                 }
             }
@@ -979,6 +1093,9 @@ impl Node {
             if text != table.saved && lock(&self.0.store).set("waiting-files", &text).is_ok() {
                 table.saved = text;
             }
+        }
+        if !free.is_empty() {
+            self.status_changed();
         }
         for (session, files) in free {
             self.tell(
@@ -1070,7 +1187,7 @@ impl Node {
     pub fn unlock_files(&self, caller: &Caller, files: Option<&[String]>) -> Result<Vec<String>> {
         let place = self.lock_place(caller)?.context("locks work inside a room, and this folder is not in one")?;
         let Some(files) = files.filter(|f| !f.is_empty()) else {
-            let gone = self.drop_locks(|h| h.session == place.session)?;
+            let gone = self.drop_locks(|h| h.session == place.session && issue_of(&h.path).is_none())?;
             return Ok(gone.into_iter().map(|h| h.path).collect());
         };
         let paths: Vec<String> = files.iter().map(|f| lockable(f, &place)).collect::<Result<_>>()?;
@@ -1093,11 +1210,14 @@ impl Node {
 
     /// The person's own decision: ends a lock held here, or works past one held elsewhere.
     pub fn break_lock(&self, id: &str) -> Result<LockView> {
-        let view = self.locks()?.into_iter().find(|l| l.id == id).context("that lock is gone already")?;
+        let view = self.all_locks()?.into_iter().find(|l| l.id == id).context("that lock is gone already")?;
         if view.here {
             let gone = self.drop_locks(|h| h.id == id)?;
             for h in gone {
-                self.tell(&h.session, format!("Your user released your lock on {}.", h.path));
+                self.tell(&h.session, match issue_of(&h.path) {
+                    Some(key) => format!("Your user took issue {} back from you. Stop working on it and say where your changes are.", issue_name(key)),
+                    None => format!("Your user released your lock on {}.", h.path),
+                });
             }
         } else {
             {
@@ -1115,7 +1235,18 @@ impl Node {
         Ok(view)
     }
 
+    /// Files and folders.
     pub fn locks(&self) -> Result<Vec<LockView>> {
+        Ok(self.all_locks()?.into_iter().filter(|l| issue_of(&l.path).is_none()).collect())
+    }
+
+    /// Issues, with their key as the path and their title as the reason.
+    pub fn claims(&self) -> Result<Vec<LockView>> {
+        let named = |l: LockView| issue_of(&l.path).map(String::from).map(|path| LockView { path, ..l });
+        Ok(self.all_locks()?.into_iter().filter_map(named).collect())
+    }
+
+    fn all_locks(&self) -> Result<Vec<LockView>> {
         let (names, here) = (self.session_names(), self.device()?);
         let peers = lock(&self.0.store).peers()?;
         let mut table = lock(&self.0.locks);
@@ -1193,7 +1324,7 @@ impl Node {
 
     fn blocks(&self, place: &Place, path: &str, clashes: Vec<Clash>, peers: &[Peer]) -> Result<Vec<Block>> {
         let (names, levels, here) = (self.session_names(), self.session_levels(), self.device()?);
-        let told = place.wakes && !lock(&self.0.locks).waits_full(&place.session);
+        let told = place.wakes && issue_of(path).is_none() && !lock(&self.0.locks).waits_full(&place.session);
         let name = |session: &str| format!("{}@{here}", names.get(session).map_or("agent", String::as_str));
         let peer = |id: EndpointId| peers.iter().find(|p| p.id == id);
         let there = |id: EndpointId, agent: &str| format!("{agent}@{}", peer(id).map_or("removed", |p| p.name.as_str()));

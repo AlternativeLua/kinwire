@@ -9,8 +9,8 @@ pub const MAIN: &[u8] = b"kinwire/1";
 pub const PAIR: &[u8] = b"kinwire/pair/1";
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
-/// What this version understands. 2 has locks, 3 has quiet mode and read receipts.
-pub const SPEAKS: u32 = 3;
+/// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs.
+pub const SPEAKS: u32 = 4;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
 const CODE_PREFIX: &str = "kinwire-";
@@ -27,12 +27,24 @@ pub enum Frame {
         credit: Option<Credit>,
         #[serde(default)]
         speaks: u32,
+        /// What it runs, as `system` names it.
+        #[serde(default)]
+        system: Option<String>,
+        /// The rooms the other computer may use and that have a folder here.
+        #[serde(default)]
+        rooms: Vec<String>,
     },
     Message(Envelope),
     /// These messages were read. Only for computers that speak 3 or more.
     Read { marks: Vec<ReadMark> },
     /// Asked before files are locked. Computers from before 0.2 refuse it.
     Claim(Claim),
+    /// A test run the sender keeps, as it stands now. This and the next two are only for computers that speak 4 or more.
+    Run(Run),
+    /// All test runs the sender keeps. Others are gone.
+    Runs { ids: Vec<String> },
+    /// Asks the computer that keeps a run to write down who takes a check, or how it went.
+    Mark { run: String, check: u32, agent: String, state: String, note: Option<String>, commit: Option<String> },
     Ping,
 }
 
@@ -89,6 +101,54 @@ pub struct Claim {
     pub over: bool,
     #[serde(default)]
     pub branch: Option<String>,
+}
+
+/// A list of checks for several computers. One computer keeps it and decides who gets which check.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Run {
+    pub id: String,
+    pub room: String,
+    pub title: String,
+    /// Who made it, on the first of `computers`.
+    pub by: String,
+    pub commit: Option<String>,
+    pub branch: Option<String>,
+    pub age_seconds: u64,
+    /// The keeper first, by the names it knows them under.
+    pub computers: Vec<Computer>,
+    /// Which of them the reader is.
+    pub you: usize,
+    pub checks: Vec<Check>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Computer {
+    pub name: String,
+    pub system: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Check {
+    pub text: String,
+    /// `any`, `every`, a system, or `@` and the number of a computer.
+    pub place: String,
+    /// The number of the check that has to pass first, counted from 1.
+    #[serde(default)]
+    pub after: Option<u32>,
+    #[serde(default)]
+    pub running: Vec<Mark>,
+    #[serde(default)]
+    pub results: Vec<Mark>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Mark {
+    pub computer: usize,
+    pub agent: String,
+    pub state: String,
+    pub note: Option<String>,
+    pub commit: Option<String>,
+    pub age_seconds: u64,
 }
 
 /// How a person wants to be named in `Co-authored-by` lines.
@@ -156,6 +216,31 @@ pub struct Agent {
     /// Messages wait until its quiet time ends.
     #[serde(default)]
     pub quiet: bool,
+    #[serde(default)]
+    pub status: Status,
+}
+
+/// What an agent is busy with, as far as its computer can tell without asking it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Status {
+    /// `works`, `waits`, `idle`, or nothing from a computer that does not say.
+    pub state: String,
+    pub doing: Option<String>,
+    pub waits_for: Option<String>,
+    /// How long all of this has been so.
+    pub age_seconds: u64,
+}
+
+/// What Claude Code's hooks say about a session.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    Works,
+    Idle,
+    /// It asks its user to allow this kind of thing, or asks a question.
+    Asks { question: bool },
+    /// A tool finished that was begun this many milliseconds ago.
+    Went { began: i64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -223,6 +308,25 @@ impl Invite {
         // Whoever made the code chose these, and they are shown before anyone agrees to anything.
         ensure!(invite.rooms.len() <= 100 && invite.rooms.iter().all(|r| guard::is_slug(r)), "the code is damaged, or was made by hand");
         Ok(Self { device: guard::slug(&invite.device), person: guard::person(&invite.person), ..invite })
+    }
+}
+
+/// `mac`, `linux`, `wsl`, or the name of another system.
+pub fn system() -> String {
+    let wsl = || std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_lowercase().contains("microsoft"));
+    match std::env::consts::OS {
+        "macos" => "mac".into(),
+        "linux" if wsl() => "wsl".into(),
+        other => other.into(),
+    }
+}
+
+pub fn system_name(system: &str) -> &str {
+    match system {
+        "mac" => "macOS",
+        "linux" => "Linux",
+        "wsl" => "Windows with WSL",
+        other => other,
     }
 }
 

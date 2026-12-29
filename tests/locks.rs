@@ -248,7 +248,7 @@ async fn a_hostile_or_older_computer_does_little_harm() {
         branch: None,
     };
     let locks = vec![lock("taken.rs", "game"), lock("plan2.md", "secret"), lock(".", "game"), lock("..", "game")];
-    let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3 };
+    let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3, system: None, rooms: vec![] };
     ask(&conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap();
     let theirs: Vec<_> = a.node.locks().unwrap().into_iter().filter(|l| !l.here).collect();
     assert_eq!(theirs.len(), 1);
@@ -329,7 +329,7 @@ async fn levels_order_the_sessions_of_one_computer() {
     assert!(one.next().await.contains("You have more say than it"));
     // The level belongs to the session, so another one cannot get it by taking its name.
     a.node.unregister(&one.caller.session).unwrap();
-    a.node.announce(&two.caller, None, None, Some("game".into())).unwrap();
+    a.node.announce(&two.caller, None, None, Some("game".into()), None).unwrap();
     assert_eq!(a.node.overview().unwrap().agents[0].agent.level, Level::Helper);
     one.caller.pid = Some(std::process::id() as i32);
     a.node.register(one.caller.clone()).unwrap();
@@ -373,7 +373,7 @@ impl Guest {
     }
 
     async fn hello(&self, locks: Vec<Lock>) -> Answer {
-        let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3 };
+        let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3, system: None, rooms: vec![] };
         serde_json::from_slice(&ask(&self.conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap()).unwrap()
     }
 }
@@ -502,7 +502,7 @@ async fn a_takeover_that_fails_elsewhere_costs_nobody_a_lock() {
 #[tokio::test(flavor = "multi_thread")]
 async fn names_of_computers_and_sessions_are_not_mixed_up() {
     let (a, b, ann, ben) = connected().await;
-    let rename = |name: &str| a.node.announce(&ann.caller, None, None, Some(name.into())).map_err(|e| e.to_string());
+    let rename = |name: &str| a.node.announce(&ann.caller, None, None, Some(name.into()), None).map_err(|e| e.to_string());
     assert!(rename("arch").unwrap_err().contains("name of a computer") && rename("mac").is_err());
     assert!(a.node.set_level("arch", Level::Lead).is_err() && a.node.set_trust("game", Some(Level::Lead)).is_err());
     assert_eq!(a.node.peers().unwrap()[0].trust, None, "undecided is not the same as member");

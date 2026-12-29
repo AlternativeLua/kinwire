@@ -70,7 +70,7 @@ async fn people_reach_only_what_is_shared() {
     assert!(b.type_to("secret@mac", "x", false).await.unwrap().contains("refused"));
     assert!(b.type_to("#secret", "x", false).await.unwrap_err().contains("no room called secret"));
     assert!(hidden.silent().await);
-    assert!(a.node.announce(&ann.caller, None, None, Some("human".into())).unwrap_err().to_string().contains("the person here"));
+    assert!(a.node.announce(&ann.caller, None, None, Some("human".into()), None).unwrap_err().to_string().contains("the person here"));
     a.folder("human");
     let odd = a.open("human");
     assert_eq!(a.node.who(&odd.caller).unwrap().me.name, "human-2");
@@ -415,7 +415,7 @@ async fn everything_at_once_does_not_hang() {
                     15 => drop(node.configure("receipts", if even { "on" } else { "off" })),
                     16 => drop(node.forget(&Forget::OlderThan { days: 0 })),
                     17 => drop(node.register(me.clone())),
-                    18 => drop(node.announce(&me, Some("z".into()), Some(vec!["src".into()]), None)),
+                    18 => drop(node.announce(&me, Some("z".into()), Some(vec!["src".into()]), None, None)),
                     19 => drop(node.locks().map(|l| l.first().map(|l| node.break_lock(&l.id)))),
                     20 => drop(node.change_peer(&other, if even { PeerChange::Pause } else { PeerChange::Resume })),
                     21 => drop(node.log(20).map(|l| l.last().map(|l| node.letter_text(l.seq)))),

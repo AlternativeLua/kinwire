@@ -1,4 +1,5 @@
 use crate::locks::Held;
+use crate::runs::Kept;
 use crate::wire::{Credit, Envelope, Level, ReadMark, now};
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
@@ -127,6 +128,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS trust(peer TEXT PRIMARY KEY, level INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS credits(
                  peer TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, allowed INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS reports(
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT, peer TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS mail_open ON mail(state, incoming);",
         )?;
         for (table, column) in [
@@ -169,8 +173,42 @@ impl Store {
         }
         self.0.execute("DELETE FROM sessions WHERE live = 0 AND seen < ?1", [now() - KEEP_DAYS * DAY_MS])?;
         self.0.execute("DELETE FROM quiets WHERE until < ?1", [now()])?;
+        self.0.execute("DELETE FROM reports WHERE at < ?1", [now() - days * DAY_MS])?;
         self.0.execute("DELETE FROM levels WHERE session NOT IN (SELECT id FROM sessions)", [])?;
         self.0.execute("DELETE FROM person_wrote WHERE at < ?1", [now() - days * DAY_MS])?;
+        Ok(())
+    }
+
+    pub fn runs(&self) -> Result<Vec<Kept>> {
+        let mut query = self.0.prepare_cached("SELECT body FROM runs")?;
+        let rows = query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // One that a later version wrote differently is left out rather than keeping kinwire from starting.
+        Ok(rows.iter().filter_map(|body| serde_json::from_str(body).ok()).collect())
+    }
+
+    pub fn save_run(&self, run: &Kept) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO runs VALUES (?1, ?2)", [&run.id, &serde_json::to_string(run)?])?;
+        Ok(())
+    }
+
+    pub fn remove_run(&self, id: &str) -> Result<()> {
+        self.0.execute("DELETE FROM runs WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// What has to be written into another computer's test run once it is connected.
+    pub fn add_report(&self, peer: EndpointId, body: &str) -> Result<()> {
+        self.0.execute("INSERT INTO reports(peer, body, at) VALUES (?1, ?2, ?3)", params![peer.to_string(), body, now()])?;
+        Ok(())
+    }
+
+    pub fn next_report(&self, peer: EndpointId) -> Result<Option<(i64, String)>> {
+        let mut query = self.0.prepare_cached("SELECT seq, body FROM reports WHERE peer = ?1 ORDER BY seq LIMIT 1")?;
+        Ok(query.query_row([peer.to_string()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    pub fn drop_report(&self, seq: i64) -> Result<()> {
+        self.0.execute("DELETE FROM reports WHERE seq = ?1", [seq])?;
         Ok(())
     }
 
@@ -480,6 +518,8 @@ impl Store {
         self.0.execute("DELETE FROM peers WHERE id = ?1", [id.to_string()])?;
         self.0.execute("DELETE FROM credits WHERE peer = ?1", [id.to_string()])?;
         self.0.execute("DELETE FROM trust WHERE peer = ?1", [id.to_string()])?;
+        self.0.execute("DELETE FROM reports WHERE peer = ?1", [id.to_string()])?;
+        self.0.execute("DELETE FROM settings WHERE key = 'about:' || ?1", [id.to_string()])?;
         self.0.execute(
             "UPDATE mail SET state = 'refused', note = 'the computer was removed' WHERE peer = ?1 AND state = 'queued'",
             [id.to_string()],

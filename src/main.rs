@@ -3,13 +3,15 @@ use clap::{Parser, Subcommand};
 use kinwire::credit::{self, CreditView};
 use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
-use kinwire::locks::{LockView, Taken};
+use kinwire::issues;
+use kinwire::locks::{LockView, Taken, issue_key, issue_name};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
+use kinwire::runs::{self, Plan, Planned, Report, RunView};
 use kinwire::short;
 use kinwire::node::{more_say, Caller, Node, Overview, Settings};
 use kinwire::store::Forget;
-use kinwire::wire::{Credit, Invite, Level, now};
+use kinwire::wire::{Credit, Invite, Level, Turn, now};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
@@ -56,6 +58,16 @@ enum Cmd {
     Unlock {
         /// The file or folder as `kinwire locks` shows it
         file: String,
+    },
+    /// Show the open issues of the project in this folder, and which agent is on which
+    Issues {
+        #[command(subcommand)]
+        command: Option<IssuesCmd>,
+    },
+    /// Show the test runs, or start one and take part
+    Tests {
+        #[command(subcommand)]
+        command: Option<TestsCmd>,
     },
     /// Show which agents have more say, or change it: `kinwire level api lead`
     Level {
@@ -161,6 +173,52 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum IssuesCmd {
+    /// End an agent's claim on an issue
+    Free {
+        /// The number of the issue
+        issue: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TestsCmd {
+    /// Start a run from a Markdown list with one check per line, such as `- mac: The app opens`
+    Start {
+        file: PathBuf,
+        /// Only needed when the file is in no linked folder
+        #[arg(long)]
+        room: Option<String>,
+    },
+    /// Say that a check passed on this computer
+    Pass {
+        check: u32,
+        note: Vec<String>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Say that a check failed on this computer, and what went wrong
+    Fail {
+        check: u32,
+        #[arg(required = true)]
+        note: Vec<String>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Leave a check out on this computer
+    Skip {
+        check: u32,
+        note: Vec<String>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Do all checks of a run once more
+    Again { run: String },
+    /// Remove a run and its results
+    Remove { run: String },
+}
+
+#[derive(Subcommand)]
 enum RoomCmd {
     /// Sessions opened in this folder join the room
     Add { name: String, folder: PathBuf },
@@ -258,6 +316,7 @@ async fn run(command: Cmd) -> Result<()> {
         }
         Cmd::Hook { event, .. } if event == "edit" => return before_edit(&home).await,
         Cmd::Hook { event, .. } if event == "prompt" || event == "turn" => return seen(&home).await,
+        Cmd::Hook { event, .. } if matches!(event.as_str(), "asks" | "tool" | "idle") => return turned(&home, &event).await,
         Cmd::Hook { event, .. } if event == "start" || event == "end" => return hook(&home, &event).await,
         // A newer plugin may know hooks that this program does not.
         Cmd::Hook { .. } => return Ok(()),
@@ -270,6 +329,7 @@ async fn run(command: Cmd) -> Result<()> {
         }
         Cmd::Restart => ipc::stop(&home).await?,
         Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } | Cmd::Locks => {}
+        Cmd::Issues { command: None } | Cmd::Tests { command: None } => {}
         Cmd::Set { name: None, .. } | Cmd::Quiet { time: None, .. } | Cmd::Level { level: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
         Cmd::Room(RoomCmd::List) | Cmd::Peer(PeerCmd::List) => {}
         _ => person_only()?,
@@ -289,11 +349,21 @@ async fn run(command: Cmd) -> Result<()> {
             rooms(&home).await?;
             println!("\nPaired computers:");
             peers(&home).await?;
+            println!("\nAgents:");
+            let all: Overview = ipc::call(&home, &Request::Overview).await?;
+            if all.agents.is_empty() {
+                println!("  none are open");
+            }
+            for a in &all.agents {
+                println!("  {}{}", a.address, mcp::standing_now(&a.agent));
+            }
             println!("\nLocked files:");
             locks(&home).await?;
         }
         Cmd::Overview => return kinwire::tui::open(home).await,
         Cmd::Locks => locks(&home).await?,
+        Cmd::Issues { command } => issue_command(&home, command).await?,
+        Cmd::Tests { command } => test_command(&home, command).await?,
         Cmd::Unlock { file } => {
             let all: Vec<LockView> = ipc::call(&home, &Request::Locks).await?;
             let hits: Vec<_> = all.into_iter().filter(|l| l.path == file).collect();
@@ -587,6 +657,132 @@ async fn locks(home: &Home) -> Result<()> {
     Ok(())
 }
 
+/// The room whose folder this path is in.
+async fn room_of(home: &Home, path: &std::path::Path) -> Result<Option<(String, PathBuf)>> {
+    let path = std::path::absolute(path)?;
+    let path = path.canonicalize().unwrap_or(path);
+    let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+    Ok(rooms.into_iter().filter(|(_, folder)| path.starts_with(folder)).max_by_key(|(_, folder)| folder.components().count()))
+}
+
+async fn issue_command(home: &Home, command: Option<IssuesCmd>) -> Result<()> {
+    let claims: Vec<LockView> = ipc::call(home, &Request::Claims).await?;
+    if let Some(IssuesCmd::Free { issue }) = command {
+        let key = issue_key(&issue)?;
+        let hits: Vec<_> = claims.into_iter().filter(|c| c.path == key).collect();
+        if hits.is_empty() {
+            bail!("nobody has claimed issue {}", issue_name(&key));
+        }
+        for c in hits {
+            ipc::call::<LockView>(home, &Request::BreakLock { id: c.id }).await?;
+            match c.here {
+                true => println!("Issue {} is free. {} had it.", issue_name(&key), c.holder),
+                false => println!("Agents here may now claim issue {}. {} still has it there, so agree with them.", issue_name(&key), c.holder),
+            }
+        }
+        return Ok(());
+    }
+    let here = std::env::current_dir()?;
+    let room = room_of(home, &here).await?;
+    let claims: Vec<LockView> = claims.into_iter().filter(|c| room.as_ref().is_none_or(|(name, _)| c.room == *name)).collect();
+    println!("Claimed:");
+    if claims.is_empty() {
+        println!("  none");
+    }
+    for c in &claims {
+        println!("  {:6} {}  {}", issue_name(&c.path), c.holder, c.why.as_deref().unwrap_or_default());
+    }
+    println!("\nFree:");
+    match issues::open(&here).await {
+        Err(error) => println!("  not listed: {error:#}"),
+        Ok(open) => {
+            let around = issues::Around { claims: &claims, login: open.login.clone(), ..Default::default() };
+            let fits = issues::fit(&open.list, &around);
+            let free: Vec<_> = fits.iter().filter(|f| f.standing < issues::Standing::Taken).collect();
+            if free.is_empty() {
+                println!("  none");
+            }
+            for f in free {
+                let remarks = if f.remarks.is_empty() { String::new() } else { format!("  ({})", f.remarks.join("; ")) };
+                println!("  {:6} {}{remarks}", format!("#{}", f.issue.number), f.issue.title);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn test_command(home: &Home, command: Option<TestsCmd>) -> Result<()> {
+    let (_, all): (String, Vec<RunView>) = ipc::call(home, &Request::Runs { caller: None }).await?;
+    let folder_of = async |id: Option<&String>| -> Result<Option<PathBuf>> {
+        let room = all.iter().find(|v| id.is_none_or(|id| v.run.id == *id)).map(|v| v.run.room.clone());
+        let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+        Ok(rooms.into_iter().find(|(name, _)| Some(name) == room.as_ref()).map(|(_, path)| path))
+    };
+    let say = async |state: &str, check: u32, note: Vec<String>, run: Option<String>| -> Result<()> {
+        let commit = match folder_of(run.as_ref()).await? {
+            Some(folder) => mcp::commit_of(&folder).await.0,
+            None => None,
+        };
+        let note = Some(note.join(" ")).filter(|n| !n.is_empty());
+        let report = Box::new(Report { run, check, state: state.into(), note, commit });
+        let answer: String = ipc::call(home, &Request::Report { caller: None, report }).await?;
+        println!("{answer}");
+        Ok(())
+    };
+    let plan = async |plan: Plan| -> Result<()> {
+        let planned: Planned = ipc::call(home, &Request::PlanRun { caller: None, plan: Box::new(plan) }).await?;
+        println!("{}", runs::show(&planned.view, None));
+        for remark in planned.remarks {
+            println!("{remark}");
+        }
+        Ok(())
+    };
+    match command {
+        None if all.is_empty() => println!("There are no test runs. Start one with: kinwire tests start <file>"),
+        None => {
+            let texts: Vec<String> = all.iter().map(|v| runs::show(v, Some(kinwire::wire::HUMAN))).collect();
+            println!("{}", texts.join("\n\n"));
+        }
+        Some(TestsCmd::Start { file, room }) => {
+            let text = std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", file.display()))?;
+            let room = match room {
+                Some(room) => room,
+                None => match room_of(home, &file).await? {
+                    Some((room, _)) => room,
+                    None => bail!("that file is in no linked folder; say which room with --room"),
+                },
+            };
+            let (title, checks) = runs::checklist(&text);
+            let title = title.unwrap_or_else(|| file.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            let folder = std::path::absolute(&file)?.parent().map(PathBuf::from).unwrap_or_default();
+            let (commit, branch, missing) = mcp::commit_of(&folder).await;
+            plan(Plan { room: Some(room), title, checks, commit, branch, again: None }).await?;
+            if let Some(missing) = missing {
+                println!("{missing}");
+            }
+        }
+        Some(TestsCmd::Again { run }) => {
+            let room = match all.iter().find(|v| v.run.id == run) {
+                Some(v) => v.run.room.clone(),
+                None => bail!("there is no test run {run}"),
+            };
+            let (commit, branch, _) = match folder_of(Some(&run)).await? {
+                Some(folder) => mcp::commit_of(&folder).await,
+                None => (None, None, None),
+            };
+            plan(Plan { room: Some(room), commit, branch, again: Some(run), ..Plan::default() }).await?;
+        }
+        Some(TestsCmd::Pass { check, note, run }) => say("pass", check, note, run).await?,
+        Some(TestsCmd::Fail { check, note, run }) => say("fail", check, note, run).await?,
+        Some(TestsCmd::Skip { check, note, run }) => say("skip", check, note, run).await?,
+        Some(TestsCmd::Remove { run }) => {
+            ipc::call::<()>(home, &Request::RemoveRun { run: run.clone() }).await?;
+            println!("{run} is removed.");
+        }
+    }
+    Ok(())
+}
+
 async fn hooks(home: &Home, on: bool) -> Result<()> {
     let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
     for line in credit::sync_hooks(&rooms, on) {
@@ -729,6 +925,10 @@ async fn seen(home: &Home) -> Result<()> {
         cwd: input.cwd,
         socket: None,
     };
+    if ipc::running(home).await {
+        let turn = if input.prompt.is_some() { Turn::Works } else { Turn::Idle };
+        ipc::call::<()>(home, &Request::Turn { caller: caller.clone(), turn }).await?;
+    }
     // What kinwire, other sessions or Claude Code itself put in begins with a tag.
     if input.prompt.as_ref().is_some_and(|p| !p.trim_start().starts_with('<') && !p.contains(mark)) && ipc::running(home).await {
         let request = Request::PersonWrote { caller: caller.clone() };
@@ -760,6 +960,36 @@ async fn seen(home: &Home) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct TurnInput {
+    session_id: String,
+    cwd: PathBuf,
+    #[serde(default)]
+    tool_name: String,
+    #[serde(default)]
+    duration_ms: Option<i64>,
+}
+
+/// Says how far a session is, so that others can see it. Only the kind of event is passed on, never what it is about.
+async fn turned(home: &Home, event: &str) -> Result<()> {
+    let input: TurnInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
+    if !ipc::running(home).await {
+        return Ok(());
+    }
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: None,
+    };
+    let turn = match event {
+        "asks" => Turn::Asks { question: input.tool_name == "AskUserQuestion" },
+        "tool" => Turn::Went { began: now() - input.duration_ms.unwrap_or(0) },
+        _ => Turn::Idle,
+    };
+    tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &Request::Turn { caller, turn })).await?
 }
 
 /// `30m`, `2h` or `1d` in minutes.
@@ -844,7 +1074,8 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         };
         println!(
             "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
-             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them.{}{locks}",
+             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them. \
+             Before you work on an issue, `claim` it.{}{locks}",
             me.name,
             me.device,
             mcp::standing(me.level)

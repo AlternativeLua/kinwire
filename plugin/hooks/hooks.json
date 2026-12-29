@@ -1,22 +1,31 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "kinwire", "args": ["hook", "start"], "timeout": 10 }] }
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "start"], "timeout": 10}]}
     ],
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "kinwire", "args": ["hook", "prompt"], "timeout": 10 }] }
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "prompt"], "timeout": 10}]}
     ],
     "PreToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
-        "hooks": [{ "type": "command", "command": "kinwire", "args": ["hook", "edit"], "timeout": 10 }]
-      }
+      {"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "edit"], "timeout": 10}]}
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "kinwire", "args": ["hook", "turn"], "timeout": 10 }] }
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "turn"], "timeout": 10}]}
     ],
     "SessionEnd": [
-      { "hooks": [{ "type": "command", "command": "kinwire", "args": ["hook", "end"] }] }
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "end"]}]}
+    ],
+    "PermissionRequest": [
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "asks"], "timeout": 10, "async": true}]}
+    ],
+    "PostToolUse": [
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "tool"], "timeout": 10, "async": true}]}
+    ],
+    "PostToolUseFailure": [
+      {"hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "tool"], "timeout": 10, "async": true}]}
+    ],
+    "Notification": [
+      {"matcher": "idle_prompt", "hooks": [{"type": "command", "command": "kinwire", "args": ["hook", "idle"], "timeout": 10, "async": true}]}
     ]
   }
 }

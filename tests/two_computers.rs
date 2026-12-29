@@ -152,11 +152,11 @@ async fn overlapping_files_are_reported() {
     let (a, b) = friends().await;
     let (ann, ben) = (a.open("game"), b.open("game"));
     until("connected", || !a.sees(&ann).is_empty()).await;
-    b.node.announce(&ben.caller, Some("netcode".into()), Some(vec!["src/net".into()]), Some("net".into())).unwrap();
+    b.node.announce(&ben.caller, Some("netcode".into()), Some(vec!["src/net".into()]), Some("net".into()), None).unwrap();
     until("ann hears of it", || a.sees(&ann) == ["net@arch"]).await;
-    let overlaps = a.node.announce(&ann.caller, None, Some(vec!["src/net/mod.rs".into()]), None).unwrap();
+    let overlaps = a.node.announce(&ann.caller, None, Some(vec!["src/net/mod.rs".into()]), None, None).unwrap();
     assert_eq!(overlaps, [("net@arch".to_string(), "src/net".to_string())]);
-    assert!(a.node.announce(&ann.caller, None, Some(vec!["src/ui".into()]), None).unwrap().is_empty());
+    assert!(a.node.announce(&ann.caller, None, Some(vec!["src/ui".into()]), None, None).unwrap().is_empty());
     assert!(a.say(&ann, "game@arch", "the old name still works").await.unwrap()[0].0);
 }
 
@@ -236,7 +236,7 @@ async fn a_hostile_guest_is_contained() {
         assert!(matches!(give(&conn, e).await, Answer::Refused { .. }), "{:?}", e.to);
     }
     let fake = Agent { name: "root".into(), room: Some("secret".into()), ..Agent::default() };
-    ask(&conn, &serde_json::to_vec(&Frame::Hello { agents: vec![fake], addr: None, locks: vec![], credit: None, speaks: 3 }).unwrap()).await.unwrap();
+    ask(&conn, &serde_json::to_vec(&Frame::Hello { agents: vec![fake], addr: None, locks: vec![], credit: None, speaks: 3, system: None, rooms: vec![] }).unwrap()).await.unwrap();
     assert!(!a.sees(&hidden).iter().any(|s| s.starts_with("root")));
     assert!(hidden.silent().await);
 
@@ -267,6 +267,7 @@ async fn guest(a: &Computer, name: &str) -> (Endpoint, Connection, SecretKey) {
 fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
     let agents = (0..files)
         .map(|n| Agent {
+            status: Default::default(),
             name: format!("a{n}"),
             level: Default::default(),
             quiet: false,
@@ -276,7 +277,7 @@ fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
         })
         .collect();
     let addr = iroh::EndpointAddr::new(key.public()).with_ip_addr(([127, 0, 0, 1], port).into());
-    serde_json::to_vec(&Frame::Hello { agents, addr: Some(addr), locks: vec![], credit: None, speaks: 3 }).unwrap()
+    serde_json::to_vec(&Frame::Hello { agents, addr: Some(addr), locks: vec![], credit: None, speaks: 3, system: None, rooms: vec![] }).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -318,7 +319,7 @@ async fn guest_text_stays_marked_and_small() {
     ask(&conn, &hello(9, &key, 40)).await.unwrap();
     let seen = a.node.who(&ann.caller).unwrap().agents;
     assert!(seen.len() <= 30 && seen.iter().all(|s| s.agent.files.len() <= 20));
-    let overlaps = a.node.announce(&ann.caller, None, Some(vec![".".into()]), None).unwrap();
+    let overlaps = a.node.announce(&ann.caller, None, Some(vec![".".into()]), None, None).unwrap();
     assert!(overlaps.len() <= 20 && overlaps.iter().all(|(_, file)| !file.contains(' ')), "{overlaps:?}");
 }
 
@@ -403,7 +404,7 @@ async fn local_mail_finds_the_right_session() {
     let (mut game, mut other) = (a.open("game"), a.open("other"));
     a.say(&game, "other@mac", "across rooms").await.unwrap();
     let id = message_id(&other.next().await);
-    a.node.announce(&game.caller, None, None, Some("renamed".into())).unwrap();
+    a.node.announce(&game.caller, None, None, Some("renamed".into()), None).unwrap();
     a.node.send(&other.caller, None, "and back".into(), Some(id), false).await.unwrap();
     assert!(game.next().await.contains("and back"));
     assert_eq!(a.node.inbox(&game.caller, 10, false).unwrap().len(), 1);
@@ -432,7 +433,7 @@ async fn rooms_include_own_computers_and_forget_old_work() {
     assert!(two.next().await.contains("to all"));
 
     let mover = a.open("secret");
-    a.node.announce(&mover.caller, Some("buying X".into()), Some(vec!["deal.txt".into()]), None).unwrap();
+    a.node.announce(&mover.caller, Some("buying X".into()), Some(vec!["deal.txt".into()]), None, None).unwrap();
     a.node.register(Caller { cwd: a.folder("game"), ..mover.caller.clone() }).unwrap();
     until("it shows up in the new room", || a.sees(&one).contains(&"game-2@mac".into())).await;
     let agents = a.node.who(&one.caller).unwrap().agents;
@@ -445,7 +446,7 @@ async fn short_names_never_pick_a_stranger_and_pairing_survives_idlers() {
     let (a, b) = friends().await;
     let ann = a.open("game");
     let ben = b.open("game");
-    b.node.announce(&ben.caller, None, None, Some("backend".into())).unwrap();
+    b.node.announce(&ben.caller, None, None, Some("backend".into()), None).unwrap();
     until("ann sees backend", || a.sees(&ann) == ["backend@arch"]).await;
     assert!(a.say(&ann, "backend", "x").await.unwrap_err().contains("another person"));
 
@@ -568,7 +569,7 @@ async fn a_busy_agent_does_not_keep_computers_apart() {
     until("connected", || !a.sees(&ann).is_empty()).await;
     b.node.stop().await;
     until("gone", || a.sees(&ann).is_empty()).await;
-    let busy = |n: usize| drop(a.node.announce(&ann.caller, Some(format!("step {n}")), None, None).unwrap());
+    let busy = |n: usize| drop(a.node.announce(&ann.caller, Some(format!("step {n}")), None, None, None).unwrap());
     for n in 0..40 {
         busy(n);
         sleep(Duration::from_millis(10)).await;
@@ -579,7 +580,7 @@ async fn a_busy_agent_does_not_keep_computers_apart() {
     let start = std::time::Instant::now();
     while a.sees(&ann).is_empty() || b.sees(&ben).is_empty() {
         busy(0);
-        drop(b.node.announce(&ben.caller, Some("me too".into()), None, None).unwrap());
+        drop(b.node.announce(&ben.caller, Some("me too".into()), None, None, None).unwrap());
         assert!(start.elapsed() < Duration::from_secs(4), "still apart");
         sleep(Duration::from_millis(1)).await;
     }
@@ -618,7 +619,7 @@ async fn calls_within(seconds: u64, polite: bool) -> usize {
     while std::time::Instant::now() < end {
         // News to pass on must not speed it up either.
         n += 1;
-        a.node.announce(&ann.caller, Some(format!("step {n}")), None, None).unwrap();
+        a.node.announce(&ann.caller, Some(format!("step {n}")), None, None, None).unwrap();
         sleep(Duration::from_millis(20)).await;
     }
     calls.load(std::sync::atomic::Ordering::Relaxed)

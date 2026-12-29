@@ -1,14 +1,15 @@
 use crate::guard::{self, Limit};
 use crate::node::{Node, Outcome, QUIET_NOTE, free_name, lock};
+use crate::runs::About;
 use crate::store::Peer;
 use crate::wire::{
-    Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, ReadMark, SPEAKS, now, random, valid_id,
+    Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, ReadMark, SPEAKS, Status, now, random, valid_id,
 };
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -82,8 +83,13 @@ impl Network {
 pub(crate) struct Link {
     pub peer: EndpointId,
     conns: Mutex<Vec<Connection>>,
-    agents: Mutex<Option<Vec<Agent>>>,
+    /// With the moment they were named.
+    agents: Mutex<Option<(Instant, Vec<Agent>)>>,
     speaks: AtomicU32,
+    about: Mutex<About>,
+    runs_due: AtomicBool,
+    /// Which test runs the other computer has, and how they looked when it got them.
+    runs_sent: Mutex<HashMap<String, u64>>,
     pub wake: Notify,
     pub hello_due: AtomicBool,
     /// Someone here wants to reach the other computer, so the next call need not wait.
@@ -106,9 +112,22 @@ impl Link {
         self.speaks.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn about(&self) -> About {
+        lock(&self.about).clone()
+    }
+
+    pub(crate) fn runs_changed(&self) {
+        self.runs_due.store(true, Ordering::Relaxed);
+        self.wake.notify_one();
+    }
+
     pub fn agents(&self) -> Option<Vec<Agent>> {
         self.live()?;
-        lock(&self.agents).clone()
+        let (heard, mut agents) = lock(&self.agents).clone()?;
+        for a in &mut agents {
+            a.status.age_seconds += heard.elapsed().as_secs();
+        }
+        Some(agents)
     }
 
     /// The kind of path and the round trip. Asking also measures anew, so it costs nothing while nobody looks.
@@ -214,8 +233,12 @@ impl Node {
         if let Some(link) = links.get(&peer) {
             return link.clone();
         }
+        let about = lock(&self.0.store).setting(&format!("about:{peer}")).ok().flatten();
         let link = Arc::new(Link {
             peer,
+            about: Mutex::new(about.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()),
+            runs_due: AtomicBool::new(true),
+            runs_sent: Mutex::default(),
             conns: Mutex::default(),
             agents: Mutex::default(),
             speaks: AtomicU32::new(0),
@@ -313,7 +336,10 @@ impl Node {
     async fn work(&self, link: &Link, peer: &Peer, conn: &Connection) -> Result<Option<Duration>> {
         let mut later: Option<u64> = None;
         if link.hello_due.swap(false, Ordering::Relaxed) {
+            let rooms = self.rooms()?.into_iter().map(|(name, _)| name).filter(|name| peer.may_use(Some(name))).collect();
             let hello = Frame::Hello {
+                system: Some(self.system()?),
+                rooms,
                 agents: self.visible_to(peer),
                 addr: Some(self.0.endpoint.addr()),
                 locks: self.locks_for(peer),
@@ -331,6 +357,12 @@ impl Node {
                     return Err(error);
                 }
             }
+        }
+        if link.speaks() >= 4 {
+            later = match self.share_runs(link, peer, conn).await? {
+                Some(seconds) => Some(later.unwrap_or(900).min(seconds.clamp(5, 900))),
+                None => later,
+            };
         }
         loop {
             while link.speaks() >= 3 {
@@ -392,6 +424,42 @@ impl Node {
         }
     }
 
+    /// Sends the test runs that changed, and what was written into the other computer's runs while it was away.
+    async fn share_runs(&self, link: &Link, peer: &Peer, conn: &Connection) -> Result<Option<u64>> {
+        if link.runs_due.swap(false, Ordering::Relaxed) {
+            let again = || link.runs_due.store(true, Ordering::Relaxed);
+            let runs = self.runs_for(peer)?;
+            for run in &runs {
+                if lock(&link.runs_sent).get(&run.id) == Some(&run.print()) {
+                    continue;
+                }
+                match ask(conn, &Frame::Run(run.clone())).await.inspect_err(|_| again())? {
+                    Answer::Later { seconds } => {
+                        again();
+                        return Ok(Some(seconds));
+                    }
+                    _ => drop(lock(&link.runs_sent).insert(run.id.clone(), run.print())),
+                }
+            }
+            let ids: Vec<String> = runs.into_iter().map(|r| r.id).collect();
+            if lock(&link.runs_sent).keys().any(|known| !ids.contains(known)) {
+                ask(conn, &Frame::Runs { ids: ids.clone() }).await.inspect_err(|_| again())?;
+                lock(&link.runs_sent).retain(|known, _| ids.contains(known));
+            }
+        }
+        loop {
+            let Some((seq, body)) = lock(&self.0.store).next_report(peer.id)? else { return Ok(None) };
+            if let Ok(frame) = serde_json::from_str::<Frame>(&body) {
+                match ask(conn, &frame).await? {
+                    Answer::Later { seconds } => return Ok(Some(seconds)),
+                    Answer::Refused { reason } => tracing::info!("{} did not take a test result: {}", peer.name, guard::one_line(&reason, 200)),
+                    _ => {}
+                }
+            }
+            lock(&self.0.store).drop_report(seq)?;
+        }
+    }
+
     fn adopt(&self, link: &Arc<Link>, conn: Connection) {
         {
             let mut conns = lock(&link.conns);
@@ -402,7 +470,9 @@ impl Node {
             }
         }
         link.hello_due.store(true, Ordering::Relaxed);
-        link.wake.notify_one();
+        // It may have been restarted, and then knows no test runs.
+        lock(&link.runs_sent).clear();
+        link.runs_changed();
         let (node, link) = (self.clone(), link.clone());
         tokio::spawn(async move {
             while let Ok((mut send, mut recv)) = conn.accept_bi().await {
@@ -448,7 +518,13 @@ impl Node {
                 }
                 Answer::Ok
             }
-            Ok(Frame::Hello { agents, addr, locks, credit, speaks }) => {
+            Ok(Frame::Run(run)) => self.heard_run(&peer, run),
+            Ok(Frame::Runs { ids }) => {
+                self.heard_runs(&peer, &ids);
+                Answer::Ok
+            }
+            Ok(Frame::Mark { run, check, agent, state, note, commit }) => self.marked(&peer, &run, check, &agent, &state, note, commit),
+            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms }) => {
                 let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
                 if !lock(&self.0.rates).allow(&[limit]) {
                     return Answer::Later { seconds: 20 };
@@ -462,13 +538,27 @@ impl Node {
                     .map(|a| Agent {
                         working_on: a.working_on.map(|t| guard::quotable(&t, 200)),
                         files: a.files.iter().take(MAX_FILES).map(|f| guard::file_name(f)).collect(),
+                        status: Status {
+                            state: if guard::is_slug(&a.status.state) { a.status.state } else { String::new() },
+                            doing: a.status.doing.map(|t| guard::quotable(&t, 200)),
+                            waits_for: a.status.waits_for.map(|t| guard::quotable(&t, 200)),
+                            age_seconds: a.status.age_seconds.min(366 * 24 * 3600),
+                        },
                         ..a
                     })
                     .collect();
-                *lock(&link.agents) = Some(agents);
+                *lock(&link.agents) = Some((Instant::now(), agents));
                 // Receipts may have waited to learn whether the other side understands them.
                 if link.speaks.swap(speaks, Ordering::Relaxed) != speaks {
-                    link.wake.notify_one();
+                    link.runs_changed();
+                }
+                let rooms = rooms.into_iter().take(100).filter(|r| guard::is_slug(r) && peer.may_use(Some(r))).collect();
+                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms };
+                if std::mem::replace(&mut *lock(&link.about), about.clone()) != about {
+                    if let Ok(text) = serde_json::to_string(&about) {
+                        let _ = lock(&self.0.store).set(&format!("about:{}", peer.id), &text);
+                    }
+                    self.runs_changed();
                 }
                 self.heard_locks(&peer, locks);
                 if let Err(error) = self.heard_credit(&peer, credit) {
@@ -711,6 +801,8 @@ impl Node {
                     link.close(b"not paired");
                 }
                 self.forget_locks_of(peer.id);
+                self.forget_runs_of(peer.id);
+                self.runs_changed();
                 return Ok(());
             }
             PeerChange::Pause => peer.paused = true,
@@ -733,6 +825,7 @@ impl Node {
             self.forget_locks_of(peer.id);
         }
         self.locks_changed();
+        self.runs_changed();
         for s in lock(&self.0.sessions).iter() {
             s.wake.notify_one();
         }
