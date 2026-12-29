@@ -197,14 +197,14 @@ impl Store {
     }
 
     /// What has to be written into another computer's test run once it is connected.
-    pub fn add_report(&self, peer: EndpointId, body: &str) -> Result<()> {
-        self.0.execute("INSERT INTO reports(peer, body, at) VALUES (?1, ?2, ?3)", params![peer.to_string(), body, now()])?;
+    pub fn add_report(&self, peer: &str, body: &str) -> Result<()> {
+        self.0.execute("INSERT INTO reports(peer, body, at) VALUES (?1, ?2, ?3)", params![peer, body, now()])?;
         Ok(())
     }
 
-    pub fn next_report(&self, peer: EndpointId) -> Result<Option<(i64, String)>> {
+    pub fn next_report(&self, peer: &str) -> Result<Option<(i64, String)>> {
         let mut query = self.0.prepare_cached("SELECT seq, body FROM reports WHERE peer = ?1 ORDER BY seq LIMIT 1")?;
-        Ok(query.query_row([peer.to_string()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+        Ok(query.query_row([peer], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
     pub fn drop_report(&self, seq: i64) -> Result<()> {
@@ -679,24 +679,25 @@ impl Store {
         Ok(())
     }
 
-    /// How far the newest message from this agent, or without one from any agent, was from a person. Nothing counts from before
-    /// the user wrote to the session.
-    pub fn last_heard(&self, session: &str, from: Option<(&str, &str)>) -> Result<Option<u32>> {
-        let (peer, sender) = from.unwrap_or_default();
+    /// How many steps from a person the furthest message is that this session heard from any agent. A message that is itself fresh
+    /// from a person starts the count again, and so does the user writing to the session.
+    pub fn last_heard(&self, session: &str) -> Result<Option<u32>> {
         let mut query = self.0.prepare_cached(
-            "SELECT hop FROM mail WHERE session = ?1 AND incoming = 1 AND human = 0 AND (?2 = '' OR (peer = ?2 AND sender = ?3))
-             AND sent_at > COALESCE((SELECT at FROM person_wrote WHERE session = ?1), 0) ORDER BY seq DESC LIMIT 1",
+            "WITH heard AS (SELECT seq, hop FROM mail WHERE session = ?1 AND incoming = 1 AND human = 0
+                 AND sent_at > COALESCE((SELECT at FROM person_wrote WHERE session = ?1), 0))
+             SELECT MAX(hop) FROM heard WHERE seq >= COALESCE((SELECT MAX(seq) FROM heard WHERE hop = 0), 0)",
         )?;
-        Ok(query.query_row([session, peer, sender], |r| r.get(0)).optional()?)
+        Ok(query.query_row([session], |r| r.get(0))?)
     }
 
-    /// The same for the newest message from a session here to another computer's agent.
-    pub fn last_sent(&self, session: &str, peer: &str, to: &str) -> Result<Option<u32>> {
+    /// The same for what the session sent: to one computer, or without one to anybody.
+    pub fn last_sent(&self, session: &str, peer: &str) -> Result<Option<u32>> {
         let mut query = self.0.prepare_cached(
-            "SELECT hop FROM mail WHERE session = ?1 AND incoming = 0 AND peer = ?2 AND target = ?3
-             AND sent_at > COALESCE((SELECT at FROM person_wrote WHERE session = ?1), 0) ORDER BY seq DESC LIMIT 1",
+            "SELECT MAX(hop) FROM mail WHERE ((session = ?1 AND incoming = 0) OR (peer = 'local' AND note = ?1))
+             AND (?2 = '' OR peer = ?2) AND human = 0
+             AND sent_at > COALESCE((SELECT at FROM person_wrote WHERE session = ?1), 0)",
         )?;
-        Ok(query.query_row([session, peer, to], |r| r.get(0)).optional()?)
+        Ok(query.query_row([session, peer], |r| r.get(0))?)
     }
 
     pub fn already_received(&self, peer: &str, id: &str) -> Result<Option<Vec<String>>> {

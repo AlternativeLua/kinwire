@@ -836,7 +836,7 @@ fn busy_room() -> Overview {
         running,
         results,
     };
-    let computer = |name: &str, system: &str| Computer { name: name.into(), system: Some(system.into()) };
+    let computer = |name: &str, system: &str| Computer { name: name.into(), system: Some(system.into()), gone: false };
     let run = Run {
         id: "t-abc234".into(),
         room: "game".into(),
@@ -876,8 +876,24 @@ fn busy_room() -> Overview {
             claim("7", "net@arch", "Timeouts in the netcode", false),
         ],
         runs: vec![
-            RunView { run, person: None, here: true, connected: true },
-            RunView { run: theirs, person: Some("Ben".into()), here: false, connected: false },
+            RunView {
+                run,
+                name: "t-abc234".into(),
+                keeper: String::new(),
+                foreign: vec![],
+                person: None,
+                here: true,
+                connected: true,
+            },
+            RunView {
+                run: theirs,
+                name: "t-xyz234".into(),
+                keeper: "arch".into(),
+                foreign: vec!["arch".into()],
+                person: Some("Ben".into()),
+                here: false,
+                connected: false,
+            },
         ],
         ..full()
     }
@@ -926,12 +942,15 @@ fn issues_show_who_is_on_what() {
     let order: Vec<_> = app.issue_lines().iter().map(|l| l.key.clone()).collect();
     assert_eq!(order, ["7", "42", "51", "48"]);
 
-    select(&mut app, Row::Issue("game".into(), "51".into()));
+    select(&mut app, Row::Issue("game".into(), "51".into(), 0));
     press(&mut app, &[Enter]);
     assert!(screen(&app, 100, 30).contains("Ask api@mac to take it"));
     let sent = press(&mut app, &[Enter]);
-    assert!(matches!(&sent[..], [Act::Say { to: Some(to), text, .. }] if to == "api@mac" && text.contains("#51")), "{sent:?}");
-    select(&mut app, Row::Issue("game".into(), "42".into()));
+    assert!(
+        matches!(&sent[..], [Act::Say { to: Some(to), text, .. }] if to == "api@mac" && text.contains("#51") && !text.contains("Sound")),
+        "{sent:?}"
+    );
+    select(&mut app, Row::Issue("game".into(), "42".into(), 0));
     let freed = press(&mut app, &[Enter, Down, Enter]);
     assert!(matches!(&freed[..], [Act::Call(Request::BreakLock { id }, _)] if id == "c-42"), "{freed:?}");
     let web = Overview {
@@ -978,8 +997,12 @@ fn tests_show_every_check_and_people_can_take_part() {
     // What only the other computer can do is only shown.
     select(&mut app, Row::Check("t-abc234".into(), 2));
     press(&mut app, &[Enter]);
-    assert!(matches!(app.layers.last(), Some(Layer::Note { .. })));
+    let text = screen(&app, 100, 30);
+    assert!(text.contains("Skip it") && !text.contains("It passed"), "{text}");
     press(&mut app, &[Esc]);
+    select(&mut app, Row::Check("t-abc234".into(), 3));
+    let freed = press(&mut app, &[Enter, KeyCode::End, Down, Down, Enter]);
+    assert!(matches!(&freed[..], [Act::Report { check: 3, state: "free", .. }]), "{freed:?}");
     select(&mut app, Row::Check("t-abc234".into(), 5));
     press(&mut app, &[Enter, Down, Enter]);
     assert!(screen(&app, 100, 30).contains("What went wrong?"));
@@ -1038,4 +1061,32 @@ fn the_overview_says_what_everyone_does_and_waits_for() {
     select(&mut app, Row::Agent("net@arch".into()));
     press(&mut app, &[Enter]);
     assert!(screen(&app, 100, 30).contains("Waiting since just now"));
+}
+
+#[test]
+fn choices_are_in_sight_and_mean_what_they_say() {
+    // Long notes above the choices do not push them out of the window.
+    let mut data = busy_room();
+    let long = "It took a while and then something odd was on the screen. ".repeat(3);
+    for m in &mut data.runs[0].run.checks[0].results {
+        m.note = Some(long.clone());
+    }
+    data.runs[0].run.checks[0].text = long.clone();
+    let mut app = app(data);
+    app.go(Tab::Tests);
+    select(&mut app, Row::Check("t-abc234".into(), 1));
+    press(&mut app, &[Enter]);
+    assert!(screen(&app, 60, 16).contains("› It passed on mac"));
+
+    // Two agents have claimed the same issue while their computers were apart.
+    let mut data = busy_room();
+    let mut second = data.claims[0].clone();
+    (second.id, second.holder, second.here) = ("c-43".into(), "ui@arch".into(), false);
+    data.claims.push(second);
+    let mut app = self::app(data);
+    press(&mut app, &[Char('2')]);
+    select(&mut app, Row::Issue("game".into(), "42".into(), 1));
+    assert_eq!(screen(&app, 100, 30).matches('›').count(), 1);
+    let act = press(&mut app, &[Enter, Down, Enter]);
+    assert!(matches!(&act[..], [Act::Call(Request::BreakLock { id }, _)] if id == "c-43"), "{act:?}");
 }

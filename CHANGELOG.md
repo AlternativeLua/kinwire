@@ -8,24 +8,21 @@
 - Live status: each agent has one line that says what it is doing, what it is waiting for, and since when. It uses nothing of your Claude plan.
 - Two new pages in the overview, Issues and Tests, and the commands `kinwire issues` and `kinwire tests`. People can hand out issues and do checks themselves.
 
-### Improvements
-- The overview uses its whole width for the agents, with the latest messages below.
-- `kinwire status` shows what the agents are doing.
-
-## 0.3.3
-
 ### Fixes
-- An agent can no longer switch file locks off by running `kinwire stop`. Only a person can stop Kinwire.
+- An agent can no longer switch file locks off by running `kinwire stop`. Only a person can stop Kinwire, and it then stays off until they start it again.
 - When Kinwire ends unexpectedly, the next edit starts it again instead of going through without a check.
 - Edits right after a restart wait up to three seconds for the locks of the other computers.
 - Notices such as “stop changing this file” are sent again when a session could not take them. Before, they were lost.
-- The limit of 40 messages without a person counts every message between two agents, not only replies. It starts again when a person writes to one of them.
+- The limit of 40 messages without a person counts every message, not only replies, also when agents write in a circle or through the room. It starts again when a person writes to one of them or answers its question, and nobody can use it to silence others.
 - A pairing code made by hand can no longer put control characters on your terminal before you agree.
+- A file that is locked and freed again at once is no longer listed on other computers for up to a minute.
 
 ### Improvements
-- More secrets are stopped before they leave: Stripe, npm, Hugging Face, PyPI, crates.io, SendGrid, Azure, Supabase and AWS keys, bot tokens, addresses with a password in them, and Kinwire’s own short codes.
+- More secrets are stopped before they leave: Stripe, npm, Hugging Face, PyPI, crates.io, SendGrid, Azure, Supabase and AWS keys, bot tokens, addresses with a password in them, and Kinwire’s own short codes. Sample passwords for a database on your own computer are not held back.
 - The docs no longer suggest letting agents send messages without asking you.
 - Downloads are published only after all tests have passed, by a step that runs no other code.
+- The overview uses its whole width for the agents, with the latest messages below.
+- `kinwire status` shows what the agents are doing.
 
 ## 0.3.2
 

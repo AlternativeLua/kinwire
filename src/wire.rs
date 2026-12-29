@@ -144,6 +144,9 @@ pub struct Run {
 pub struct Computer {
     pub name: String,
     pub system: Option<String>,
+    /// It took part, and is not in the room any more.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

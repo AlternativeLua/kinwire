@@ -77,8 +77,8 @@ pub(crate) struct Session {
     pub turn: Turn,
     /// The last sign of life from its hooks.
     pub sign: i64,
-    /// What it says it waits for.
-    pub waits_for: Option<String>,
+    /// What it says it waits for, and since when.
+    pub waits_for: Option<(String, i64)>,
     pub last_file: Option<String>,
     /// As it was last worked out, and since when it has been so.
     pub status: (Status, i64),
@@ -88,6 +88,13 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// Nothing of what it did in one room is for the next one.
+    fn forget_work(&mut self) {
+        (self.working_on, self.waits_for, self.last_file) = (None, None, None);
+        self.status = (Status::default(), now());
+        self.files.clear();
+    }
+
     fn answers_to(&self, name: &str) -> bool {
         self.name == name || self.earlier_names.iter().any(|n| n == name)
     }
@@ -451,8 +458,7 @@ impl Node {
                 s.cwd = caller.cwd;
                 s.room = room;
                 if moved {
-                    s.working_on = None;
-                    s.files.clear();
+                    s.forget_work();
                     left_room = Some((s.id.clone(), s.room.clone()));
                 }
                 let folder = guard::slug(&s.cwd.file_name().unwrap_or_default().to_string_lossy());
@@ -537,6 +543,7 @@ impl Node {
         }
         if let Some((id, room)) = left_room {
             self.leave_rooms_but(&id, room.as_deref())?;
+            self.end_checks(&id)?;
         }
         self.presence_changed();
         Ok(me)
@@ -561,13 +568,17 @@ impl Node {
         for (id, cwd) in rooms {
             let room = self.room_for(&cwd)?;
             self.leave_rooms_but(&id, room.as_deref())?;
+            let mut left = false;
             if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == id) {
                 if s.room != room {
                     s.room = room;
-                    s.working_on = None;
-                    s.files.clear();
+                    s.forget_work();
+                    left = true;
                 }
                 s.wake.notify_one();
+            }
+            if left {
+                self.end_checks(&id)?;
             }
         }
         self.presence_changed();
@@ -673,23 +684,27 @@ impl Node {
     /// Works out anew what every session here is busy with. Nothing of this comes from its conversation, and it costs no usage.
     fn refresh_status(&self) -> bool {
         let (names, here) = (self.session_names(), self.device().unwrap_or_default());
+        let rooms: HashMap<String, Option<String>> =
+            lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.room.clone())).collect();
+        let room = |id: &str| rooms.get(id).and_then(|r| r.as_deref());
         #[derive(Default)]
         struct Found {
             check: Option<String>,
             claim: Option<String>,
-            waits: Option<String>,
+            waits: Option<(String, i64)>,
         }
         let mut found: HashMap<String, Found> = HashMap::new();
         {
             let table = lock(&self.0.locks);
             for id in names.keys() {
-                let waits = table.waits_of(id, &names, &here);
-                let file = waits.first().map(|(path, holder)| {
+                let waits = table.waits_of(id, room(id), &names, &here);
+                let file = waits.first().map(|(path, holder, since)| {
                     let more = if waits.len() > 1 { format!(" and {} more", waits.len() - 1) } else { String::new() };
-                    format!("{path}{more}{}", holder.as_ref().map(|h| format!(" ({h})")).unwrap_or_default())
+                    let who = holder.as_ref().map(|h| format!(" ({h})")).unwrap_or_default();
+                    (format!("{path}{more}{who}"), *since)
                 });
                 let claim = table
-                    .claim_of(id)
+                    .claim_of(id, room(id))
                     .map(|(name, title)| format!("Issue {name}{}", title.map(|t| format!(": {t}")).unwrap_or_default()));
                 found.insert(id.clone(), Found { check: None, claim, waits: file });
             }
@@ -697,25 +712,31 @@ impl Node {
         {
             let runs = lock(&self.0.runs);
             for (id, entry) in &mut found {
-                let (busy, turn) = runs.tasks_of(id);
+                let (busy, turn) = runs.tasks_of(id, room(id));
                 (entry.check, entry.waits) = (busy, entry.waits.take().or(turn));
             }
         }
         let mut changed = false;
         for s in lock(&self.0.sessions).iter_mut() {
+            // It has gone to another room meanwhile, where nothing of this belongs.
+            if rooms.get(&s.id) != Some(&s.room) {
+                continue;
+            }
             let Found { check, claim, waits } = found.remove(&s.id).unwrap_or_default();
             // Some ends are never told, as when the user breaks a turn off.
             let turn = if s.turn == Turn::Works && now() - s.sign > NO_SIGN_MS { Turn::Idle } else { s.turn };
             let editing = s.last_file.as_ref().filter(|_| turn != Turn::Idle).map(|f| format!("Editing {f}"));
             let doing = check.or_else(|| s.working_on.clone()).or(claim).or(editing);
-            let (state, waits_for) = match turn {
-                Turn::Asks { question: true } => ("waits", Some("an answer from its user".to_string())),
-                Turn::Asks { question: false } => ("waits", Some("its user to allow something".into())),
-                Turn::Idle => ("idle", s.waits_for.clone().or(waits)),
-                _ => {
-                    let waits_for = s.waits_for.clone().or(waits);
-                    (if waits_for.is_some() { "waits" } else { "works" }, waits_for)
-                }
+            // Whoever goes on with something else meanwhile is at work, although it still waits for that file.
+            let still = |since: i64| s.sign <= since;
+            let waits = s.waits_for.clone().or(waits);
+            let (state, waits_for) = match (turn, waits) {
+                (Turn::Asks { question: true }, _) => ("waits", Some("an answer from its user".to_string())),
+                (Turn::Asks { question: false }, _) => ("waits", Some("its user to allow something".into())),
+                (Turn::Idle, None) => ("idle", None),
+                (Turn::Idle, Some((text, _))) => ("waits", Some(text)),
+                (_, Some((text, since))) => (if still(since) { "waits" } else { "works" }, Some(text)),
+                _ => ("works", None),
             };
             let status = Status { state: state.into(), doing, waits_for, age_seconds: 0 };
             if s.status.0 != status {
@@ -740,18 +761,26 @@ impl Node {
 
     /// What a hook of Claude Code says about a session.
     pub fn turned(&self, caller: &Caller, turn: Turn) -> Result<()> {
-        self.with_session(caller, |s| {
-            let asked = matches!(s.turn, Turn::Asks { .. });
-            match turn {
-                // One tool can finish while another still waits to be allowed.
-                Turn::Went { began } if !asked || began > s.sign => (s.turn, s.sign) = (Turn::Works, now()),
-                Turn::Went { .. } => {}
-                turn => {
-                    if turn == Turn::Works && s.turn == Turn::Idle {
+        let known = |s: &Session| {
+            (caller.pid.is_some() && s.pid == caller.pid) || s.id == caller.session || s.earlier_ids.contains(&caller.session)
+        };
+        // Some hooks run aside and can come after the session has ended. Only a prompt shows that it is there.
+        if turn != Turn::Works && !lock(&self.0.sessions).iter().any(known) {
+            return Ok(());
+        }
+        self.with_session(caller, |s| match turn {
+            // One tool can finish while another still waits to be allowed, or after the turn has ended.
+            Turn::Went { began } if s.turn == Turn::Works || began > s.sign => (s.turn, s.sign) = (Turn::Works, now()),
+            Turn::Went { .. } => {}
+            turn => {
+                if turn == Turn::Works {
+                    // What it waited for may be in this very prompt.
+                    s.waits_for = None;
+                    if s.turn == Turn::Idle {
                         s.last_file = None;
                     }
-                    (s.turn, s.sign) = (turn, now());
                 }
+                (s.turn, s.sign) = (turn, now());
             }
         })?;
         self.status_changed();
@@ -861,7 +890,7 @@ impl Node {
             lock(&self.0.store).save_session(&s.saved(), true)?;
         }
         if working_on.is_some() || waiting_for.is_some() {
-            s.waits_for = waiting_for.map(|t| guard::quotable(&t, 200)).filter(|t| !t.is_empty());
+            s.waits_for = waiting_for.map(|t| guard::quotable(&t, 200)).filter(|t| !t.is_empty()).map(|t| (t, now()));
         }
         if let Some(text) = working_on {
             s.working_on = Some(guard::quotable(&text, 200)).filter(|t| !t.is_empty());
@@ -950,7 +979,7 @@ impl Node {
             bail!("{} is paused; your user can resume it", peer.name);
         }
         if !envelope.human {
-            self.count_on(&author.session, parent.as_ref(), &whom, &mut envelope)?;
+            self.count_on(&author.session, &mut envelope)?;
         }
         let limit = Limit { key: format!("out:{}", author.session), cost: 1, per_minute: 20, per_hour: 200 };
         ensure!(
@@ -1041,23 +1070,16 @@ impl Node {
         Ok(Whom { local: Vec::new(), remote: vec![peer] })
     }
 
-    /// Counts how far an exchange has gone without a person. By who writes to whom, so it makes no difference whether an agent
-    /// answers or starts anew.
-    fn count_on(&self, session: &str, parent: Option<&Mail>, whom: &Whom, envelope: &mut Envelope) -> Result<()> {
-        let with = match (parent, whom.remote.first(), whom.local.first()) {
-            (Some(parent), ..) => Some((parent.peer.clone(), parent.envelope.from.clone())),
-            _ if envelope.to.is_none() => None,
-            (_, Some(peer), _) => Some((peer.id.to_string(), envelope.to.clone().unwrap_or_default())),
-            (_, _, Some((_, name))) => Some((LOCAL.into(), name.clone())),
-            _ => None,
-        };
-        let last = lock(&self.0.store).last_heard(session, with.as_ref().map(|(p, n)| (p.as_str(), n.as_str())))?;
+    /// Counts how far an exchange has gone without a person: one more than the furthest message this session heard. It makes no
+    /// difference who that was from, so it also grows when agents write to each other in a circle.
+    fn count_on(&self, session: &str, envelope: &mut Envelope) -> Result<()> {
+        let last = lock(&self.0.store).last_heard(session)?;
         envelope.hop = last.map_or(0, |hop| hop + 1);
         envelope.fresh = last.is_none();
         ensure!(
             envelope.hop <= MAX_HOPS,
-            "not sent: {MAX_HOPS} messages have gone back and forth without a person. Tell your user where it stands and ask how to \
-             go on; once they have written to you, you can send again"
+            "not sent: messages have gone back and forth {MAX_HOPS} times without a person. Tell your user where it stands and ask \
+             how to go on; once they have written to you, you can send again"
         );
         Ok(())
     }
@@ -1297,9 +1319,7 @@ impl Node {
             if e.human && session != HUMAN && !session.is_empty() {
                 lock(&self.0.store).person_wrote(&session)?;
             }
-            // Before 0.3.3, only answers were counted by those who write them, so it is counted here as well.
-            let sent = lock(&self.0.store).last_sent(&session, &peer_id, &e.from)?.filter(|_| !e.fresh);
-            e.hop = claimed.max(sent.map_or(0, |hop| hop + 1));
+            e.hop = self.counted(&session, peer, &e, claimed)?;
             e.to = Some(name).filter(|n| !n.is_empty());
             lock(&self.0.store).add_mail(&NewMail {
                 id: &id,
@@ -1324,6 +1344,20 @@ impl Node {
     }
 
     /// Only people and leads get through quiet mode, and another person's leads only where the user here accepted them as such.
+    /// How far a message is from a person, for the session that gets it.
+    fn counted(&self, session: &str, peer: &Peer, e: &Envelope, claimed: u32) -> Result<u32> {
+        if e.fresh || session.is_empty() {
+            return Ok(claimed);
+        }
+        let store = lock(&self.0.store);
+        // Before 0.3.3, only answers were counted by those who write them, so it is counted here as well.
+        let own = store.last_sent(session, &peer.id.to_string())?.map_or(0, |hop| hop + 1);
+        // Nobody can end an exchange here by claiming that it has gone on for long. A few steps more than were sent from
+        // here can be true, when agents write to each other in a circle.
+        let most = if peer.mine { u32::MAX } else { store.last_sent(session, "")?.unwrap_or(0) + 3 };
+        Ok(claimed.min(most).max(own))
+    }
+
     fn may_interrupt(&self, peer: &Peer, e: &Envelope) -> Result<bool> {
         let trust = lock(&self.0.store).trust(peer)?.unwrap_or_default();
         let given = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();

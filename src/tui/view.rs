@@ -452,6 +452,10 @@ fn agent_item(d: &Overview, a: &Seen, look: Look, width: usize) -> Item {
     } else {
         let both = match (waits, doing) {
             // In a narrow window, what it waits for says more than what it does.
+            (Some(waits), Some(doing)) if s.state == "works" && at + 2 + doing.width() + 3 + waits.width() + 8 <= width => {
+                format!("{doing} · {waits}")
+            }
+            (Some(_), Some(doing)) if s.state == "works" => doing,
             (Some(waits), Some(doing)) if at + 2 + waits.width() + 3 + doing.width() + 8 <= width => format!("{waits} · {doing}"),
             (Some(waits), Some(_)) => waits,
             (Some(one), None) | (None, Some(one)) => one,
@@ -574,7 +578,7 @@ fn issues(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
             texts.extend([(at, Span::styled(dot, color)), (at + 2, quiet(words))]);
             let time = l.claim.as_ref().map(|c| quiet(ago(c.since)));
             let room = width.saturating_sub(time.as_ref().map_or(0, |t| t.content.width() + 2));
-            Item { row: Some(Row::Issue(l.room.clone(), l.key.clone())), left: cells(room, texts), right: time }
+            Item { row: Some(Row::Issue(l.room.clone(), l.key.clone(), l.nth)), left: cells(room, texts), right: time }
         }));
         let say = match app.issues.get(room) {
             None => Some("Asking GitHub…".to_string()),
@@ -609,7 +613,7 @@ fn tests(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
         let commit = run.commit.as_ref().map(|c| format!(", commit {}", runs::short(c))).unwrap_or_default();
         let texts = vec![(0, strong(run.title.clone())), (place_at, quiet(format!("#{}{commit}", run.room)))];
         items.push(Item {
-            row: Some(Row::Run(run.id.clone())),
+            row: Some(Row::Run(v.name.clone())),
             left: cells(width.saturating_sub(right.width() + 2), texts),
             right: Some(quiet(right)),
         });
@@ -625,7 +629,7 @@ fn tests(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
                 texts.push((place_at, quiet(run.place(check))));
             }
             texts.extend([(state_at, Span::styled(dot, color)), (state_at + 2, quiet(run.words(check)))]);
-            items.push(Item { row: Some(Row::Check(run.id.clone(), n as u32 + 1)), left: cells(width, texts), right: None });
+            items.push(Item { row: Some(Row::Check(v.name.clone(), n as u32 + 1)), left: cells(width, texts), right: None });
         }
     }
     list(items, app.selected(), look, frame, area);
@@ -827,6 +831,14 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     let body = area.inner(Margin::new(4, 2));
     // Follows the cursor when a small window cannot show the whole form.
     let furthest = count.saturating_sub(body.height);
+    // The chosen item is always in sight, however long the text above it is.
+    let scroll = match layer {
+        Layer::Menu { items, at, .. } => {
+            let line = lines.len().saturating_sub(items.len() - at) as u16;
+            (line + 1).saturating_sub(body.height)
+        }
+        _ => scroll,
+    };
     let scroll = cursor.map_or(scroll, |(_, y): (u16, u16)| y.saturating_sub(body.height.saturating_sub(1))).min(furthest);
     frame.render_widget(Clear, area);
     let title = Span::styled(format!(" {title} "), STRONG.remove_modifier(Modifier::DIM));

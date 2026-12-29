@@ -25,7 +25,7 @@ pub fn new_code() -> String {
     loop {
         let letters: Vec<char> = random::<LENGTH>().iter().map(|b| LETTERS[(b % 32) as usize] as char).collect();
         let code = letters.chunks(4).map(|part| part.iter().collect::<String>()).collect::<Vec<_>>().join("-");
-        // About one in fifty could pass for plain words, and agents could then send it on.
+        // A few could pass for plain words or a hash, and agents could then send them on.
         if guard::pairing_code_in(&code) {
             return code;
         }

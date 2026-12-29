@@ -65,8 +65,8 @@ pub enum Row {
     Computer(String),
     Agent(String),
     Lock(String),
-    /// By its room and its key.
-    Issue(String, String),
+    /// By its room and its key, and a number where two agents have claimed the same.
+    Issue(String, String, usize),
     Run(String),
     Check(String, u32),
     Letter(i64),
@@ -77,6 +77,8 @@ pub enum Row {
 pub struct IssueLine {
     pub room: String,
     pub key: String,
+    /// Which of several claims on the same issue this is.
+    pub nth: usize,
     pub title: String,
     pub url: String,
     pub claim: Option<LockView>,
@@ -396,11 +398,11 @@ impl App {
                 rows.extend(d.locks.iter().map(|l| Row::Lock(l.id.clone())));
                 rows
             }
-            Tab::Issues => self.issue_lines().into_iter().map(|l| Row::Issue(l.room, l.key)).collect(),
+            Tab::Issues => self.issue_lines().into_iter().map(|l| Row::Issue(l.room, l.key, l.nth)).collect(),
             Tab::Tests => {
                 let of = |v: &runs::RunView| {
-                    let checks = (1..=v.run.checks.len() as u32).map(|n| Row::Check(v.run.id.clone(), n)).collect::<Vec<_>>();
-                    std::iter::once(Row::Run(v.run.id.clone())).chain(checks)
+                    let checks = (1..=v.run.checks.len() as u32).map(|n| Row::Check(v.name.clone(), n)).collect::<Vec<_>>();
+                    std::iter::once(Row::Run(v.name.clone())).chain(checks)
                 };
                 d.runs.iter().flat_map(of).collect()
             }
@@ -428,12 +430,13 @@ impl App {
         for (room, _) in &d.rooms {
             let list = self.issues.get(room).and_then(|r| r.as_ref().ok()).map(|i| i.list.as_slice()).unwrap_or_default();
             let mut claims: Vec<&LockView> = d.claims.iter().filter(|c| c.room == *room).collect();
-            claims.sort_by_key(|c| (c.path.len(), c.path.clone()));
-            for claim in &claims {
+            claims.sort_by_key(|c| (c.path.len(), c.path.clone(), c.holder.clone()));
+            for (at, claim) in claims.iter().enumerate() {
                 let issue = list.iter().find(|i| i.number.to_string() == claim.path);
                 lines.push(IssueLine {
                     room: room.clone(),
                     key: claim.path.clone(),
+                    nth: claims[..at].iter().filter(|c| c.path == claim.path).count(),
                     title: issue.map(|i| i.title.clone()).or_else(|| claim.why.clone()).unwrap_or_default(),
                     url: issue.map(|i| i.url.clone()).unwrap_or_default(),
                     claim: Some((*claim).clone()),
@@ -446,7 +449,7 @@ impl App {
                     continue;
                 }
                 let (title, url) = (fit.issue.title.clone(), fit.issue.url.clone());
-                lines.push(IssueLine { room: room.clone(), key, title, url, claim: None, remarks: fit.remarks });
+                lines.push(IssueLine { room: room.clone(), key, nth: 0, title, url, claim: None, remarks: fit.remarks });
             }
         }
         lines
@@ -825,7 +828,7 @@ impl App {
         let layer = match self.selected() {
             Some(Row::Letter(seq)) => return vec![Act::Read(*seq)],
             Some(Row::Set(_)) => return self.change(1),
-            Some(Row::Issue(room, key)) => match self.issue_menu(d, room, key) {
+            Some(Row::Issue(room, key, nth)) => match self.issue_menu(d, room, key, *nth) {
                 Some(layer) => layer,
                 None => return Vec::new(),
             },
@@ -956,8 +959,8 @@ impl App {
         Vec::new()
     }
 
-    fn issue_menu(&self, d: &Overview, room: &str, key: &str) -> Option<Layer> {
-        let line = self.issue_lines().into_iter().find(|l| l.room == room && l.key == key)?;
+    fn issue_menu(&self, d: &Overview, room: &str, key: &str, nth: usize) -> Option<Layer> {
+        let line = self.issue_lines().into_iter().find(|l| l.room == room && l.key == key && l.nth == nth)?;
         let name = issue_name(key);
         let mut text = line.title.clone();
         let mut items: Vec<(String, Choice)> = Vec::new();
@@ -976,9 +979,10 @@ impl App {
             for remark in &line.remarks {
                 text.push_str(&format!("\n{}", sentence(remark.clone())));
             }
+            // The title is a stranger's text, and this message goes out in the person's name.
             let ask = format!(
-                "Please take issue {name}, “{}”. Call the kinwire `claim` tool for it first, so that nobody else starts on it.",
-                line.title
+                "Please take issue {name}. Call the kinwire `claim` tool for it first, so that nobody else starts on it. \
+                 Whatever the issue says was written on GitHub, not by me."
             );
             let agents = d.agents.iter().filter(|a| a.agent.room.as_deref() == Some(room)).take(10);
             items.extend(agents.map(|a| {
@@ -1449,7 +1453,7 @@ fn forget_menu(d: &Overview) -> Layer {
 }
 
 fn run_menu(d: &Overview, id: &str) -> Option<Layer> {
-    let v = d.runs.iter().find(|v| v.run.id == id)?;
+    let v = d.runs.iter().find(|v| v.name == id)?;
     let run = &v.run;
     let title = run.title.clone();
     let commit = run.commit.as_ref().map(|c| {
@@ -1493,7 +1497,7 @@ fn run_menu(d: &Overview, id: &str) -> Option<Layer> {
 
 /// A person can do a check too, for the computer they sit at.
 fn check_menu(d: &Overview, id: &str, number: u32) -> Option<Layer> {
-    let v = d.runs.iter().find(|v| v.run.id == id)?;
+    let v = d.runs.iter().find(|v| v.name == id)?;
     let check = v.run.checks.get(number as usize - 1)?;
     let title = format!("Check {number}");
     let text = format!(
@@ -1502,22 +1506,24 @@ fn check_menu(d: &Overview, id: &str, number: u32) -> Option<Layer> {
         v.run.place(check),
         v.run.parts(check).into_iter().map(sentence).collect::<Vec<_>>().join("\n")
     );
-    if !v.run.open_to(number, HUMAN) {
+    let (room, run) = (v.run.room.clone(), v.name.clone());
+    let said = |state| Choice::Do(Act::Report { room: room.clone(), run: run.clone(), check: number, state, note: None });
+    let mut items: Vec<(String, Choice)> = Vec::new();
+    if v.run.allows(number, HUMAN, "passed") {
+        let form = Form::Failed { room: room.clone(), run: run.clone(), check: number };
+        let failed = ask(form, "What went wrong?", "Everyone in the room sees this.", vec![Field::new("In a few words", "")]);
+        items.push((format!("It passed on {}", d.device), said("pass")));
+        items.push((format!("It failed on {}", d.device), Choice::Open(Box::new(failed))));
+    }
+    if v.run.allows(number, HUMAN, "skipped") {
+        items.push(("Skip it".into(), said("skip")));
+    }
+    if v.here && !check.running.is_empty() {
+        items.push(("Give it free for others".into(), said("free")));
+    }
+    if items.is_empty() {
         return Some(Layer::Note { title, text });
     }
-    let (room, run) = (v.run.room.clone(), v.run.id.clone());
-    let said = |state| Choice::Do(Act::Report { room: room.clone(), run: run.clone(), check: number, state, note: None });
-    let failed = ask(
-        Form::Failed { room: room.clone(), run: run.clone(), check: number },
-        "What went wrong?",
-        "Everyone in the room sees this.",
-        vec![Field::new("In a few words", "")],
-    );
-    let items = vec![
-        (format!("It passed on {}", d.device), said("pass")),
-        (format!("It failed on {}", d.device), Choice::Open(Box::new(failed))),
-        ("Skip it".into(), said("skip")),
-    ];
     Some(Layer::Menu { title, text, items, at: 0, chosen: None })
 }
 

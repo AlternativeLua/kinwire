@@ -89,8 +89,9 @@ pub(crate) struct Link {
     speaks: AtomicU32,
     about: Mutex<About>,
     runs_due: AtomicBool,
-    /// Which test runs the other computer has, and how they looked when it got them.
+    /// Which test runs the other computer has, and how they looked when it got them. Nothing is known of a new connection.
     runs_sent: Mutex<HashMap<String, u64>>,
+    runs_listed: Mutex<Option<Vec<String>>>,
     pub wake: Notify,
     pub hello_due: AtomicBool,
     /// Someone here wants to reach the other computer, so the next call need not wait.
@@ -229,17 +230,25 @@ impl Node {
         lock(&self.0.links).get(&peer).cloned()
     }
 
+    /// For tests of what happens when computers are met while others are changed.
+    #[doc(hidden)]
+    pub fn meet(&self, peer: EndpointId) {
+        self.open_link(peer);
+    }
+
     pub(crate) fn open_link(&self, peer: EndpointId) -> Arc<Link> {
+        // Read before `links` is taken: whoever holds the store may ask for a link.
+        let about = lock(&self.0.store).setting(&format!("about:{peer}")).ok().flatten();
         let mut links = lock(&self.0.links);
         if let Some(link) = links.get(&peer) {
             return link.clone();
         }
-        let about = lock(&self.0.store).setting(&format!("about:{peer}")).ok().flatten();
         let link = Arc::new(Link {
             peer,
             about: Mutex::new(about.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()),
             runs_due: AtomicBool::new(true),
             runs_sent: Mutex::default(),
+            runs_listed: Mutex::default(),
             conns: Mutex::default(),
             agents: Mutex::default(),
             speaks: AtomicU32::new(0),
@@ -430,6 +439,13 @@ impl Node {
         if link.runs_due.swap(false, Ordering::Relaxed) {
             let again = || link.runs_due.store(true, Ordering::Relaxed);
             let runs = self.runs_for(peer)?;
+            // First what there is, so that the other side drops what is gone and has room for what is new.
+            let ids: Vec<String> = runs.iter().map(|r| r.id.clone()).collect();
+            if lock(&link.runs_listed).as_ref() != Some(&ids) {
+                ask(conn, &Frame::Runs { ids: ids.clone() }).await.inspect_err(|_| again())?;
+                lock(&link.runs_sent).retain(|known, _| ids.contains(known));
+                *lock(&link.runs_listed) = Some(ids);
+            }
             for run in &runs {
                 if lock(&link.runs_sent).get(&run.id) == Some(&run.print()) {
                     continue;
@@ -439,21 +455,22 @@ impl Node {
                         again();
                         return Ok(Some(seconds));
                     }
+                    Answer::Refused { .. } => {}
                     _ => drop(lock(&link.runs_sent).insert(run.id.clone(), run.print())),
                 }
             }
-            let ids: Vec<String> = runs.into_iter().map(|r| r.id).collect();
-            if lock(&link.runs_sent).keys().any(|known| !ids.contains(known)) {
-                ask(conn, &Frame::Runs { ids: ids.clone() }).await.inspect_err(|_| again())?;
-                lock(&link.runs_sent).retain(|known, _| ids.contains(known));
-            }
         }
+        let keeper = peer.id.to_string();
         loop {
-            let Some((seq, body)) = lock(&self.0.store).next_report(peer.id)? else { return Ok(None) };
-            if let Ok(frame) = serde_json::from_str::<Frame>(&body) {
-                match ask(conn, &frame).await? {
-                    Answer::Later { seconds } => return Ok(Some(seconds)),
-                    Answer::Refused { reason } => {
+            let Some((seq, body)) = lock(&self.0.store).next_report(&keeper)? else { return Ok(None) };
+            if let Ok((room, frame)) = serde_json::from_str::<(String, Frame)>(&body) {
+                // Access may have been taken away while it was waiting. What only gives a check back tells nothing.
+                let allowed = self.known(peer.id).is_some_and(|p| !p.paused && p.may_use(Some(&room)));
+                let silent = matches!(&frame, Frame::Mark { state, .. } if state == "free");
+                let answer = if allowed || silent { Some(ask(conn, &frame).await?) } else { None };
+                match answer {
+                    Some(Answer::Later { seconds }) => return Ok(Some(seconds)),
+                    Some(Answer::Refused { reason }) => {
                         tracing::info!("{} did not take a test result: {}", peer.name, guard::one_line(&reason, 200))
                     }
                     _ => {}
@@ -475,6 +492,7 @@ impl Node {
         link.hello_due.store(true, Ordering::Relaxed);
         // It may have been restarted, and then knows no test runs.
         lock(&link.runs_sent).clear();
+        *lock(&link.runs_listed) = None;
         link.runs_changed();
         let (node, link) = (self.clone(), link.clone());
         tokio::spawn(async move {
@@ -563,7 +581,9 @@ impl Node {
                     if let Ok(text) = serde_json::to_string(&about) {
                         let _ = lock(&self.0.store).set(&format!("about:{}", peer.id), &text);
                     }
-                    self.runs_changed();
+                    if let Err(error) = self.look_after_runs() {
+                        tracing::error!("could not look after the test runs: {error:#}");
+                    }
                 }
                 self.heard_locks(&peer, locks);
                 if let Err(error) = self.heard_credit(&peer, credit) {
@@ -795,14 +815,12 @@ impl Node {
 
     pub fn change_peer(&self, name: &str, change: PeerChange) -> Result<()> {
         let here = self.device()?;
+        let unknown = || format!("there is no paired computer called {name}");
+        let id = lock(&self.0.store).peers()?.into_iter().find(|p| p.name == name).with_context(unknown)?.id;
+        let link = self.link(id);
         let store = lock(&self.0.store);
         let peers = store.peers()?;
-        let mut peer = peers
-            .iter()
-            .find(|p| p.name == name)
-            .cloned()
-            .with_context(|| format!("there is no paired computer called {name}"))?;
-        let link = self.link(peer.id);
+        let mut peer = peers.iter().find(|p| p.id == id).cloned().with_context(unknown)?;
         match change {
             PeerChange::Remove => {
                 store.remove_peer(peer.id)?;
@@ -814,7 +832,7 @@ impl Node {
                 }
                 self.forget_locks_of(peer.id);
                 self.forget_runs_of(peer.id);
-                self.runs_changed();
+                self.look_after_runs()?;
                 return Ok(());
             }
             PeerChange::Pause => peer.paused = true,
@@ -837,7 +855,7 @@ impl Node {
             self.forget_locks_of(peer.id);
         }
         self.locks_changed();
-        self.runs_changed();
+        self.look_after_runs()?;
         for s in lock(&self.0.sessions).iter() {
             s.wake.notify_one();
         }

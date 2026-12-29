@@ -91,8 +91,7 @@ async fn seen(home: &Home) -> Result<()> {
         let turn = if input.prompt.is_some() { Turn::Works } else { Turn::Idle };
         ipc::call::<()>(home, &Request::Turn { caller: caller.clone(), turn }).await?;
     }
-    // What kinwire, other sessions or Claude Code itself put in begins with a tag.
-    if input.prompt.as_ref().is_some_and(|p| !p.trim_start().starts_with('<') && !p.contains(mark)) && ipc::running(home).await {
+    if input.prompt.as_ref().is_some_and(|p| typed(p)) && ipc::running(home).await {
         let request = Request::PersonWrote { caller: caller.clone() };
         tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
     }
@@ -124,6 +123,22 @@ async fn seen(home: &Home) -> Result<()> {
     Ok(())
 }
 
+/// Whether a person wrote this. What other sessions and Claude Code itself put in begins with one of their tags.
+fn typed(prompt: &str) -> bool {
+    const TAGS: [&str; 8] = [
+        "<cross-session-message",
+        "<agent-message",
+        "<teammate-message",
+        "<task-notification",
+        "<system-reminder",
+        "<local-command",
+        "<channel",
+        "[kinwire notice]",
+    ];
+    let start = prompt.trim_start();
+    !TAGS.iter().any(|tag| start.starts_with(tag))
+}
+
 #[derive(Deserialize)]
 struct TurnInput {
     session_id: String,
@@ -146,6 +161,10 @@ async fn turned(home: &Home, event: &str) -> Result<()> {
         cwd: input.cwd,
         socket: None,
     };
+    if event == "tool" && input.tool_name == "AskUserQuestion" {
+        // Whoever answered that is a person.
+        ipc::call::<()>(home, &Request::PersonWrote { caller: caller.clone() }).await?;
+    }
     let turn = match event {
         "asks" => Turn::Asks { question: input.tool_name == "AskUserQuestion" },
         "tool" => Turn::Went { began: now() - input.duration_ms.unwrap_or(0) },
@@ -199,6 +218,10 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         if !matches!(input.reason.as_str(), "clear" | "resume") && ipc::running(home).await {
             ipc::call::<()>(home, &Request::Unregister { session: input.session_id }).await?;
         }
+        return Ok(());
+    }
+    if home.stopped().exists() && !ipc::running(home).await {
+        println!("Kinwire: your user has stopped it, so its tools do not work in this session until they run `kinwire start`.");
         return Ok(());
     }
     if ipc::running(home).await {

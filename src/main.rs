@@ -208,6 +208,12 @@ enum TestsCmd {
         #[arg(long)]
         run: Option<String>,
     },
+    /// Give a check free that an agent has taken and no longer does
+    Free {
+        check: u32,
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// Do all checks of a run once more
     Again { run: String },
     /// Remove a run and its results
@@ -345,6 +351,10 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Mcp => return mcp::serve(home).await,
         Cmd::Hook { event, file } => return hooks::run(&home, &event, file).await,
         _ if !only_looks(&command) => person_only()?,
+        // An agent does not put back on what the person switched off.
+        _ if home.stopped().exists() && !ipc::running(&home).await && person_only().is_err() => {
+            bail!("your user has stopped kinwire. They can start it again with: kinwire start")
+        }
         Cmd::Restart => ipc::stop(&home).await?,
         _ => {}
     }

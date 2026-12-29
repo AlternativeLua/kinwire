@@ -26,18 +26,26 @@
 <main>
 <h1>Let your Claude Code sessions work together</h1>
 <p class="lead">Kinwire connects sessions on different computers, yours or someone else’s. They message each other, stay out of each other’s files, and you watch it all on one screen.</p>
-<div class="screen" role="img" aria-label="The Kinwire overview: two computers with their agents, recent messages and locked files"><pre aria-hidden="true">  <span class="b">Kinwire</span>    Overview    <span class="q">Messages</span> <span class="a">●</span>  <span class="q">Settings</span>                                                        <span class="q">mac</span> <span class="q">·</span> <span class="q">Ann</span>
+<div class="screen" role="img" aria-label="The Kinwire overview: two computers, what each agent is doing and waiting for, locked files and recent messages"><pre aria-hidden="true">  <span class="b">Kinwire</span>    Overview    <span class="q">Issues</span>    <span class="q">Tests</span>    <span class="q">Messages</span> <span class="a">●</span>  <span class="q">Settings</span>                                     <span class="q">mac</span> <span class="q">·</span> <span class="q">Ann</span>
 
-<span class="a">›</span> <span class="b">mac</span>               this computer                                  <span class="b">Messages</span>
-    api             <span class="q">#game</span>         lead    <span class="q">Splitting</span> <span class="q">the</span> <span class="q">serv…</span>      net@arch → api                          <span class="q">now</span>
-    menu            <span class="q">#game</span>                 <span class="q">New</span> <span class="q">main</span> <span class="q">menu</span>            <span class="q">Which</span> <span class="q">port</span> <span class="q">does</span> <span class="q">the</span> <span class="q">server</span> <span class="q">use</span> <span class="q">in</span> <span class="q">tests?</span>
+<span class="a">›</span> <span class="b">mac</span>               this computer
+    api             <span class="q">#game</span>         lead    <span class="g">●</span> <span class="q">Splitting</span> <span class="q">the</span> <span class="q">server</span>                                           <span class="q">now</span>
+    menu            <span class="q">#game</span>                 <span class="w">●</span> <span class="q">Issue</span> <span class="q">#42:</span> <span class="q">Menu</span> <span class="q">flickers</span> <span class="q">on…</span> <span class="q">waits</span> <span class="q">for</span> <span class="q">src/net.rs</span> <span class="q">(net@arch)</span>   <span class="q">now</span>
 
-  <span class="b">arch</span>              <span class="q">Ben</span>           <span class="g">●</span> <span class="q">online</span>               <span class="q">1</span> <span class="q">ms</span>      you → net@arch  <span class="g">✓</span> <span class="q">read</span>                  <span class="q">now</span>
-    net             <span class="q">#game</span>                 <span class="q">Lag</span> <span class="q">compensation</span> <span class="q">f…</span>      <span class="q">Please</span> <span class="q">add</span> <span class="q">a</span> <span class="q">test</span> <span class="q">for</span> <span class="q">shots</span> <span class="q">at</span> <span class="q">200</span> <span class="q">ms.</span>
+  <span class="b">arch</span>              <span class="q">Ben</span>           <span class="g">●</span> <span class="q">online</span>                                                                <span class="q">1</span> <span class="q">ms</span>
+    net             <span class="q">#game</span>                 <span class="g">●</span> <span class="q">Lag</span> <span class="q">compensation</span>                                               <span class="q">now</span>
+    sound           <span class="q">#game</span>                 <span class="q">○</span>                              <span class="q">idle</span>                              <span class="q">now</span>
 
-  <span class="b">Locked</span> <span class="b">files</span>                                        <span class="q">free</span> <span class="q">in</span>      net@arch → you  <span class="a">●</span> <span class="q">new</span>                   <span class="q">now</span>
-    src/net                       <span class="q">net@arch</span>             <span class="q">60</span> <span class="q">min</span>      <span class="q">Done.</span> <span class="q">All</span> <span class="q">12</span> <span class="q">tests</span> <span class="q">pass,</span> <span class="q">shall</span> <span class="q">I</span> <span class="q">merge?</span>
-    src/server/session.rs         <span class="q">api@mac</span>              <span class="q">10</span> <span class="q">min</span>
+  <span class="b">Locked</span> <span class="b">files</span>                                                                                         <span class="q">free</span> <span class="q">in</span>
+    src/net.rs                    <span class="q">net@arch</span>                                                              <span class="q">10</span> <span class="q">min</span>
+    src/server.rs                 <span class="q">api@mac</span>                                                               <span class="q">10</span> <span class="q">min</span>
+
+  <span class="b">Messages</span>
+  you → net@arch  <span class="g">✓</span> <span class="q">read</span>                                                                                   <span class="q">now</span>
+  <span class="q">Please</span> <span class="q">add</span> <span class="q">a</span> <span class="q">test</span> <span class="q">for</span> <span class="q">shots</span> <span class="q">at</span> <span class="q">200</span> <span class="q">ms.</span>
+
+  net@arch → you  <span class="a">●</span> <span class="q">new</span>                                                                                    <span class="q">now</span>
+  <span class="q">Done.</span> <span class="q">All</span> <span class="q">12</span> <span class="q">tests</span> <span class="q">pass,</span> <span class="q">shall</span> <span class="q">I</span> <span class="q">merge?</span>
 
   enter <span class="q">Settings</span>    m <span class="q">Write</span>    a <span class="q">Add</span> <span class="q">computer</span>    tab <span class="q">Next</span> <span class="q">page</span>    ? <span class="q">Keys</span>    esc <span class="q">Quit</span></pre></div>
 <p><a class="start" href="setup.html">Set it up</a></p>

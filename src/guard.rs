@@ -71,25 +71,27 @@ pub fn quotable(text: &str, max: usize) -> String {
 pub fn secret_in(text: &str) -> Option<&'static str> {
     static KINDS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [
-            ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+            ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\bAGE-SECRET-KEY-1[A-Z0-9]{20,}"),
             ("an Anthropic key", r"sk-ant-[A-Za-z0-9_-]{16,}"),
             ("an API key", r"\bsk-[A-Za-z0-9_-]{32,}"),
             ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"),
-            ("a GitLab token", r"\bglpat-[A-Za-z0-9_-]{20,}"),
+            ("a GitLab token", r"\bgl(?:pat|rt|dt|ptt)-[A-Za-z0-9_-]{20,}"),
             ("an AWS key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
             ("a Google key", r"\bAIza[0-9A-Za-z_-]{35}"),
             ("a Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
             ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
             ("a Roblox login", r"_\|WARNING:-DO-NOT-SHARE-THIS"),
             ("a kinwire invite", r"\bkinwire-[A-Za-z0-9_-]{60,}"),
-            ("a Stripe key", r"\b(?:sk|rk)_live_[A-Za-z0-9]{10,}|\bwhsec_[A-Za-z0-9+/=]{24,}"),
+            ("a Stripe key", r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|\bwhsec_[A-Za-z0-9+/=]{24,}"),
             ("an npm token", r"\bnpm_[A-Za-z0-9]{30,}"),
             ("a Hugging Face token", r"\bhf_[A-Za-z0-9]{30,}"),
             ("a PyPI token", r"\bpypi-[A-Za-z0-9_-]{50,}"),
             ("a crates.io token", r"\bcio[A-Za-z0-9]{32}\b"),
             ("a DigitalOcean token", r"\bdo[opr]_v1_[a-f0-9]{40,}"),
             ("a SendGrid key", r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}"),
-            ("a Google secret", r"\bGOCSPX-[A-Za-z0-9_-]{20,}"),
+            ("a Google secret", r"\bGOCSPX-[A-Za-z0-9_-]{20,}|\bya29\.[A-Za-z0-9_-]{20,}"),
+            ("a Linear key", r"\blin_(?:api|oauth)_[A-Za-z0-9]{30,}"),
+            ("a Notion key", r"\bntn_[A-Za-z0-9]{30,}"),
             (
                 "a Slack address that anyone can post to",
                 r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}",
@@ -106,8 +108,9 @@ pub fn secret_in(text: &str) -> Option<&'static str> {
     let known = KINDS.iter().find(|(_, pattern)| pattern.is_match(text)).map(|(kind, _)| *kind);
     known
         .or_else(|| password_in_address(text).then_some("a password in an address"))
+        .or_else(|| given_secret(text).then_some("a password or key"))
         .or_else(|| {
-            words(text, |c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '=' | '_' | '-' | '.'))
+            words(text, |c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '_' | '-' | '.'))
                 .any(random_forty)
                 .then_some("an AWS secret key")
         })
@@ -118,15 +121,44 @@ fn words(text: &str, part: impl Fn(char) -> bool) -> impl Iterator<Item = &str> 
     text.split(move |c| !part(c)).filter(|w| !w.is_empty())
 }
 
-/// Such as `postgres://app:hunter2@db`, but not where something only stands for the password.
+/// `$NAME`, `${name}`, `<password>` or `***`, where a text only says that a password goes there.
+fn stand_in(text: &str) -> bool {
+    let name = text.strip_prefix('$').unwrap_or_default();
+    let one_case = |f: fn(&char) -> bool| !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_digit() || f(&c));
+    text.starts_with("${")
+        || text.starts_with(['{', '[', '<'])
+        || (text.starts_with('%') && text.ends_with('%'))
+        || one_case(char::is_ascii_uppercase)
+        || one_case(char::is_ascii_lowercase)
+        || text.chars().all(|c| matches!(c, '*' | 'x' | 'X' | '.' | '…'))
+}
+
+/// Such as `postgres://app:hunter2@db`, but not where something only stands for the password, nor the well-known ones that
+/// everybody uses for a database on their own computer.
 fn password_in_address(text: &str) -> bool {
     static ADDRESS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@"'<>]*:([^\s/@"']+)@"#).unwrap());
-    let stand_in = |p: &str| {
-        p.starts_with(['$', '{', '[', '<', '%']) && !p.starts_with("%2")
-            || p.chars().all(|c| matches!(c, '*' | 'x' | 'X' | '.' | '…'))
+        LazyLock::new(|| Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://([^\s/:@"'<>]*):([^\s/@"']+)@([^\s/:"']*)"#).unwrap());
+    const SAMPLES: [&str; 10] =
+        ["password", "pass", "postgres", "root", "admin", "secret", "test", "example", "changeme", "guest"];
+    let known = |c: &regex::Captures| {
+        let here = matches!(&c[3], "localhost" | "127.0.0.1" | "[::1]" | "db" | "postgres" | "host.docker.internal");
+        here && (c[1] == c[2] || SAMPLES.contains(&&c[2]))
     };
-    ADDRESS.captures_iter(text).any(|c| !stand_in(&c[1]))
+    ADDRESS.captures_iter(text).any(|c| !stand_in(&c[2]) && !known(&c))
+}
+
+/// `DB_PASSWORD=…` and the like, with something that looks made up by a machine and not like a name in a program.
+fn given_secret(text: &str) -> bool {
+    static GIVEN: LazyLock<Regex> = LazyLock::new(|| {
+        let names = "password|passwd|passphrase|secret|api_?key|access_?key|auth_?token|access_?token";
+        Regex::new(&format!(r#"(?i)(?:{names})(?:_?key)?["']?\s*[:=]\s*["']?([^\s"'`,;]{{10,}})"#)).unwrap()
+    });
+    GIVEN.captures_iter(text).any(|c| {
+        let value = &c[1];
+        let plain = !value.contains(['(', ')', '[', ']', '{', '}', '<', '>', '.', ':']);
+        let digits = value.chars().filter(char::is_ascii_digit).count();
+        plain && digits >= 2 && value.chars().any(|c| c.is_ascii_alphabetic()) && !stand_in(value)
+    })
 }
 
 /// AWS secret keys are forty characters without any mark. What gives them away is how often the kind of character changes,
@@ -147,15 +179,29 @@ fn random_forty(word: &str) -> bool {
         && kinds.windows(2).filter(|w| w[0] != w[1]).count() >= 16
 }
 
-/// A short code as `short` makes them: three groups of four. Words and years, as in `unit-test-2024`, look different.
+/// A short code as `short` makes them: three groups of four. Words and years, as in `unit-test-2024`, look different, and so
+/// do pieces of hashes and other ids.
 pub fn pairing_code_in(text: &str) -> bool {
     let letter =
         |c: char| c.is_ascii_digit() || (c.is_ascii_alphabetic() && !matches!(c.to_ascii_lowercase(), 'i' | 'l' | 'o' | 'u'));
-    let mixed = |g: &&str| g.chars().any(|c| c.is_ascii_digit()) && g.chars().any(|c| c.is_ascii_alphabetic());
-    words(text, |c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).any(|word| {
-        let groups: Vec<&str> = word.trim_end_matches('.').split('-').collect();
-        groups.len() == 3 && groups.iter().all(|g| g.len() == 4 && g.chars().all(letter)) && groups.iter().any(mixed)
-    })
+    let mixed = |g: &[char]| g.iter().any(char::is_ascii_digit) && g.iter().any(char::is_ascii_alphabetic);
+    let code = |letters: &str| {
+        let all: Vec<char> = letters.chars().collect();
+        all.len() == 12 && all.iter().all(|c| letter(*c)) && !all.iter().all(char::is_ascii_hexdigit) && all.chunks(4).any(mixed)
+    };
+    let tokens: Vec<&str> =
+        words(text, |c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).map(|w| w.trim_end_matches('.')).collect();
+    let grouped = |w: &&str| w.split('-').count() == 3 && w.split('-').all(|g| g.len() == 4) && code(&w.replace('-', ""));
+    if tokens.iter().any(grouped) {
+        return true;
+    }
+    // Written in one piece or with spaces, it is only taken for a code where the text is about one.
+    let about = text.to_lowercase();
+    ["kinwire", "join", "code", "pair"].iter().any(|word| about.contains(word))
+        && (tokens.iter().any(|w| code(w))
+            || tokens.windows(3).any(|w| {
+                w.iter().all(|g| g.len() == 4) && w.iter().any(|g| mixed(&g.chars().collect::<Vec<_>>())) && code(&w.concat())
+            }))
 }
 
 /// Messages cost the receiver usage, so both directions are limited per minute and per hour.
@@ -242,6 +288,17 @@ mod tests {
             "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
             "join with k7f2-9qxm-4wtr, quick".into(),
             "kinwire join K7F2-9QXM-4WTR.".into(),
+            "kinwire join k7f29qxm4wtr".into(),
+            "the code is k7f2 9qxm 4wtr".into(),
+            "AWS_SECRET=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            "secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'".into(),
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----".into(),
+            "postgres://app:$ecr3tPass@db.example.com/shop".into(),
+            "postgres://app:hunter2@localhost/shop".into(),
+            "DB_PASSWORD=Tr0ub4dor&33".into(),
+            "api_key = \"9f8e7d6c5b4a39281706\"".into(),
+            format!("ya29.{}", &many[..30]),
+            format!("lin_api_{}", &many[..40]),
         ] {
             assert!(secret_in(&secret).is_some(), "{secret}");
         }
@@ -254,6 +311,11 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000",
             "unit-test-2024, case-name-test, 0800-1234-5678 and m-abcd2345",
             "https://unpkg.com/react@18.2.0/umd",
+            "postgres://postgres:postgres@localhost:5432/test and http://user:pass@localhost",
+            "ticket 4f3a-9b2c-77de and code 3608fde1c2b4",
+            "password: String, api_key = config.api_key2, token = parser.next_token12()",
+            "set API_KEY=$MY_KEY_2 or API_KEY=${KEY2}, and secret = <your 32 letters>",
+            "the code in fn read_line2 joins them",
         ] {
             assert_eq!(secret_in(fine), None, "{fine}");
         }

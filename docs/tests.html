@@ -46,7 +46,7 @@
 <tr><td><code>@laptop:</code></td><td>The computer with that name</td></tr>
 </tbody>
 </table></div>
-<p>Put <code>(after 3)</code> at the end when check 3 has to pass first.</p>
+<p>Put <code>(after 3)</code> at the end when check 3 has to pass first. If check 3 is skipped, the others go on without it.</p>
 
 <h2>What happens then</h2>
 <ol>
@@ -70,7 +70,11 @@
 </details>
 <details>
 <summary>An agent stops halfway</summary>
-<p>Its check is free again when the session closes, or after two hours.</p>
+<p>Its check is free again when the session closes, or after two hours. On the computer that started the run, you can free it at once: choose the check and press <kbd>enter</kbd>.</p>
+</details>
+<details>
+<summary>Nobody can do a check</summary>
+<p>On the computer that started the run, you can skip any check.</p>
 </details>
 <details>
 <summary>The list came from another person</summary>

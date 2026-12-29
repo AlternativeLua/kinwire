@@ -413,7 +413,7 @@ pub async fn issue_command(home: &Home, command: Option<IssuesCmd>) -> Result<()
 pub async fn test_command(home: &Home, command: Option<TestsCmd>) -> Result<()> {
     let (_, all): (String, Vec<RunView>) = ipc::call(home, &Request::Runs { caller: None }).await?;
     let folder_of = async |id: Option<&String>| -> Result<Option<PathBuf>> {
-        let room = all.iter().find(|v| id.is_none_or(|id| v.run.id == *id)).map(|v| v.run.room.clone());
+        let room = all.iter().find(|v| id.is_none_or(|id| v.name == *id)).map(|v| v.run.room.clone());
         let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
         Ok(rooms.into_iter().find(|(name, _)| Some(name) == room.as_ref()).map(|(_, path)| path))
     };
@@ -461,7 +461,7 @@ pub async fn test_command(home: &Home, command: Option<TestsCmd>) -> Result<()> 
             }
         }
         Some(TestsCmd::Again { run }) => {
-            let room = match all.iter().find(|v| v.run.id == run) {
+            let room = match all.iter().find(|v| v.name == run) {
                 Some(v) => v.run.room.clone(),
                 None => bail!("there is no test run {run}"),
             };
@@ -474,6 +474,7 @@ pub async fn test_command(home: &Home, command: Option<TestsCmd>) -> Result<()> 
         Some(TestsCmd::Pass { check, note, run }) => say("pass", check, note, run).await?,
         Some(TestsCmd::Fail { check, note, run }) => say("fail", check, note, run).await?,
         Some(TestsCmd::Skip { check, note, run }) => say("skip", check, note, run).await?,
+        Some(TestsCmd::Free { check, run }) => say("free", check, Vec::new(), run).await?,
         Some(TestsCmd::Remove { run }) => {
             ipc::call::<()>(home, &Request::RemoveRun { run: run.clone() }).await?;
             println!("{run} is removed.");

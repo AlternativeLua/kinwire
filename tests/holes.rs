@@ -196,9 +196,12 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
         let db = rusqlite::Connection::open(home.database()).unwrap();
         db.query_row("SELECT COUNT(*) FROM person_wrote", [], |r| r.get(0)).unwrap()
     };
-    for (prompt, count) in
-        [("<cross-session-message>hi</cross-session-message>", 0), ("Message [kinwire message m-1]", 0), ("go on", 1)]
-    {
+    for (prompt, count) in [
+        ("<cross-session-message>hi</cross-session-message>", 0),
+        ("\n<task-notification>x</task-notification>", 0),
+        ("<div> does not line up", 1),
+        ("what is [kinwire message m-1]?", 1),
+    ] {
         let input = serde_json::json!({ "session_id": "s-1", "cwd": project, "prompt": prompt }).to_string();
         assert!(kinwire(home.path(), &["hook", "prompt"], &input).status.success());
         assert_eq!(typed(), count, "{prompt}");
@@ -241,7 +244,16 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
     std::fs::write(home.stopped(), "").unwrap();
     assert!(kinwire(home.path(), &["hook", "edit"], &edit).status.success());
     assert!(!ipc::running(&home).await);
-    assert!(kinwire(home.path(), &["start"], "").status.success());
-    assert!(ipc::running(&home).await && !home.stopped().exists());
+    // Nor can an agent put it on again.
+    for args in [["start", ""], ["restart", ""], ["status", ""]] {
+        let out = kinwire(home.path(), &args[..1], "");
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("your user has stopped kinwire"),
+            "{out:?}"
+        );
+    }
+    assert!(!ipc::running(&home).await && home.stopped().exists());
+    std::fs::remove_file(home.stopped()).unwrap();
+    assert!(kinwire(home.path(), &["start"], "").status.success() && ipc::running(&home).await);
     ipc::stop(&home).await.unwrap();
 }

@@ -228,7 +228,13 @@ pub fn thing(path: &str) -> String {
 
 impl Table {
     /// What a session waits for, newest first, and who has it.
-    pub fn waits_of(&self, session: &str, names: &HashMap<String, String>, here: &str) -> Vec<(String, Option<String>)> {
+    pub fn waits_of(
+        &self,
+        session: &str,
+        room: Option<&str>,
+        names: &HashMap<String, String>,
+        here: &str,
+    ) -> Vec<(String, Option<String>, i64)> {
         let holder = |w: &Waiting| {
             let own = self.held.iter().find(|h| h.session != session && clash(&w.room, &w.path, &h.room, &h.path));
             let own = own.map(|h| format!("{}@{here}", names.get(&h.session).map_or("agent", String::as_str)));
@@ -242,12 +248,21 @@ impl Table {
             let denied = || self.denied.iter().find(|d| clash(&w.room, &w.path, &d.room, &d.path)).map(|d| d.holder.clone());
             own.or_else(theirs).or_else(denied)
         };
-        self.waiting.iter().rev().filter(|w| w.session == session).map(|w| (w.path.clone(), holder(w))).collect()
+        self.waiting
+            .iter()
+            .rev()
+            .filter(|w| w.session == session && room == Some(w.room.as_str()))
+            .map(|w| (w.path.clone(), holder(w), w.since))
+            .collect()
     }
 
     /// The issue a session claimed last, with its title.
-    pub fn claim_of(&self, session: &str) -> Option<(String, Option<String>)> {
-        let claims = self.held.iter().filter(|h| h.session == session).filter_map(|h| Some((issue_of(&h.path)?, h)));
+    pub fn claim_of(&self, session: &str, room: Option<&str>) -> Option<(String, Option<String>)> {
+        let claims = self
+            .held
+            .iter()
+            .filter(|h| h.session == session && room == Some(h.room.as_str()))
+            .filter_map(|h| Some((issue_of(&h.path)?, h)));
         claims.max_by_key(|(_, h)| h.since).map(|(key, h)| (issue_name(key), h.why.clone()))
     }
 
@@ -1070,11 +1085,12 @@ impl Node {
             table.expire();
             let before = table.theirs.remove(&peer.id).unwrap_or_default();
             let lists = |all: &[Theirs], d: &Denied| all.iter().any(|t| t.lock.room == d.room && t.lock.path == d.path);
-            // Listed and now gone is released. What never was in a list stays a while, so that it can be seen and gone past.
-            table.denied.retain(|d| {
-                let released = lists(&before, d) && !lists(&fresh, d);
-                d.peer != peer.id || d.elsewhere || (!released && now() - d.at < 60_000)
-            });
+            // Listed and now gone is released. What is missing from their list was free again before it was sent, or it was sent
+            // before the refusal, so that one stays a moment longer.
+            table.denied.retain(|d| d.peer != peer.id || d.elsewhere || !lists(&before, d) || lists(&fresh, d));
+            for d in table.denied.iter_mut().filter(|d| d.peer == peer.id && !d.elsewhere && !lists(&fresh, d)) {
+                d.until = d.until.min(now() + 10_000);
+            }
             for t in &mut fresh {
                 let same =
                     |old: &&Theirs| old.lock.id == t.lock.id || (old.lock.room == t.lock.room && old.lock.path == t.lock.path);

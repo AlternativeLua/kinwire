@@ -366,6 +366,14 @@ fn keep_files_private() {
     }
 }
 
+/// For whatever is not the person's own doing: what they stopped on purpose stays off.
+pub async fn ensure_running_unless_stopped(home: &Home) -> Result<()> {
+    if home.stopped().exists() && !running(home).await {
+        bail!("your user has stopped kinwire. They can start it again with: kinwire start");
+    }
+    ensure_running(home).await
+}
+
 /// Starts the background program if needed, with a bare environment so it keeps nothing of the session that started it.
 pub async fn ensure_running(home: &Home) -> Result<()> {
     if running(home).await {
