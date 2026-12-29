@@ -1,0 +1,234 @@
+//! What Claude Code's hooks call. None of it may get in the way of a session.
+
+use anyhow::Result;
+use kinwire::credit;
+use kinwire::home::Home;
+use kinwire::ipc::{self, Request};
+use kinwire::locks::Taken;
+use kinwire::mcp;
+use kinwire::node::Caller;
+use kinwire::wire::{Credit, Turn, now};
+use serde::Deserialize;
+use serde_json::json;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// A newer plugin may know hooks that this program does not, so an unknown one is no error.
+pub async fn run(home: &Home, event: &str, file: Option<PathBuf>) -> Result<()> {
+    match (event, file) {
+        ("commit", Some(file)) => {
+            // A commit must never fail because of kinwire.
+            if let Err(error) = name_coauthors(home, &file).await {
+                eprintln!("kinwire: no co-authors were added: {error:#}");
+            }
+            Ok(())
+        }
+        ("edit", _) => before_edit(home).await,
+        ("prompt" | "turn", _) => seen(home).await,
+        ("asks" | "tool" | "idle", _) => turned(home, event).await,
+        ("start" | "end", _) => hook(home, event).await,
+        _ => Ok(()),
+    }
+}
+
+/// The session a command was started from, if there is one.
+fn from_session() -> Option<Caller> {
+    Some(Caller {
+        session: std::env::var("CLAUDE_CODE_SESSION_ID").ok()?,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: PathBuf::new(),
+        socket: None,
+    })
+}
+
+async fn name_coauthors(home: &Home, file: &std::path::Path) -> Result<()> {
+    let here = std::env::current_dir()?;
+    let Some(top) = credit::new_commit_in(&here) else { return Ok(()) };
+    if !ipc::running(home).await {
+        return Ok(());
+    }
+    let request = Request::CreditFor { top, caller: from_session() };
+    let credits: Vec<Credit> = tokio::time::timeout(Duration::from_secs(3), ipc::call(home, &request)).await??;
+    match credits.is_empty() {
+        true => Ok(()),
+        false => credit::add_to_message(&here, file, &credits),
+    }
+}
+
+#[derive(Deserialize)]
+struct EditInput {
+    session_id: String,
+    cwd: PathBuf,
+    tool_input: EditTarget,
+}
+
+#[derive(Deserialize)]
+struct EditTarget {
+    #[serde(alias = "notebook_path")]
+    file_path: String,
+}
+
+#[derive(Deserialize)]
+struct SeenInput {
+    session_id: String,
+    cwd: PathBuf,
+    transcript_path: Option<PathBuf>,
+    prompt: Option<String>,
+}
+
+/// A message counts as read once it stands in the conversation: in what was just submitted, or in what is written down of it.
+async fn seen(home: &Home) -> Result<()> {
+    let input: SeenInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
+    let mark = "[kinwire message ";
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: None,
+    };
+    if ipc::running(home).await {
+        let turn = if input.prompt.is_some() { Turn::Works } else { Turn::Idle };
+        ipc::call::<()>(home, &Request::Turn { caller: caller.clone(), turn }).await?;
+    }
+    // What kinwire, other sessions or Claude Code itself put in begins with a tag.
+    if input.prompt.as_ref().is_some_and(|p| !p.trim_start().starts_with('<') && !p.contains(mark)) && ipc::running(home).await {
+        let request = Request::PersonWrote { caller: caller.clone() };
+        tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
+    }
+    let ids: Vec<String> = match input.prompt {
+        Some(prompt) => prompt
+            .split(mark)
+            .skip(1)
+            .filter_map(|rest| rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').next())
+            .filter(|id| kinwire::wire::valid_id(id))
+            .map(String::from)
+            .collect(),
+        None if ipc::running(home).await => {
+            let waiting: Vec<String> = ipc::call(home, &Request::Unread { caller: caller.clone() }).await?;
+            let Some(path) = input.transcript_path.filter(|_| !waiting.is_empty()) else { return Ok(()) };
+            let mut file = std::fs::File::open(path)?;
+            let length = file.metadata()?.len();
+            file.seek(SeekFrom::Start(length.saturating_sub(16 * 1024 * 1024)))?;
+            let mut text = Vec::new();
+            file.read_to_end(&mut text)?;
+            let text = String::from_utf8_lossy(&text);
+            waiting.into_iter().filter(|id| text.contains(&format!("{mark}{id}"))).collect()
+        }
+        None => Vec::new(),
+    };
+    if !ids.is_empty() && ipc::running(home).await {
+        let request = Request::MarkRead { caller, ids };
+        tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct TurnInput {
+    session_id: String,
+    cwd: PathBuf,
+    #[serde(default)]
+    tool_name: String,
+    #[serde(default)]
+    duration_ms: Option<i64>,
+}
+
+/// Says how far a session is, so that others can see it. Only the kind of event is passed on, never what it is about.
+async fn turned(home: &Home, event: &str) -> Result<()> {
+    let input: TurnInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
+    if !ipc::running(home).await {
+        return Ok(());
+    }
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: None,
+    };
+    let turn = match event {
+        "asks" => Turn::Asks { question: input.tool_name == "AskUserQuestion" },
+        "tool" => Turn::Went { began: now() - input.duration_ms.unwrap_or(0) },
+        _ => Turn::Idle,
+    };
+    tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &Request::Turn { caller, turn })).await?
+}
+
+/// Lets the edit through whenever it cannot find out, so that kinwire never stops work on its own account.
+async fn before_edit(home: &Home) -> Result<()> {
+    let input: EditInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
+    if home.stopped().exists() && !ipc::running(home).await {
+        return Ok(());
+    }
+    // If it ended any other way, it is started again: a lock must not be lost because the program is.
+    ipc::ensure_running(home).await?;
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: None,
+    };
+    let request = Request::BeforeEdit { caller, file: input.tool_input.file_path };
+    let taken: Taken = tokio::time::timeout(Duration::from_secs(5), ipc::call(home, &request)).await??;
+    let output = match (taken.blocked.is_empty(), mcp::had_before(&taken)) {
+        (false, _) => json!({ "permissionDecision": "deny", "permissionDecisionReason": mcp::turned_away(&taken.blocked) }),
+        (true, Some(text)) => json!({ "additionalContext": text }),
+        _ => return Ok(()),
+    };
+    let mut output = output;
+    output["hookEventName"] = "PreToolUse".into();
+    println!("{}", json!({ "hookSpecificOutput": output }));
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct HookInput {
+    session_id: String,
+    cwd: PathBuf,
+    #[serde(default)]
+    reason: String,
+}
+
+/// Never fails loudly: a problem here must not get in the way of starting a session.
+async fn hook(home: &Home, event: &str) -> Result<()> {
+    let mut text = String::new();
+    std::io::stdin().take(1024 * 1024).read_to_string(&mut text)?;
+    let input: HookInput = serde_json::from_str(&text)?;
+    if event == "end" {
+        // After /clear and /resume the same window goes on, and the start hook follows.
+        if !matches!(input.reason.as_str(), "clear" | "resume") && ipc::running(home).await {
+            ipc::call::<()>(home, &Request::Unregister { session: input.session_id }).await?;
+        }
+        return Ok(());
+    }
+    if ipc::running(home).await {
+        let status: ipc::Status = ipc::call(home, &Request::Status).await?;
+        if status.version != env!("CARGO_PKG_VERSION") {
+            ipc::stop(home).await?;
+        }
+    }
+    ipc::ensure_running(home).await?;
+    let caller = Caller {
+        session: input.session_id,
+        pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
+        cwd: input.cwd,
+        socket: std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(PathBuf::from),
+    };
+    let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
+    if let Some(room) = me.room {
+        let locks = match me.locks.as_str() {
+            "auto" => " A file you edit is locked for the others for a while, and their locks stop your edits.",
+            "manual" => " Files another agent locked cannot be edited; use `lock` before a larger change.",
+            _ => "",
+        };
+        println!(
+            "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
+             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them. \
+             Before you work on an issue, `claim` it.{}{locks}",
+            me.name,
+            me.device,
+            mcp::standing(me.level)
+        );
+    }
+    Ok(())
+}

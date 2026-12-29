@@ -253,6 +253,56 @@ struct Author {
     caller: Option<Caller>,
 }
 
+/// Who gets a message: sessions here, by id and name, and other computers.
+struct Whom {
+    local: Vec<(String, String)>,
+    remote: Vec<Peer>,
+}
+
+fn check_text(text: &str) -> Result<()> {
+    ensure!(!text.trim().is_empty(), "the message is empty");
+    ensure!(
+        text.len() <= MAX_TEXT,
+        "the message is {} KB and the limit is {} KB; push large content to git and send where it is",
+        text.len() / 1024,
+        MAX_TEXT / 1024
+    );
+    if let Some(kind) = guard::secret_in(text) {
+        bail!("not sent: the text looks like it contains {kind}. Take it out, or ask your user to share it themselves");
+    }
+    Ok(())
+}
+
+/// Waits a moment for what the other computers say. `open` has their place among the receipts, and whether a refusal is no trouble.
+async fn hear_outcomes(
+    mut outcomes: broadcast::Receiver<Outcome>,
+    id: &str,
+    mut open: Vec<(EndpointId, usize, bool)>,
+    receipts: &mut [Receipt],
+) {
+    let deadline = tokio::time::Instant::now() + SEND_WAIT;
+    while !open.is_empty() {
+        let outcome = match tokio::time::timeout_at(deadline, outcomes.recv()).await {
+            Ok(Ok(outcome)) if outcome.id == id => outcome,
+            Ok(Ok(_) | Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(_)) | Err(_) => return,
+        };
+        let Some(at) = open.iter().position(|(peer, ..)| *peer == outcome.peer) else { continue };
+        let (_, index, optional) = open.swap_remove(at);
+        (receipts[index].ok, receipts[index].result) = match outcome.answer {
+            Answer::Ok | Answer::Delivered => (true, "delivered".into()),
+            Answer::Stored => (true, "reached that computer; the session is closed and gets it when it opens again".into()),
+            Answer::Later { .. } => {
+                (true, "that computer takes no more messages right now; kinwire tries again by itself".into())
+            }
+            Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
+            Answer::Refused { reason } => (false, format!("refused: {reason}")),
+            Answer::Held { .. } => (false, "refused".into()),
+            Answer::Quiet { minutes } => (true, held(minutes)),
+        };
+    }
+}
+
 fn minutes_until(until: i64) -> u32 {
     ((until - now()).max(0) as u64).div_ceil(60_000) as u32
 }
@@ -862,247 +912,217 @@ impl Node {
         reply_to: Option<String>,
         urgent: bool,
     ) -> Result<Vec<Receipt>> {
-        ensure!(!text.trim().is_empty(), "the message is empty");
-        ensure!(
-            text.len() <= MAX_TEXT,
-            "the message is {} KB and the limit is {} KB; push large content to git and send where it is",
-            text.len() / 1024,
-            MAX_TEXT / 1024
-        );
-        if let Some(kind) = guard::secret_in(&text) {
-            bail!("not sent: the text looks like it contains {kind}. Take it out, or ask your user to share it themselves");
-        }
-        let human = author.caller.is_none();
-        let Author { session, name: me, room, .. } = author.clone();
+        check_text(&text)?;
         let mut envelope = Envelope {
             id: new_id("m"),
             thread: new_id("t"),
             reply_to: None,
             hop: 0,
-            from: me.clone(),
+            from: author.name.clone(),
             to: None,
-            room: room.clone(),
+            room: author.room.clone(),
             text,
             sent_at: now(),
-            human,
+            human: author.caller.is_none(),
             urgent,
             fresh: false,
         };
-        let mut answer_to = None;
-        if let Some(id) = reply_to {
-            let parent = lock(&self.0.store)
-                .received(&session, &id)?
-                .with_context(|| format!("there is no message {id} in your inbox"))?;
+        let parent = match reply_to {
+            Some(id) => {
+                let parent = lock(&self.0.store).received(&author.session, &id)?;
+                Some(parent.with_context(|| format!("there is no message {id} in your inbox"))?)
+            }
+            None => None,
+        };
+        if let Some(parent) = &parent {
             envelope.thread = parent.envelope.thread.clone();
             envelope.reply_to = Some(parent.envelope.id.clone());
-            answer_to = Some(parent);
         }
-
-        let device = self.device()?;
-        let peers = lock(&self.0.store).peers()?;
-        let answered = answer_to.as_ref().map(|p| (p.peer.clone(), p.envelope.from.clone()));
-        let mut local: Vec<(String, String)> = Vec::new();
-        let mut remote: Vec<(Peer, Envelope)> = Vec::new();
-        match (to.as_deref().map(str::trim).filter(|t| !t.is_empty()), answer_to) {
+        let whom = match (to.as_deref().map(str::trim).filter(|t| !t.is_empty()), &parent) {
             (None, None) => bail!("say who it is for: agent@computer, or #room"),
-            (None, Some(parent)) => {
-                envelope.to = Some(parent.envelope.from.clone());
-                if parent.peer == LOCAL {
-                    envelope.room = None;
-                    let from = lock(&self.0.store).sent_locally(&parent.envelope.id)?.context("that session is gone")?;
-                    local.push((from, parent.envelope.from));
-                } else {
-                    let peer = peers
-                        .into_iter()
-                        .find(|p| p.id.to_string() == parent.peer)
-                        .context("that computer is no longer paired")?;
-                    envelope.room = parent.envelope.room;
-                    ensure!(
-                        human || peer.mine || envelope.room == room,
-                        "this session is no longer in the room that message came from"
-                    );
-                    ensure!(peer.may_use(envelope.room.as_deref()), "that room is no longer shared with {}", peer.name);
-                    remote.push((peer, envelope.clone()));
-                }
-            }
-            (Some(to), _) if to.starts_with('#') => {
-                let name = &to[1..];
-                if human {
-                    ensure!(self.rooms()?.iter().any(|(n, _)| n == name), "there is no room called {name} here");
-                    envelope.room = Some(name.into());
-                } else {
-                    ensure!(room.as_deref() == Some(name), "this session is not in #{name}, so it cannot write there");
-                }
-                local = lock(&self.0.sessions)
-                    .iter()
-                    .filter(|s| s.room.as_deref() == Some(name) && s.id != session)
-                    .map(|s| (s.id.clone(), s.name.clone()))
-                    .collect();
-                remote =
-                    peers.into_iter().filter(|p| !p.paused && p.may_use(Some(name))).map(|p| (p, envelope.clone())).collect();
-                ensure!(!local.is_empty() || !remote.is_empty(), "nobody else is in #{name}");
-            }
-            (Some(to), _) => {
-                let (name, place) = self.resolve(&author, to, &device, &peers)?;
-                envelope.to = Some(name.clone());
-                match place {
-                    None => {
-                        envelope.room = None;
-                        let id = match name == HUMAN {
-                            true => HUMAN.to_string(),
-                            false => {
-                                self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?
-                            }
-                        };
-                        ensure!(id != session, "that is you");
-                        local.push((id, name));
-                    }
-                    Some(peer) => {
-                        if human && !peer.mine {
-                            envelope.room = Some(self.room_of(&peer, &name)?);
-                        }
-                        ensure!(
-                            peer.may_use(envelope.room.as_deref()),
-                            "{} belongs to {}, and this session is not in a room shared with them",
-                            peer.name,
-                            peer.person
-                        );
-                        if peer.mine {
-                            envelope.room = None;
-                        }
-                        remote.push((peer, envelope.clone()));
-                    }
-                }
-            }
-        }
-        if let Some((peer, _)) = remote.iter().find(|(p, _)| p.paused) {
+            (None, Some(parent)) => self.back_to(&author, parent, &mut envelope)?,
+            (Some(to), _) => match to.strip_prefix('#') {
+                Some(room) => self.to_room(&author, room, &mut envelope)?,
+                None => self.to_one(&author, to, &mut envelope)?,
+            },
+        };
+        if let Some(peer) = whom.remote.iter().find(|p| p.paused) {
             bail!("{} is paused; your user can resume it", peer.name);
         }
-        if !human {
-            // Counted by who writes to whom, so it makes no difference whether an agent answers or starts anew.
-            let with = match (&answered, remote.first(), local.first()) {
-                (Some((peer, name)), ..) => Some((peer.clone(), name.clone())),
-                _ if envelope.to.is_none() => None,
-                (_, Some((peer, e)), _) => Some((peer.id.to_string(), e.to.clone().unwrap_or_default())),
-                (_, _, Some((_, name))) => Some((LOCAL.into(), name.clone())),
-                _ => None,
-            };
-            let last = lock(&self.0.store).last_heard(&session, with.as_ref().map(|(p, n)| (p.as_str(), n.as_str())))?;
-            envelope.hop = last.map_or(0, |hop| hop + 1);
-            envelope.fresh = last.is_none();
-            ensure!(
-                envelope.hop <= MAX_HOPS,
-                "not sent: {MAX_HOPS} messages have gone back and forth without a person. Tell your user where it stands and ask how to go on; \
-                 once they have written to you, you can send again"
-            );
-            for (_, e) in &mut remote {
-                (e.hop, e.fresh) = (envelope.hop, envelope.fresh);
-            }
+        if !envelope.human {
+            self.count_on(&author.session, parent.as_ref(), &whom, &mut envelope)?;
         }
+        let limit = Limit { key: format!("out:{}", author.session), cost: 1, per_minute: 20, per_hour: 200 };
         ensure!(
-            lock(&self.0.rates).allow(&[Limit { key: format!("out:{session}"), cost: 1, per_minute: 20, per_hour: 200 }]),
+            lock(&self.0.rates).allow(&[limit]),
             "not sent: too many messages in a short time. Put what you have into one message, or wait a few minutes"
         );
 
         let mut receipts = Vec::new();
-        for (mut id, name) in local {
-            let mut e = envelope.clone();
-            e.to = Some(name.clone());
-            let live = lock(&self.0.sessions)
-                .iter()
-                .find(|s| s.id == id || s.earlier_ids.contains(&id))
-                .map(|s| (s.id.clone(), s.cwd.clone(), s.wake.clone()));
-            if let Some((current, ..)) = &live {
-                id = current.clone();
-            }
-            let cwd = match &live {
-                Some((_, cwd, _)) => cwd.clone(),
-                None => {
-                    lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default()
-                }
-            };
-            let message = new_id("m");
-            let quiet = lock(&self.0.store).quiet(&id)?.filter(|_| !urgent && live.is_some());
-            if human && id != HUMAN {
-                lock(&self.0.store).person_wrote(&id)?;
-            }
-            lock(&self.0.store).add_mail(&NewMail {
-                id: &message,
-                peer: LOCAL,
-                incoming: true,
-                envelope: &e,
-                everyone: envelope.to.is_none(),
-                session: &id,
-                cwd: &cwd.to_string_lossy(),
-                // What is for a person is there at once, and counts as unread until they open it.
-                state: if id == HUMAN { "handed" } else { "waiting" },
-            })?;
-            lock(&self.0.store).note_local_sender(&e.id, &session)?;
-            let result = match (live, quiet) {
-                (_, Some(until)) => held(minutes_until(until)),
-                (Some((_, _, wake)), None) => {
-                    wake.notify_one();
-                    "delivered".into()
-                }
-                _ if id == HUMAN => "delivered; a person reads it when they look at kinwire".into(),
-                _ => "that session is closed; the next one in its folder gets this".into(),
-            };
-            receipts.push(Receipt { id: e.id, to: format!("{name}@{device}"), result, ok: true });
+        for (id, name) in whom.local {
+            receipts.push(self.hand_out(&author.session, id, name, &envelope)?);
         }
-
-        let mut outcomes = self.0.outcomes.subscribe();
-        let mut open: Vec<(EndpointId, usize, bool)> = Vec::new();
-        for (peer, e) in remote {
-            lock(&self.0.store).add_mail(&NewMail {
-                id: &e.id,
-                peer: &peer.id.to_string(),
-                incoming: false,
-                envelope: &e,
-                everyone: e.to.is_none(),
-                session: &session,
-                cwd: "",
-                state: "queued",
-            })?;
-            let link = self.open_link(peer.id);
-            if link.live().is_some() {
-                open.push((peer.id, receipts.len(), peer.mine && e.to.is_none()));
+        let outcomes = self.0.outcomes.subscribe();
+        let mut open = Vec::new();
+        for peer in whom.remote {
+            if self.queue(&author.session, &peer, &envelope)? {
+                open.push((peer.id, receipts.len(), peer.mine && envelope.to.is_none()));
             }
-            link.call_now.store(true, std::sync::atomic::Ordering::Relaxed);
-            link.wake.notify_one();
             receipts.push(Receipt {
-                id: e.id,
-                to: e.to.map_or_else(|| peer.name.clone(), |agent| format!("{agent}@{}", peer.name)),
+                id: envelope.id.clone(),
+                to: envelope.to.as_ref().map_or_else(|| peer.name.clone(), |agent| format!("{agent}@{}", peer.name)),
                 result: format!("not delivered yet; kinwire keeps trying and delivers it when {} is online", peer.name),
                 ok: true,
             });
         }
-        let deadline = tokio::time::Instant::now() + SEND_WAIT;
-        while !open.is_empty() {
-            match tokio::time::timeout_at(deadline, outcomes.recv()).await {
-                Ok(Ok(outcome)) if outcome.id == envelope.id => {
-                    if let Some(at) = open.iter().position(|(peer, ..)| *peer == outcome.peer) {
-                        let (_, index, optional) = open.swap_remove(at);
-                        let receipt = &mut receipts[index];
-                        (receipt.ok, receipt.result) = match outcome.answer {
-                            Answer::Ok | Answer::Delivered => (true, "delivered".into()),
-                            Answer::Stored => {
-                                (true, "reached that computer; the session is closed and gets it when it opens again".into())
-                            }
-                            Answer::Later { .. } => {
-                                (true, "that computer takes no more messages right now; kinwire tries again by itself".into())
-                            }
-                            Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
-                            Answer::Refused { reason } => (false, format!("refused: {reason}")),
-                            Answer::Held { .. } => (false, "refused".into()),
-                            Answer::Quiet { minutes } => (true, held(minutes)),
-                        };
-                    }
-                }
-                Ok(Ok(_) | Err(broadcast::error::RecvError::Lagged(_))) => {}
-                Ok(Err(_)) | Err(_) => break,
-            }
-        }
+        hear_outcomes(outcomes, &envelope.id, open, &mut receipts).await;
         Ok(receipts)
+    }
+
+    /// Whoever wrote the message that is answered.
+    fn back_to(&self, author: &Author, parent: &Mail, envelope: &mut Envelope) -> Result<Whom> {
+        envelope.to = Some(parent.envelope.from.clone());
+        if parent.peer == LOCAL {
+            envelope.room = None;
+            let from = lock(&self.0.store).sent_locally(&parent.envelope.id)?.context("that session is gone")?;
+            return Ok(Whom { local: vec![(from, parent.envelope.from.clone())], remote: Vec::new() });
+        }
+        let peers = lock(&self.0.store).peers()?;
+        let peer = peers.into_iter().find(|p| p.id.to_string() == parent.peer).context("that computer is no longer paired")?;
+        envelope.room = parent.envelope.room.clone();
+        ensure!(
+            envelope.human || peer.mine || envelope.room == author.room,
+            "this session is no longer in the room that message came from"
+        );
+        ensure!(peer.may_use(envelope.room.as_deref()), "that room is no longer shared with {}", peer.name);
+        Ok(Whom { local: Vec::new(), remote: vec![peer] })
+    }
+
+    fn to_room(&self, author: &Author, name: &str, envelope: &mut Envelope) -> Result<Whom> {
+        if envelope.human {
+            ensure!(self.rooms()?.iter().any(|(n, _)| n == name), "there is no room called {name} here");
+            envelope.room = Some(name.into());
+        } else {
+            ensure!(author.room.as_deref() == Some(name), "this session is not in #{name}, so it cannot write there");
+        }
+        let others = |s: &&Session| s.room.as_deref() == Some(name) && s.id != author.session;
+        let local: Vec<_> = lock(&self.0.sessions).iter().filter(others).map(|s| (s.id.clone(), s.name.clone())).collect();
+        let peers = lock(&self.0.store).peers()?;
+        let remote: Vec<Peer> = peers.into_iter().filter(|p| !p.paused && p.may_use(Some(name))).collect();
+        ensure!(!local.is_empty() || !remote.is_empty(), "nobody else is in #{name}");
+        Ok(Whom { local, remote })
+    }
+
+    fn to_one(&self, author: &Author, to: &str, envelope: &mut Envelope) -> Result<Whom> {
+        let peers = lock(&self.0.store).peers()?;
+        let (name, place) = self.resolve(author, to, &self.device()?, &peers)?;
+        envelope.to = Some(name.clone());
+        let Some(peer) = place else {
+            envelope.room = None;
+            let id = match name == HUMAN {
+                true => HUMAN.to_string(),
+                false => self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?,
+            };
+            ensure!(id != author.session, "that is you");
+            return Ok(Whom { local: vec![(id, name)], remote: Vec::new() });
+        };
+        if envelope.human && !peer.mine {
+            envelope.room = Some(self.room_of(&peer, &name)?);
+        }
+        ensure!(
+            peer.may_use(envelope.room.as_deref()),
+            "{} belongs to {}, and this session is not in a room shared with them",
+            peer.name,
+            peer.person
+        );
+        if peer.mine {
+            envelope.room = None;
+        }
+        Ok(Whom { local: Vec::new(), remote: vec![peer] })
+    }
+
+    /// Counts how far an exchange has gone without a person. By who writes to whom, so it makes no difference whether an agent
+    /// answers or starts anew.
+    fn count_on(&self, session: &str, parent: Option<&Mail>, whom: &Whom, envelope: &mut Envelope) -> Result<()> {
+        let with = match (parent, whom.remote.first(), whom.local.first()) {
+            (Some(parent), ..) => Some((parent.peer.clone(), parent.envelope.from.clone())),
+            _ if envelope.to.is_none() => None,
+            (_, Some(peer), _) => Some((peer.id.to_string(), envelope.to.clone().unwrap_or_default())),
+            (_, _, Some((_, name))) => Some((LOCAL.into(), name.clone())),
+            _ => None,
+        };
+        let last = lock(&self.0.store).last_heard(session, with.as_ref().map(|(p, n)| (p.as_str(), n.as_str())))?;
+        envelope.hop = last.map_or(0, |hop| hop + 1);
+        envelope.fresh = last.is_none();
+        ensure!(
+            envelope.hop <= MAX_HOPS,
+            "not sent: {MAX_HOPS} messages have gone back and forth without a person. Tell your user where it stands and ask how to \
+             go on; once they have written to you, you can send again"
+        );
+        Ok(())
+    }
+
+    /// Puts a message in front of a session here, or keeps it for the next one in the same folder.
+    fn hand_out(&self, from: &str, mut id: String, name: String, envelope: &Envelope) -> Result<Receipt> {
+        let e = Envelope { to: Some(name.clone()), ..envelope.clone() };
+        let live = lock(&self.0.sessions)
+            .iter()
+            .find(|s| s.id == id || s.earlier_ids.contains(&id))
+            .map(|s| (s.id.clone(), s.cwd.clone(), s.wake.clone()));
+        if let Some((current, ..)) = &live {
+            id = current.clone();
+        }
+        let store = lock(&self.0.store);
+        let cwd = match &live {
+            Some((_, cwd, _)) => cwd.clone(),
+            None => store.known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default(),
+        };
+        let quiet = store.quiet(&id)?.filter(|_| !e.urgent && live.is_some());
+        if e.human && id != HUMAN {
+            store.person_wrote(&id)?;
+        }
+        store.add_mail(&NewMail {
+            id: &new_id("m"),
+            peer: LOCAL,
+            incoming: true,
+            envelope: &e,
+            everyone: envelope.to.is_none(),
+            session: &id,
+            cwd: &cwd.to_string_lossy(),
+            // What is for a person is there at once, and counts as unread until they open it.
+            state: if id == HUMAN { "handed" } else { "waiting" },
+        })?;
+        store.note_local_sender(&e.id, from)?;
+        drop(store);
+        let result = match (live, quiet) {
+            (_, Some(until)) => held(minutes_until(until)),
+            (Some((_, _, wake)), None) => {
+                wake.notify_one();
+                "delivered".into()
+            }
+            _ if id == HUMAN => "delivered; a person reads it when they look at kinwire".into(),
+            _ => "that session is closed; the next one in its folder gets this".into(),
+        };
+        Ok(Receipt { id: e.id, to: format!("{name}@{}", self.device()?), result, ok: true })
+    }
+
+    /// Puts a message on its way to another computer, and says whether that one is connected.
+    fn queue(&self, from: &str, peer: &Peer, envelope: &Envelope) -> Result<bool> {
+        lock(&self.0.store).add_mail(&NewMail {
+            id: &envelope.id,
+            peer: &peer.id.to_string(),
+            incoming: false,
+            envelope,
+            everyone: envelope.to.is_none(),
+            session: from,
+            cwd: "",
+            state: "queued",
+        })?;
+        let link = self.open_link(peer.id);
+        let open = link.live().is_some();
+        link.call_now.store(true, std::sync::atomic::Ordering::Relaxed);
+        link.wake.notify_one();
+        Ok(open)
     }
 
     /// The room through which a person here can write to someone on another person's computer.

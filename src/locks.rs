@@ -351,6 +351,57 @@ impl Table {
         }
     }
 
+    /// Refuses one lock too many, and lets go of the oldest one that came from an edit.
+    fn make_place(&mut self, session: &str, wish: &Wish) -> Result<()> {
+        let count = self.held.iter().filter(|h| h.session == session).count();
+        let fits = count + wish.paths.len() <= MAX_HELD;
+        ensure!(fits || wish.how == How::Edit, "this session holds {count} locks already; unlock some, or lock a folder");
+        if !fits && let Some(oldest) = self.held.iter().filter(|h| h.session == session && h.auto).min_by_key(|h| h.until) {
+            let id = oldest.id.clone();
+            self.held.retain(|h| h.id != id);
+        }
+        Ok(())
+    }
+
+    /// Nothing speaks against it any more. Gives back what sessions with less say lose by it.
+    fn write_down(&mut self, wish: &Wish, taken: &mut Taken) -> Vec<Held> {
+        let place = wish.place;
+        let over = wish.how == How::Named { over: true };
+        let mut yielded = Vec::new();
+        for path in &wish.paths {
+            let gives = |h: &Held| {
+                over && h.session != place.session
+                    && clash(&place.room, path, &h.room, &h.path)
+                    && !place.spot().apart_here(&h.branch, &h.tree)
+            };
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held).into_iter().partition(gives);
+            self.held = kept;
+            yielded.extend(gone);
+            if let Some(r) = self.recent.iter().rev().find(|r| clash(&place.room, path, &r.room, &r.path)) {
+                taken.before.push((path.clone(), r.who.clone(), minutes(now() - r.at)));
+            }
+            self.held.retain(|h| !((place.has(h) || place.had(h)) && covers(path, &h.path)));
+            self.held.push(Held {
+                id: new_id("l"),
+                session: place.session.clone(),
+                room: place.room.clone(),
+                path: path.clone(),
+                why: wish.why.clone(),
+                since: now(),
+                until: now() + wish.lease,
+                lease: wish.lease,
+                auto: wish.how == How::Edit,
+                branch: place.branch.clone(),
+                tree: place.tree.clone(),
+            });
+            let had = |w: &Waiting| {
+                w.session == place.session && w.room == place.room && w.branch == place.branch && covers(path, &w.path)
+            };
+            self.waiting.retain(|w| !had(w));
+        }
+        yielded
+    }
+
     fn waits_full(&self, session: &str) -> bool {
         self.waiting.iter().filter(|w| w.session == session).count() >= MAX_WAITING
     }
@@ -622,228 +673,200 @@ impl Node {
     }
 
     async fn take(&self, place: &Place, paths: Vec<String>, why: Option<String>, lease: u64, how: How) -> Result<Taken> {
-        let Place { session, name, room, level, .. } = place;
-        let (auto, over) = (how == How::Edit, how == How::Named { over: true });
-        let levels = self.session_levels();
-        let below = |other: &str| levels.get(other).is_some_and(|l| l < level);
-        let lease = lease as i64 * 60_000;
+        let wish = Wish { place, paths, why, lease: lease as i64 * 60_000, how };
         let peers = lock(&self.0.store).peers()?;
-        let claim = Claim {
-            id: new_id("c"),
-            room: room.clone(),
-            agent: name.clone(),
-            paths: paths.clone(),
-            why: why.clone(),
-            left_seconds: lease as u64 / 1000,
-            over,
-            branch: place.branch.clone(),
-        };
-        let mut found: Vec<(String, Vec<Clash>)> = Vec::new();
-        let mut asked_over: Vec<(EndpointId, String, Clash)> = Vec::new();
-        {
+        let claim = wish.claim();
+        let look = {
             let mut table = lock(&self.0.locks);
             table.expire();
-            let own = |path: &String| table.held.iter().position(|h| place.has(h) && covers(&h.path, path));
-            let owned: Option<Vec<usize>> = paths.iter().map(own).collect();
-            if let Some(owned) = owned {
-                let mut tell = false;
-                for (path, at) in paths.iter().zip(owned) {
-                    let h = &mut table.held[at];
-                    if !auto && h.path.eq_ignore_ascii_case(path) {
-                        (h.auto, h.lease) = (false, lease);
-                        h.why = why.clone().or(h.why.take());
-                        tell = true;
-                    }
-                    h.until = h.until.max(now() + h.lease);
-                    // Others only need to hear when their copy of the end time gets old.
-                    let (id, late) = (h.id.clone(), h.until - h.lease / 4);
-                    tell |= table.published.iter().any(|((peer, known), until)| {
-                        *known == id && *until < late && self.link(*peer).is_some_and(|l| l.live().is_some())
-                    });
-                }
-                lock(&self.0.store).save_locks(&table.held)?;
-                drop(table);
+            match self.renew_own(&mut table, &wish)? {
+                Some(tell) => Err(tell),
+                None => Ok(self.look_here(&mut table, &wish, &claim, &peers)?),
+            }
+        };
+        let Look { found, above } = match look {
+            Ok(look) => look,
+            Err(tell) => {
                 if tell {
                     self.presence_changed();
                 }
-                return Ok(Taken { locked: paths, ..Taken::default() });
+                return Ok(Taken { locked: wish.paths, ..Taken::default() });
             }
-            let count = table.held.iter().filter(|h| h.session == *session).count();
-            ensure!(
-                auto || count + paths.len() <= MAX_HELD,
-                "this session holds {count} locks already; unlock some, or lock a folder"
-            );
-            if count + paths.len() > MAX_HELD
-                && let Some(oldest) = table.held.iter().filter(|h| h.session == *session && h.auto).min_by_key(|h| h.until)
-            {
-                let id = oldest.id.clone();
-                table.held.retain(|h| h.id != id);
-            }
-            for path in &paths {
-                let mut clashes = table.against(&place.spot(), path, session, None, &peers);
-                if over {
-                    clashes.retain(|c| !matches!(c, Clash::Here(h) if below(&h.session)));
-                    // Their own computer decides whether this session has more say, and only its yes counts.
-                    let theirs = |c: &Clash| match c {
-                        Clash::There { peer, .. } | Clash::Promised { peer, .. } => {
-                            self.link(*peer).and_then(|l| l.live()).map(|_| *peer)
-                        }
-                        _ => None,
-                    };
-                    let (decided_there, rest): (Vec<_>, Vec<_>) = clashes.into_iter().partition(|c| theirs(c).is_some());
-                    clashes = rest;
-                    asked_over.extend(decided_there.into_iter().filter_map(|c| Some((theirs(&c)?, path.clone(), c))));
-                }
-                if !clashes.is_empty() {
-                    found.push((path.clone(), clashes));
-                }
-            }
-            if found.is_empty() {
-                table.pending.push(Pending {
-                    id: claim.id.clone(),
-                    session: session.clone(),
-                    room: room.clone(),
-                    branch: place.branch.clone(),
-                    tree: place.tree.clone(),
-                    paths: paths.clone(),
-                    since: now(),
-                    lost: false,
-                });
-            } else {
-                for (path, clashes) in &found {
-                    table.wait_for(session, &place.spot(), path, holder_of(clashes));
-                    for clash in clashes {
-                        if let Clash::Promised { peer, path, agent, why, left } = clash
-                            && let Some(p) = peers.iter().find(|p| p.id == *peer)
-                        {
-                            let (room, path, why) = (room.clone(), path.clone(), why.clone());
-                            let lock = Lock { room, path, why, left_seconds: (*left).max(0) as u64 / 1000, ..Lock::default() };
-                            table.deny(*peer, &lock, format!("{agent}@{}", p.name));
-                        }
-                    }
-                }
-            }
-        }
+        };
+        let mut taken = Taken::default();
         if !found.is_empty() {
-            let mut taken = Taken::default();
-            for (path, clashes) in found {
-                taken.blocked.extend(self.blocks(place, &path, clashes, &peers)?);
-            }
+            self.block(&mut taken, place, found, &peers)?;
             return Ok(taken);
         }
+        let answers = self.ask_everyone(&claim, &peers).await;
+        let decided = |peer: &EndpointId| answers.agreed.contains(peer) || answers.refusals.iter().any(|(p, _)| p.id == *peer);
+        let silent = above.into_iter().filter(|(peer, ..)| !decided(peer)).map(|(_, path, clash)| (path, vec![clash])).collect();
+        taken.unasked = answers.unasked;
+        match self.settle(&wish, &claim, answers.refusals, silent, &mut taken, &peers)? {
+            Outcome::Blocked(against) => self.block(&mut taken, place, against, &peers)?,
+            Outcome::Written(yielded) => {
+                self.presence_changed();
+                self.tell_yielded(yielded, &format!("{}@{}", place.name, self.device()?));
+                taken.locked = wish.paths;
+            }
+        }
+        Ok(taken)
+    }
 
-        let Answers { refusals, unasked, agreed } = self.ask_everyone(&claim, &peers).await;
-        let mut taken = Taken { unasked, ..Taken::default() };
-        let mut silent: Vec<(String, Clash)> = Vec::new();
-        for (peer, path, clash) in asked_over {
-            if !agreed.contains(&peer) && !refusals.iter().any(|(p, _)| p.id == peer) {
-                silent.push((path, clash));
+    /// Goes on holding what the session has already. `None` when that is not all it wants, and else whether others have to hear of it.
+    fn renew_own(&self, table: &mut Table, wish: &Wish) -> Result<Option<bool>> {
+        let own = |path: &String| table.held.iter().position(|h| wish.place.has(h) && covers(&h.path, path));
+        let Some(owned) = wish.paths.iter().map(own).collect::<Option<Vec<usize>>>() else { return Ok(None) };
+        let mut tell = false;
+        for (path, at) in wish.paths.iter().zip(owned) {
+            let h = &mut table.held[at];
+            if wish.how != How::Edit && h.path.eq_ignore_ascii_case(path) {
+                (h.auto, h.lease) = (false, wish.lease);
+                h.why = wish.why.clone().or(h.why.take());
+                tell = true;
             }
-        }
-        let mut table = lock(&self.0.locks);
-        let lost = table.pending.iter().position(|p| p.id == claim.id).is_none_or(|at| table.pending.remove(at).lost);
-        for (peer, lock) in refusals {
-            let mut meant = paths.iter().filter(|p| clash(room, p, &lock.room, &lock.path));
-            if table.ignores(peer.id, room, &lock.path) || meant.all(|p| table.ignores(peer.id, room, p)) {
-                continue;
-            }
-            let path = paths.iter().find(|p| clash(room, p, &lock.room, &lock.path)).unwrap_or(&paths[0]).clone();
-            let holder = match lock.elsewhere {
-                true => format!("{} on a computer paired with {}", lock.agent, peer.name),
-                false => format!("{}@{}", lock.agent, peer.name),
-            };
-            table.deny(peer.id, &lock, holder.clone());
-            // Kept until their own list arrives, so the file does not look free in between.
-            if !lock.elsewhere {
-                let until = now() + (lock.left_seconds as i64 * 1000).min(PROMISE_MS);
-                let promise = Promise {
-                    peer: peer.id,
-                    room: room.clone(),
-                    branch: lock.branch.clone(),
-                    paths: vec![lock.path.clone()],
-                    agent: lock.agent.clone(),
-                    why: lock.why.clone(),
-                    left: lock.left_seconds as i64 * 1000,
-                    until,
-                };
-                table.promised.push(promise);
-                table.wait_for(session, &place.spot(), &path, Some((peer.id, now() + lock.left_seconds as i64 * 1000)));
-            }
-            taken.blocked.push(Block {
-                holder,
-                person: (!peer.mine).then(|| peer.person.clone()),
-                why: lock.why,
-                minutes_left: lock.left_seconds.div_ceil(60),
-                told: place.wakes && !lock.elsewhere && issue_of(&path).is_none() && !table.waits_full(session),
-                outranked: !over && !lock.elsewhere && self.level_here(&peer, &lock.agent) < *level,
-                path,
+            h.until = h.until.max(now() + h.lease);
+            // Others only need to hear when their copy of the end time gets old.
+            let (id, late) = (h.id.clone(), h.until - h.lease / 4);
+            tell |= table.published.iter().any(|((peer, known), until)| {
+                *known == id && *until < late && self.link(*peer).is_some_and(|l| l.live().is_some())
             });
-        }
-        if lost && taken.blocked.is_empty() && silent.is_empty() {
-            let clashes: Vec<_> =
-                paths.iter().map(|p| (p.clone(), table.against(&place.spot(), p, session, None, &peers))).collect();
-            for (path, clashes) in clashes.iter().filter(|(_, c)| !c.is_empty()) {
-                table.wait_for(session, &place.spot(), path, holder_of(clashes));
-            }
-            drop(table);
-            for (path, clashes) in clashes {
-                taken.blocked.extend(self.blocks(place, &path, clashes, &peers)?);
-            }
-            if taken.blocked.is_empty() {
-                bail!("someone else asked for the same at the same moment; try again");
-            }
-            return Ok(taken);
-        }
-        if !silent.is_empty() {
-            for (path, clash) in &silent {
-                table.wait_for(session, &place.spot(), path, holder_of(std::slice::from_ref(clash)));
-            }
-            drop(table);
-            for (path, clash) in silent {
-                taken.blocked.extend(self.blocks(place, &path, vec![clash], &peers)?);
-            }
-            return Ok(taken);
-        }
-        if !taken.blocked.is_empty() {
-            return Ok(taken);
-        }
-        ensure!(lock(&self.0.sessions).iter().any(|s| s.id == *session), "this session has ended");
-        let mut yielded = Vec::new();
-        for path in &paths {
-            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.held).into_iter().partition(|h| {
-                over && h.session != *session
-                    && clash(room, path, &h.room, &h.path)
-                    && !place.spot().apart_here(&h.branch, &h.tree)
-            });
-            table.held = kept;
-            yielded.extend(gone);
-            for r in table.recent.iter().rev().filter(|r| clash(room, path, &r.room, &r.path)).take(1) {
-                taken.before.push((path.clone(), r.who.clone(), minutes(now() - r.at)));
-            }
-            table.held.retain(|h| !((place.has(h) || place.had(h)) && covers(path, &h.path)));
-            table.held.push(Held {
-                id: new_id("l"),
-                session: session.clone(),
-                room: room.clone(),
-                path: path.clone(),
-                why: why.clone(),
-                since: now(),
-                until: now() + lease,
-                lease,
-                auto,
-                branch: place.branch.clone(),
-                tree: place.tree.clone(),
-            });
-            table
-                .waiting
-                .retain(|w| !(w.session == *session && w.room == *room && w.branch == place.branch && covers(path, &w.path)));
         }
         lock(&self.0.store).save_locks(&table.held)?;
-        drop(table);
-        self.presence_changed();
-        self.tell_yielded(yielded, &format!("{name}@{}", self.device()?));
-        taken.locked = paths;
-        Ok(taken)
+        Ok(Some(tell))
+    }
+
+    /// What is known here to stand in the way. With nothing found, the paths are kept for this session while the others are asked.
+    fn look_here(&self, table: &mut Table, wish: &Wish, claim: &Claim, peers: &[Peer]) -> Result<Look> {
+        let Place { session, room, level, .. } = wish.place;
+        let over = wish.how == How::Named { over: true };
+        let levels = self.session_levels();
+        let below = |other: &str| levels.get(other).is_some_and(|l| l < level);
+        table.make_place(session, wish)?;
+        let mut look = Look::default();
+        for path in &wish.paths {
+            let mut clashes = table.against(&wish.place.spot(), path, session, None, peers);
+            if over {
+                clashes.retain(|c| !matches!(c, Clash::Here(h) if below(&h.session)));
+                // Their own computer decides whether this session has more say, and only its yes counts.
+                let theirs = |c: &Clash| match c {
+                    Clash::There { peer, .. } | Clash::Promised { peer, .. } => {
+                        self.link(*peer).and_then(|l| l.live()).map(|_| *peer)
+                    }
+                    _ => None,
+                };
+                let (above, rest): (Vec<_>, Vec<_>) = clashes.into_iter().partition(|c| theirs(c).is_some());
+                clashes = rest;
+                look.above.extend(above.into_iter().filter_map(|c| Some((theirs(&c)?, path.clone(), c))));
+            }
+            if !clashes.is_empty() {
+                look.found.push((path.clone(), clashes));
+            }
+        }
+        if look.found.is_empty() {
+            table.pending.push(Pending {
+                id: claim.id.clone(),
+                session: session.clone(),
+                room: room.clone(),
+                branch: wish.place.branch.clone(),
+                tree: wish.place.tree.clone(),
+                paths: wish.paths.clone(),
+                since: now(),
+                lost: false,
+            });
+        }
+        for (path, clashes) in &look.found {
+            table.wait_for(session, &wish.place.spot(), path, holder_of(clashes));
+            for clash in clashes {
+                if let Clash::Promised { peer, path, agent, why, left } = clash
+                    && let Some(p) = peers.iter().find(|p| p.id == *peer)
+                {
+                    let (room, path, why) = (room.clone(), path.clone(), why.clone());
+                    let lock = Lock { room, path, why, left_seconds: (*left).max(0) as u64 / 1000, ..Lock::default() };
+                    table.deny(*peer, &lock, format!("{agent}@{}", p.name));
+                }
+            }
+        }
+        Ok(look)
+    }
+
+    /// Weighs the answers, and writes the locks down if nothing speaks against them.
+    fn settle(
+        &self,
+        wish: &Wish,
+        claim: &Claim,
+        refusals: Vec<(Peer, Lock)>,
+        silent: Vec<(String, Vec<Clash>)>,
+        taken: &mut Taken,
+        peers: &[Peer],
+    ) -> Result<Outcome> {
+        let Place { session, .. } = wish.place;
+        let mut table = lock(&self.0.locks);
+        let lost = table.pending.iter().position(|p| p.id == claim.id).is_none_or(|at| table.pending.remove(at).lost);
+        taken.blocked = refusals.into_iter().filter_map(|(peer, lock)| self.refused(&mut table, wish, &peer, lock)).collect();
+        let mut against = silent;
+        if lost && taken.blocked.is_empty() && against.is_empty() {
+            let clashes = |p: &String| (p.clone(), table.against(&wish.place.spot(), p, session, None, peers));
+            against = wish.paths.iter().map(clashes).filter(|(_, c)| !c.is_empty()).collect();
+            ensure!(!against.is_empty(), "someone else asked for the same at the same moment; try again");
+        }
+        for (path, clashes) in &against {
+            table.wait_for(session, &wish.place.spot(), path, holder_of(clashes));
+        }
+        if !against.is_empty() || !taken.blocked.is_empty() {
+            return Ok(Outcome::Blocked(against));
+        }
+        ensure!(lock(&self.0.sessions).iter().any(|s| s.id == *session), "this session has ended");
+        let yielded = table.write_down(wish, taken);
+        lock(&self.0.store).save_locks(&table.held)?;
+        Ok(Outcome::Written(yielded))
+    }
+
+    /// Another computer said no. `None` when the person here chose to go past that.
+    fn refused(&self, table: &mut Table, wish: &Wish, peer: &Peer, lock: Lock) -> Option<Block> {
+        let Place { session, room, level, wakes, .. } = wish.place;
+        let mut meant = wish.paths.iter().filter(|p| clash(room, p, &lock.room, &lock.path));
+        if table.ignores(peer.id, room, &lock.path) || meant.all(|p| table.ignores(peer.id, room, p)) {
+            return None;
+        }
+        let path = wish.paths.iter().find(|p| clash(room, p, &lock.room, &lock.path)).unwrap_or(&wish.paths[0]).clone();
+        let holder = match lock.elsewhere {
+            true => format!("{} on a computer paired with {}", lock.agent, peer.name),
+            false => format!("{}@{}", lock.agent, peer.name),
+        };
+        table.deny(peer.id, &lock, holder.clone());
+        // Kept until their own list arrives, so the file does not look free in between.
+        if !lock.elsewhere {
+            let left = lock.left_seconds as i64 * 1000;
+            table.promised.push(Promise {
+                peer: peer.id,
+                room: room.clone(),
+                branch: lock.branch.clone(),
+                paths: vec![lock.path.clone()],
+                agent: lock.agent.clone(),
+                why: lock.why.clone(),
+                left,
+                until: now() + left.min(PROMISE_MS),
+            });
+            table.wait_for(session, &wish.place.spot(), &path, Some((peer.id, now() + left)));
+        }
+        let over = wish.how == How::Named { over: true };
+        Some(Block {
+            holder,
+            person: (!peer.mine).then(|| peer.person.clone()),
+            why: lock.why,
+            minutes_left: lock.left_seconds.div_ceil(60),
+            told: *wakes && !lock.elsewhere && issue_of(&path).is_none() && !table.waits_full(session),
+            outranked: !over && !lock.elsewhere && self.level_here(peer, &lock.agent) < *level,
+            path,
+        })
+    }
+
+    fn block(&self, taken: &mut Taken, place: &Place, against: Vec<(String, Vec<Clash>)>, peers: &[Peer]) -> Result<()> {
+        for (path, clashes) in against {
+            taken.blocked.extend(self.blocks(place, &path, clashes, peers)?);
+        }
+        Ok(())
     }
 
     /// Where another computer's agent stands here, for a hint only.
@@ -1461,6 +1484,44 @@ impl Place {
     fn had(&self, h: &Held) -> bool {
         h.session == self.session && h.room == self.room && (h.tree == self.tree || h.tree.is_none())
     }
+}
+
+/// What a session wants to lock.
+struct Wish<'a> {
+    place: &'a Place,
+    paths: Vec<String>,
+    why: Option<String>,
+    lease: i64,
+    how: How,
+}
+
+impl Wish<'_> {
+    fn claim(&self) -> Claim {
+        Claim {
+            id: new_id("c"),
+            room: self.place.room.clone(),
+            agent: self.place.name.clone(),
+            paths: self.paths.clone(),
+            why: self.why.clone(),
+            left_seconds: self.lease as u64 / 1000,
+            over: self.how == How::Named { over: true },
+            branch: self.place.branch.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Look {
+    /// Path by path.
+    found: Vec<(String, Vec<Clash>)>,
+    /// Held on other computers, by agents that may have to give way.
+    above: Vec<(EndpointId, String, Clash)>,
+}
+
+enum Outcome {
+    Blocked(Vec<(String, Vec<Clash>)>),
+    /// With what sessions with less say here have lost by it.
+    Written(Vec<Held>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
