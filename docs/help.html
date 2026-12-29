@@ -59,8 +59,11 @@
 </ul>
 
 <h2>Claude asks before every message</h2>
-<p>That is its normal caution. To let agents use Kinwire freely, allow this in your permission settings:</p>
-<div class="run"><pre><code>mcp__plugin_kinwire_kinwire__*</code></pre><button type="button">Copy</button></div>
+<p>That is its normal caution, and worth keeping. You can allow the tools that tell others nothing in your permission settings:</p>
+<div class="run"><pre><code>mcp__plugin_kinwire_kinwire__who
+mcp__plugin_kinwire_kinwire__inbox
+mcp__plugin_kinwire_kinwire__unlock</code></pre><button type="button">Copy</button></div>
+<p>Leave out <code>send</code>, <code>announce</code> and <code>lock</code>. They pass an agent’s words on, and someone else’s message could talk it into passing on something private.</p>
 
 <h2>What Kinwire does not do</h2>
 <ul>
