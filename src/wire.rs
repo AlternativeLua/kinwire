@@ -1,4 +1,5 @@
-use anyhow::{Context, Result, bail};
+use crate::guard;
+use anyhow::{Context, Result, bail, ensure};
 use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
@@ -175,6 +176,9 @@ pub struct Envelope {
     /// Asks to get through quiet mode. The receiving side decides.
     #[serde(default)]
     pub urgent: bool,
+    /// Begins an exchange, or goes on with one after the sender's user stepped in.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -215,7 +219,10 @@ impl Invite {
         };
         let body: String = body.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
         let bytes = BASE64URL_NOPAD.decode(body.as_bytes()).ok().context("the code is incomplete or damaged")?;
-        postcard::from_bytes(&bytes).ok().context("the code is incomplete, or from another version")
+        let invite: Self = postcard::from_bytes(&bytes).ok().context("the code is incomplete, or from another version")?;
+        // Whoever made the code chose these, and they are shown before anyone agrees to anything.
+        ensure!(invite.rooms.len() <= 100 && invite.rooms.iter().all(|r| guard::is_slug(r)), "the code is damaged, or was made by hand");
+        Ok(Self { device: guard::slug(&invite.device), person: guard::person(&invite.person), ..invite })
     }
 }
 

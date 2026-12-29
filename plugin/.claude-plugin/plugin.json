@@ -1,6 +1,6 @@
 {
   "name": "kinwire",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Message agents on other computers and accounts, encrypted and without a server",
   "author": { "name": "AlternativeLua" },
   "repository": "https://github.com/AlternativeLua/kinwire",

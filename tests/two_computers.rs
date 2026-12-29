@@ -166,6 +166,7 @@ fn letter(text: &str) -> Envelope {
         thread: new_id("t"),
         reply_to: None,
         hop: 0,
+        fresh: false,
         from: "evil".into(),
         to: Some("game".into()),
         room: Some("game".into()),

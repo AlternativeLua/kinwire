@@ -46,6 +46,11 @@ impl Home {
         self.0.join("kinwire.db")
     }
 
+    /// There while the person has stopped kinwire on purpose.
+    pub fn stopped(&self) -> PathBuf {
+        self.0.join("stopped")
+    }
+
     pub fn log(&self) -> PathBuf {
         self.0.join("daemon.log")
     }

@@ -29,6 +29,7 @@ pub enum Request {
     Inbox { caller: Caller, limit: u32, #[serde(default)] sent: bool },
     MarkRead { caller: Caller, ids: Vec<String> },
     Unread { caller: Caller },
+    PersonWrote { caller: Caller },
     Quiet { session: Option<String>, minutes: Option<u64> },
     Forget { what: Forget },
     ConfigureRoom { room: String, key: String, value: Option<String> },
@@ -102,6 +103,7 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Inbox { caller, limit, sent } => json(node.inbox(&caller, limit, sent)?),
         Request::MarkRead { caller, ids } => json(node.mark_read(&caller, &ids)?),
         Request::Unread { caller } => json(node.unread(&caller)?),
+        Request::PersonWrote { caller } => json(node.person_wrote(&caller)?),
         Request::Quiet { session, minutes } => json(node.set_quiet(session.as_deref(), minutes)?),
         Request::Forget { what } => json(node.forget(&what)?),
         Request::ConfigureRoom { room, key, value } => json(node.configure_room(&room, &key, value.as_deref())?),
@@ -227,6 +229,7 @@ pub async fn ensure_running(home: &Home) -> Result<()> {
     if running(home).await {
         return Ok(());
     }
+    let _ = std::fs::remove_file(home.stopped());
     let log = private().create(true).append(true).open(home.log())?;
     let mut command = Command::new(std::env::current_exe()?);
     command.arg("daemon").current_dir("/").env_clear().env("KINWIRE_HOME", home.path());

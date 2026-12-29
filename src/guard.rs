@@ -78,11 +78,68 @@ pub fn secret_in(text: &str) -> Option<&'static str> {
             ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
             ("a Roblox login", r"_\|WARNING:-DO-NOT-SHARE-THIS"),
             ("a kinwire invite", r"\bkinwire-[A-Za-z0-9_-]{60,}"),
+            ("a Stripe key", r"\b(?:sk|rk)_live_[A-Za-z0-9]{10,}|\bwhsec_[A-Za-z0-9+/=]{24,}"),
+            ("an npm token", r"\bnpm_[A-Za-z0-9]{30,}"),
+            ("a Hugging Face token", r"\bhf_[A-Za-z0-9]{30,}"),
+            ("a PyPI token", r"\bpypi-[A-Za-z0-9_-]{50,}"),
+            ("a crates.io token", r"\bcio[A-Za-z0-9]{32}\b"),
+            ("a DigitalOcean token", r"\bdo[opr]_v1_[a-f0-9]{40,}"),
+            ("a SendGrid key", r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}"),
+            ("a Google secret", r"\bGOCSPX-[A-Za-z0-9_-]{20,}"),
+            ("a Slack address that anyone can post to", r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}"),
+            ("a Discord address that anyone can post to", r"discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{40,}"),
+            ("a bot token", r"\b\d{8,10}:AA[A-Za-z0-9_-]{32,}|\b[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"),
+            ("an Azure key", r"\bAccountKey=[A-Za-z0-9+/]{60,}"),
+            ("a Supabase key", r"\bsb_secret_[A-Za-z0-9_-]{20,}|\bsbp_[a-f0-9]{40}"),
+            ("an AWS secret key", r#"(?i)aws_?secret(?:_?access)?_?key["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}"#),
         ]
         .map(|(kind, pattern)| (kind, Regex::new(pattern).unwrap()))
         .into()
     });
-    KINDS.iter().find(|(_, pattern)| pattern.is_match(text)).map(|(kind, _)| *kind)
+    let known = KINDS.iter().find(|(_, pattern)| pattern.is_match(text)).map(|(kind, _)| *kind);
+    known
+        .or_else(|| password_in_address(text).then_some("a password in an address"))
+        .or_else(|| words(text, |c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '=' | '_' | '-' | '.')).any(random_forty).then_some("an AWS secret key"))
+        .or_else(|| pairing_code_in(text).then_some("a kinwire pairing code"))
+}
+
+fn words(text: &str, part: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
+    text.split(move |c| !part(c)).filter(|w| !w.is_empty())
+}
+
+/// Such as `postgres://app:hunter2@db`, but not where something only stands for the password.
+fn password_in_address(text: &str) -> bool {
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@"'<>]*:([^\s/@"']+)@"#).unwrap());
+    let stand_in = |p: &str| p.starts_with(['$', '{', '[', '<', '%']) && !p.starts_with("%2") || p.chars().all(|c| matches!(c, '*' | 'x' | 'X' | '.' | '…'));
+    ADDRESS.captures_iter(text).any(|c| !stand_in(&c[1]))
+}
+
+/// AWS secret keys are forty characters without any mark. What gives them away is how often the kind of character changes,
+/// which neither paths and names nor the hashes of commits do.
+fn random_forty(word: &str) -> bool {
+    let kind = |c: char| match c {
+        'a'..='z' => 0,
+        'A'..='Z' => 1,
+        '0'..='9' => 2,
+        _ => 3,
+    };
+    let kinds: Vec<u8> = word.chars().map(kind).collect();
+    let count = |k| kinds.iter().filter(|kind| **kind == k).count();
+    word.len() == 40
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+'))
+        && (0..3).all(|k| count(k) > 0)
+        && (count(3) <= 2 || count(2) >= 4)
+        && kinds.windows(2).filter(|w| w[0] != w[1]).count() >= 16
+}
+
+/// A short code as `short` makes them: three groups of four. Words and years, as in `unit-test-2024`, look different.
+pub fn pairing_code_in(text: &str) -> bool {
+    let letter = |c: char| c.is_ascii_digit() || (c.is_ascii_alphabetic() && !matches!(c.to_ascii_lowercase(), 'i' | 'l' | 'o' | 'u'));
+    let mixed = |g: &&str| g.chars().any(|c| c.is_ascii_digit()) && g.chars().any(|c| c.is_ascii_alphabetic());
+    words(text, |c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).any(|word| {
+        let groups: Vec<&str> = word.trim_end_matches('.').split('-').collect();
+        groups.len() == 3 && groups.iter().all(|g| g.len() == 4 && g.chars().all(letter)) && groups.iter().any(mixed)
+    })
 }
 
 /// Messages cost the receiver usage, so both directions are limited per minute and per hour.
@@ -156,6 +213,34 @@ mod tests {
         assert!(secret_in(&format!("use sk-ant-{}", "a".repeat(24))).is_some());
         assert!(secret_in("-----BEGIN OPENSSH PRIVATE KEY-----").is_some());
         assert!(secret_in("rename sk-learn to sklearn in the docs").is_none());
+        let many = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2dF4hJ6kM8nP";
+        for secret in [
+            format!("sk_{}_{}", "live", &many[..24]),
+            format!("rk_{}_{}", "live", &many[..24]),
+            format!("npm_{}", &many[..36]),
+            format!("hf_{}", &many[..34]),
+            "postgres://app:hunter2@db.example.com:5432/shop".into(),
+            "DATABASE_URL=\"mysql://root:p%40ss@10.0.0.4/x\"".into(),
+            "redis://:s3cret@cache:6379".into(),
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            "join with k7f2-9qxm-4wtr, quick".into(),
+            "kinwire join K7F2-9QXM-4WTR.".into(),
+        ] {
+            assert!(secret_in(&secret).is_some(), "{secret}");
+        }
+        for fine in [
+            "postgres://app:$DB_PASSWORD@db/shop and postgres://app:<password>@db and https://x:***@y",
+            "see https://example.com:8080/path and ssh://git@github.com:22/x and mail to a:b@c",
+            "3608fde1c2b4a5968778695a4b3c2d1e0f9a8b7c is the commit",
+            "src/components/Overview/PanelHeaderTitle1 is the file",
+            "src/UI/MenuBar/ItemList/RowView/Cell2Big is another",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "unit-test-2024, case-name-test, 0800-1234-5678 and m-abcd2345",
+            "https://unpkg.com/react@18.2.0/umd",
+        ] {
+            assert_eq!(secret_in(fine), None, "{fine}");
+        }
     }
 
     #[test]

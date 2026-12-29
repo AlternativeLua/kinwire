@@ -44,6 +44,7 @@ pub(crate) struct Inner {
     pub rates: Mutex<Rates>,
     /// Take this one before `sessions` or `store`, never after.
     pub locks: Mutex<Table>,
+    pub started: std::time::Instant,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -256,6 +257,7 @@ impl Node {
             last_paired: Mutex::default(),
             rates: Mutex::default(),
             locks: Mutex::default(),
+            started: std::time::Instant::now(),
             quiet_set: Notify::new(),
             outcomes: broadcast::channel(256).0,
         }));
@@ -722,6 +724,7 @@ impl Node {
             sent_at: now(),
             human,
             urgent,
+            fresh: false,
         };
         let mut answer_to = None;
         if let Some(id) = reply_to {
@@ -729,17 +732,13 @@ impl Node {
                 .received(&session, &id)?
                 .with_context(|| format!("there is no message {id} in your inbox"))?;
             envelope.thread = parent.envelope.thread.clone();
-            envelope.hop = if human { 0 } else { parent.envelope.hop + 1 };
             envelope.reply_to = Some(parent.envelope.id.clone());
-            ensure!(
-                envelope.hop <= MAX_HOPS,
-                "not sent: this exchange has gone {MAX_HOPS} replies without a person. Tell your user where it stands and ask how to go on"
-            );
             answer_to = Some(parent);
         }
 
         let device = self.device()?;
         let peers = lock(&self.0.store).peers()?;
+        let answered = answer_to.as_ref().map(|p| (p.peer.clone(), p.envelope.from.clone()));
         let mut local: Vec<(String, String)> = Vec::new();
         let mut remote: Vec<(Peer, Envelope)> = Vec::new();
         match (to.as_deref().map(str::trim).filter(|t| !t.is_empty()), answer_to) {
@@ -815,6 +814,27 @@ impl Node {
         if let Some((peer, _)) = remote.iter().find(|(p, _)| p.paused) {
             bail!("{} is paused; your user can resume it", peer.name);
         }
+        if !human {
+            // Counted by who writes to whom, so it makes no difference whether an agent answers or starts anew.
+            let with = match (&answered, remote.first(), local.first()) {
+                (Some((peer, name)), ..) => Some((peer.clone(), name.clone())),
+                _ if envelope.to.is_none() => None,
+                (_, Some((peer, e)), _) => Some((peer.id.to_string(), e.to.clone().unwrap_or_default())),
+                (_, _, Some((_, name))) => Some((LOCAL.into(), name.clone())),
+                _ => None,
+            };
+            let last = lock(&self.0.store).last_heard(&session, with.as_ref().map(|(p, n)| (p.as_str(), n.as_str())))?;
+            envelope.hop = last.map_or(0, |hop| hop + 1);
+            envelope.fresh = last.is_none();
+            ensure!(
+                envelope.hop <= MAX_HOPS,
+                "not sent: {MAX_HOPS} messages have gone back and forth without a person. Tell your user where it stands and ask how to go on; \
+                 once they have written to you, you can send again"
+            );
+            for (_, e) in &mut remote {
+                (e.hop, e.fresh) = (envelope.hop, envelope.fresh);
+            }
+        }
         ensure!(
             lock(&self.0.rates).allow(&[Limit { key: format!("out:{session}"), cost: 1, per_minute: 20, per_hour: 200 }]),
             "not sent: too many messages in a short time. Put what you have into one message, or wait a few minutes"
@@ -837,6 +857,9 @@ impl Node {
             };
             let message = new_id("m");
             let quiet = lock(&self.0.store).quiet(&id)?.filter(|_| !urgent && live.is_some());
+            if human && id != HUMAN {
+                lock(&self.0.store).person_wrote(&id)?;
+            }
             lock(&self.0.store).add_mail(&NewMail {
                 id: &message,
                 peer: LOCAL,
@@ -1000,13 +1023,16 @@ impl Node {
         };
         match ours {
             Some(ours) => {
-                e.hop = e.hop.max(ours.envelope.hop + 1);
+                // Unless their user stepped in, which starts the count again.
+                if !e.fresh {
+                    e.hop = e.hop.max(ours.envelope.hop + 1);
+                }
                 e.thread = ours.envelope.thread;
             }
             None => e.reply_to = None,
         }
         if e.human {
-            e.hop = 0;
+            (e.hop, e.fresh) = (0, true);
         }
         if e.hop > MAX_HOPS {
             return refuse("this exchange has gone on too long without a person");
@@ -1079,7 +1105,14 @@ impl Node {
         }
         e.sent_at = now();
         let id = new_id("m");
+        let claimed = e.hop;
         for (session, name, cwd, wake) in targets {
+            if e.human && session != HUMAN && !session.is_empty() {
+                lock(&self.0.store).person_wrote(&session)?;
+            }
+            // Before 0.3.3, only answers were counted by those who write them, so it is counted here as well.
+            let sent = lock(&self.0.store).last_sent(&session, &peer_id, &e.from)?.filter(|_| !e.fresh);
+            e.hop = claimed.max(sent.map_or(0, |hop| hop + 1));
             e.to = Some(name).filter(|n| !n.is_empty());
             lock(&self.0.store).add_mail(&NewMail {
                 id: &id,
@@ -1164,6 +1197,12 @@ impl Node {
         Ok(())
     }
 
+    /// The person typed something into this session, so its exchanges with other agents start counting anew.
+    pub fn person_wrote(&self, caller: &Caller) -> Result<()> {
+        let session = self.with_session(caller, |s| s.id.clone())?;
+        lock(&self.0.store).person_wrote(&session)
+    }
+
     /// Handed to this session, but not seen in it yet.
     pub fn unread(&self, caller: &Caller) -> Result<Vec<String>> {
         let session = self.with_session(caller, |s| s.id.clone())?;
@@ -1193,6 +1232,7 @@ impl Node {
     }
 
     async fn deliver_loop(self, wake: Arc<Notify>) {
+        let mut pause = Duration::from_secs(1);
         loop {
             wake.notified().await;
             loop {
@@ -1205,13 +1245,25 @@ impl Node {
                         (s.saved(), s.room.clone(), notices)
                     });
                 let Some((SavedSession { id, name, cwd, socket: Some(socket), .. }, room, notices)) = state else { return };
-                if !notices.is_empty()
-                    && let Err(error) = deliver::post(&socket, "kinwire", &format!("[kinwire notice] {}", notices.join("\n"))).await
+                let told = match notices.is_empty() {
+                    true => Ok(()),
+                    false => deliver::post(&socket, "kinwire", &format!("[kinwire notice] {}", notices.join("\n"))).await,
+                };
+                if told.is_err()
+                    && let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| Arc::ptr_eq(&s.wake, &wake))
                 {
-                    tracing::warn!("could not tell session {name}: {error:#}");
+                    // Before whatever came in meanwhile.
+                    s.notices.splice(0..0, notices);
                 }
-                match self.deliver_batch(&id, &name, &cwd, room.as_deref(), &socket).await {
-                    Ok(0) => break,
+                let sent = match told {
+                    Ok(()) => self.deliver_batch(&id, &name, &cwd, room.as_deref(), &socket).await,
+                    Err(error) => Err(error),
+                };
+                match sent {
+                    Ok(0) => {
+                        pause = Duration::from_secs(1);
+                        break;
+                    }
                     Ok(_) => tokio::time::sleep(PACE).await,
                     Err(error) => {
                         tracing::warn!("could not reach session {name}: {error:#}");
@@ -1219,7 +1271,8 @@ impl Node {
                             let _ = self.unregister(&id);
                             return;
                         }
-                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        tokio::time::sleep(pause).await;
+                        pause = (pause * 2).min(Duration::from_secs(10));
                     }
                 }
             }

@@ -1,6 +1,7 @@
 //! Codes short enough to type. Both computers work out the same one-time key from one: the inviting computer can be found
 //! under it, and hands the real invite to whoever proves to know the code.
 
+use crate::guard;
 use crate::net::Network;
 use crate::node::{Node, lock};
 use crate::wire::{Invite, now, random};
@@ -21,8 +22,14 @@ const STEP: Duration = Duration::from_secs(5);
 const FIND: Duration = Duration::from_secs(30);
 
 pub fn new_code() -> String {
-    let letters: Vec<char> = random::<LENGTH>().iter().map(|b| LETTERS[(b % 32) as usize] as char).collect();
-    letters.chunks(4).map(|part| part.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+    loop {
+        let letters: Vec<char> = random::<LENGTH>().iter().map(|b| LETTERS[(b % 32) as usize] as char).collect();
+        let code = letters.chunks(4).map(|part| part.iter().collect::<String>()).collect::<Vec<_>>().join("-");
+        // About one in fifty could pass for plain words, and agents could then send it on.
+        if guard::pairing_code_in(&code) {
+            return code;
+        }
+    }
 }
 
 /// Reads a code however it was typed: in capitals, with spaces, with an O for a zero, or as the whole command.

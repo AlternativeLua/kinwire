@@ -17,6 +17,8 @@ const MAX_THEIRS: usize = 300;
 const MAX_WAITING: usize = 200;
 const MAX_MINUTES: u64 = 480;
 const CLAIM_WAIT: Duration = Duration::from_secs(2);
+/// How long the others have after the start to say what they have locked.
+const FIRST_WORDS: Duration = Duration::from_secs(3);
 /// Longer than a claim can take, so a promise outlives the gap until the lock itself is announced.
 const PROMISE_MS: i64 = 10_000;
 const REMEMBER_MS: i64 = 2 * 3600 * 1000;
@@ -422,6 +424,19 @@ impl Node {
         Ok(Some(Place { session, name, cwd, room, base, wakes, level, branch: None, tree: None }))
     }
 
+    /// Waits a moment right after the start, while it is not known yet what other computers have locked.
+    async fn hear_first(&self, room: &str) -> Result<()> {
+        while self.0.started.elapsed() < FIRST_WORDS {
+            let peers = lock(&self.0.store).peers()?;
+            let silent = |table: &Table| peers.iter().any(|p| !p.paused && p.may_use(Some(room)) && !table.heard.contains(&p.id));
+            if !silent(&lock(&self.0.locks)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
     pub async fn lock_files(
         &self,
         caller: &Caller,
@@ -431,6 +446,7 @@ impl Node {
         over: bool,
     ) -> Result<Taken> {
         let mut place = self.lock_place(caller)?.context("locks work inside a room, and this folder is not in one")?;
+        self.hear_first(&place.room).await?;
         ensure!(self.lock_mode(&place.room)? != Mode::Off, "your user switched file locks off in this room");
         ensure!(!files.is_empty(), "name the files or folders to lock");
         ensure!(files.len() <= MAX_PATHS, "lock at most {MAX_PATHS} files or folders at once; name the folder instead");
@@ -453,6 +469,7 @@ impl Node {
         if mode == Mode::Off {
             return Ok(Taken::default());
         }
+        self.hear_first(&place.room).await?;
         // A file outside the project, or one with a name that cannot be shared, is nobody else's concern.
         let Ok(path) = lockable(file, &place) else { return Ok(Taken::default()) };
         (place.branch, place.tree) = self.branch_for(&place, file)?;

@@ -261,7 +261,13 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Hook { event, .. } if event == "start" || event == "end" => return hook(&home, &event).await,
         // A newer plugin may know hooks that this program does not.
         Cmd::Hook { .. } => return Ok(()),
-        Cmd::Stop => return ipc::stop(&home).await,
+        Cmd::Stop => {
+            // Without the background program no lock holds, so this is not for agents.
+            person_only()?;
+            ipc::stop(&home).await?;
+            kinwire::home::private().create(true).truncate(true).write(true).open(home.stopped())?;
+            return Ok(());
+        }
         Cmd::Restart => ipc::stop(&home).await?,
         Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } | Cmd::Locks => {}
         Cmd::Set { name: None, .. } | Cmd::Quiet { time: None, .. } | Cmd::Level { level: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
@@ -723,6 +729,11 @@ async fn seen(home: &Home) -> Result<()> {
         cwd: input.cwd,
         socket: None,
     };
+    // What kinwire, other sessions or Claude Code itself put in begins with a tag.
+    if input.prompt.as_ref().is_some_and(|p| !p.trim_start().starts_with('<') && !p.contains(mark)) && ipc::running(home).await {
+        let request = Request::PersonWrote { caller: caller.clone() };
+        tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
+    }
     let ids: Vec<String> = match input.prompt {
         Some(prompt) => prompt
             .split(mark)
@@ -767,9 +778,11 @@ fn length(text: &str) -> Result<u64> {
 /// Lets the edit through whenever it cannot find out, so that kinwire never stops work on its own account.
 async fn before_edit(home: &Home) -> Result<()> {
     let input: EditInput = serde_json::from_reader(std::io::stdin().take(64 * 1024 * 1024))?;
-    if !ipc::running(home).await {
+    if home.stopped().exists() && !ipc::running(home).await {
         return Ok(());
     }
+    // If it ended any other way, it is started again: a lock must not be lost because the program is.
+    ipc::ensure_running(home).await?;
     let caller = Caller {
         session: input.session_id,
         pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
