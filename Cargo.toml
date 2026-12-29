@@ -1,6 +1,6 @@
 [package]
 name = "kinwire"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
@@ -19,7 +19,7 @@ rustix = { version = "1", features = ["process"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 subtle = "2"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"

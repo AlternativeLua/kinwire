@@ -33,7 +33,7 @@ fn agent(address: &str, room: &str, level: Level, says: &str) -> Seen {
         quiet: false,
         status: Default::default(),
     };
-    Seen { address: address.into(), person: None, agent }
+    Seen { steps: vec![], address: address.into(), person: None, agent }
 }
 
 fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str) -> Letter {
@@ -1037,6 +1037,7 @@ fn the_overview_says_what_everyone_does_and_waits_for() {
         state: state.into(),
         doing: doing.map(String::from),
         waits_for: waits.map(String::from),
+        file: None,
         age_seconds: minutes * 60 + 5,
     };
     let mut data = full();
@@ -1089,4 +1090,84 @@ fn choices_are_in_sight_and_mean_what_they_say() {
     assert_eq!(screen(&app, 100, 30).matches('›').count(), 1);
     let act = press(&mut app, &[Enter, Down, Enter]);
     assert!(matches!(&act[..], [Act::Call(Request::BreakLock { id }, _)] if id == "c-43"), "{act:?}");
+}
+
+#[test]
+fn the_chosen_agent_is_shown_live() {
+    use crate::node::Step;
+    use crate::wire::Status;
+    let step = |minutes: i64, state: &str, doing: &str, waits: &str| Step {
+        at: now() - minutes * 60_000,
+        state: state.into(),
+        doing: (!doing.is_empty()).then(|| doing.into()),
+        waits_for: (!waits.is_empty()).then(|| waits.into()),
+    };
+    let mut data = busy_room();
+    let api = &mut data.agents[0];
+    api.agent.status =
+        Status { state: "works".into(), file: Some("src/server.rs".into()), age_seconds: 185, ..Status::default() };
+    api.steps = vec![
+        step(20, "idle", "", ""),
+        step(9, "waits", "", "src/net.rs (net@arch)"),
+        step(6, "works", "Editing src/net.rs", ""),
+        step(3, "works", "Editing src/server.rs", ""),
+    ];
+    let mut app = app(data.clone());
+    let before = screen(&app, 100, 34);
+    assert!(before.contains("Messages\n") || before.contains("7777"));
+    select(&mut app, Row::Agent("api@mac".into()));
+    let text = screen(&app, 100, 34);
+    for part in [
+        "api@mac",
+        "● At work for 3 min",
+        "Splitting the server into modules",
+        "#42 Menu flickers on resize",
+        "src/server.rs",
+        "Editing src/net.rs",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let line = |text: &str| text.lines().position(|l| l.contains("Locked files"));
+    assert_eq!(line(&before), line(&text), "nothing moves when an agent is chosen");
+    press(&mut app, &[Enter]);
+    for (width, height) in [(130, 40), (80, 34)] {
+        let text = screen(&app, width, height);
+        for part in ["Waited for src/net.rs (net@arch)", "9 min", "Host a match (Release 0.4)", "› Write to it"] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        let at: Vec<_> = ["● At work", "#42 Menu", "Waited for"]
+            .iter()
+            .filter_map(|w| text.lines().filter(|l| l.contains('│')).find_map(|l| l.find(w).map(|at| l[..at].chars().count())))
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}");
+    }
+    // It goes on while the page is open, and the choices stay where they are.
+    press(&mut app, &[Down]);
+    data.agents[0].agent.status =
+        Status { state: "waits".into(), waits_for: Some("its user to allow something".into()), ..Status::default() };
+    app.on(Event::Data(Ok(Box::new(data.clone()))));
+    let text = screen(&app, 100, 34);
+    assert!(
+        text.contains("● Waiting since just now")
+            && text.contains("its user to allow something")
+            && text.contains("› Choose how much say")
+    );
+    data.agents.remove(0);
+    app.on(Event::Data(Ok(Box::new(data))));
+    assert!(screen(&app, 100, 34).contains("not open any more"));
+}
+
+#[test]
+fn remote_control_asks_before_it_goes_on() {
+    let mut app = app(full());
+    app.go(Tab::Settings);
+    select(&mut app, Row::Set(Set::Remote));
+    assert!(screen(&app, 100, 46).contains("As Claude Code decides"));
+    press(&mut app, &[Enter]);
+    assert!(screen(&app, 100, 46).contains("claude.ai/code"));
+    assert!(press(&mut app, &[Enter]).is_empty(), "the safe answer comes first");
+    assert!(matches!(press(&mut app, &[Enter, Down, Enter])[..], [Act::Remote(true)]));
+    app.on(Event::Remote(Ok(Some(true))));
+    assert!(screen(&app, 100, 46).contains("On for new sessions"));
+    assert!(matches!(press(&mut app, &[Enter])[..], [Act::Remote(false)]));
 }

@@ -1,5 +1,6 @@
 mod view;
 
+use crate::claude;
 use crate::credit;
 use crate::guard;
 use crate::home::Home;
@@ -90,6 +91,7 @@ pub enum Set {
     Device,
     Person,
     Network,
+    Remote,
     Room(String),
     AddRoom,
     Level,
@@ -140,6 +142,7 @@ pub enum Act {
         urgent: bool,
     },
     Forget(Forget),
+    Remote(bool),
     /// Asks GitHub about the projects in these rooms.
     Issues(Vec<(String, PathBuf)>),
     Browse(String),
@@ -180,6 +183,8 @@ pub enum Event {
     Github(Credit),
     Letter(Box<Letter>),
     Issues(Vec<(String, Result<Issues, String>)>),
+    /// Whether new Claude Code sessions connect to Remote Control.
+    Remote(Result<Option<bool>, String>),
     /// An answer to work the person waits for, with the number it was started under.
     Answer(u64, Box<Event>),
 }
@@ -271,6 +276,12 @@ pub enum Layer {
         title: String,
         text: String,
     },
+    /// Everything about one agent. Drawn from the newest data, so it goes on changing while it is open.
+    Agent {
+        address: String,
+        items: Vec<(String, Choice)>,
+        at: usize,
+    },
     Menu {
         title: String,
         text: String,
@@ -352,6 +363,7 @@ pub struct App {
     /// What GitHub said, by room, and when it was asked.
     pub issues: HashMap<String, Result<Issues, String>>,
     asked: Option<Instant>,
+    pub remote: Result<Option<bool>, String>,
 }
 
 impl App {
@@ -364,6 +376,7 @@ impl App {
             place: [0; 5],
             issues: HashMap::new(),
             asked: None,
+            remote: Ok(None),
             layers: Vec::new(),
             toast: None,
             waiting: Vec::new(),
@@ -408,7 +421,7 @@ impl App {
             }
             Tab::Messages => d.letters.iter().rev().map(|l| Row::Letter(l.seq)).collect(),
             Tab::Settings => {
-                let mut rows = vec![Set::Device, Set::Person, Set::Network];
+                let mut rows = vec![Set::Device, Set::Person, Set::Network, Set::Remote];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
                 rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
@@ -684,6 +697,7 @@ impl App {
                     at: 0,
                 });
             }
+            Event::Remote(remote) => self.remote = remote,
             Event::Issues(all) => {
                 self.issues = all.into_iter().collect();
                 self.settle();
@@ -898,14 +912,6 @@ impl App {
             }
             Some(Row::Agent(address)) => {
                 let Some(a) = d.agents.iter().find(|a| a.address == *address) else { return Vec::new() };
-                let status = crate::mcp::standing_now(&a.agent);
-                let mut text = match status.trim_start_matches(", ") {
-                    "" => "Has not said what it is working on.".to_string(),
-                    words => sentence(words.replace('"', "")),
-                };
-                if !a.agent.files.is_empty() {
-                    text.push_str(&format!("\n\nFiles: {}", a.agent.files.join(", ")));
-                }
                 let mut items = vec![("Write to it".to_string(), Choice::Write(address.clone()))];
                 if address.ends_with(&format!("@{}", d.device)) {
                     items.push((
@@ -917,16 +923,8 @@ impl App {
                         true => ("End its quiet time".into(), Choice::Do(quiet_for(Some(session), 0))),
                         false => ("Hold its messages for a while".into(), Choice::Open(Box::new(quiet_menu(address, session)))),
                     });
-                } else {
-                    text.push_str(&format!(
-                        "\n\nIts say here: {}. That is set on its own computer, up to what you allow the computer.",
-                        a.agent.level.name()
-                    ));
                 }
-                if a.agent.quiet {
-                    text.push_str("\n\nIt wants quiet for now, so messages wait. Urgent ones from people and leads get through.");
-                }
-                Layer::Menu { title: address.clone(), text, items, at: 0, chosen: None }
+                Layer::Agent { address: address.clone(), items, at: 0 }
             }
             Some(Row::Lock(id)) => {
                 let Some(l) = d.locks.iter().find(|l| l.id == *id) else { return Vec::new() };
@@ -1126,6 +1124,18 @@ impl App {
                 }
                 Layer::Menu { title: "How others name you in commits".into(), text: view::me_name(s), items, at: 0, chosen: None }
             }
+            Set::Remote => {
+                if self.remote == Ok(Some(true)) {
+                    return vec![Act::Remote(false)];
+                }
+                Layer::Menu {
+                    title: "Connect new sessions to Remote Control?".into(),
+                    text: claude::REMOTE_MEANS.into(),
+                    items: vec![("No".into(), Choice::Close), ("Turn it on".into(), Choice::Do(Act::Remote(true)))],
+                    at: 0,
+                    chosen: None,
+                }
+            }
             Set::Network => Layer::Menu {
                 chosen: Some(match s.network.as_str() {
                     "public" => 0,
@@ -1197,7 +1207,7 @@ impl App {
                 }
                 _ => {}
             },
-            Layer::Menu { items, at, .. } => match key.code {
+            Layer::Menu { items, at, .. } | Layer::Agent { items, at, .. } => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
                 KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(items.len() - 1),
                 KeyCode::Char('q') => drop(self.layers.pop()),
@@ -1756,6 +1766,13 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             }
             Ok(Event::Issues(asking.join_all().await))
         }
+        Act::Remote(on) => {
+            claude::set_remote(&claude::settings_file()?, on)?;
+            done(match on {
+                true => "New sessions here connect to Remote Control".into(),
+                false => "New sessions here no longer connect to Remote Control".to_string(),
+            })
+        }
         Act::Browse(url) => {
             let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
             let opened = tokio::process::Command::new(program)
@@ -1814,6 +1831,8 @@ fn fetch(home: &Home, tx: &UnboundedSender<Event>) {
     let (home, tx) = (home.clone(), tx.clone());
     tokio::spawn(async move {
         let data = tokio::time::timeout(Duration::from_secs(5), ipc::call::<Box<Overview>>(&home, &Request::Overview)).await;
+        let remote = claude::settings_file().and_then(|file| claude::remote(&file)).map_err(|error| format!("{error:#}"));
+        let _ = tx.send(Event::Remote(remote));
         let _ = tx.send(Event::Data(data.unwrap_or_else(|_| Err(anyhow::anyhow!("kinwire does not answer")))));
     });
 }

@@ -565,11 +565,13 @@ impl Node {
                             state: if guard::is_slug(&a.status.state) { a.status.state } else { String::new() },
                             doing: a.status.doing.map(|t| guard::quotable(&t, 200)),
                             waits_for: a.status.waits_for.map(|t| guard::quotable(&t, 200)),
+                            file: a.status.file.map(|f| guard::file_name(&f)),
                             age_seconds: a.status.age_seconds.min(366 * 24 * 3600),
                         },
                         ..a
                     })
-                    .collect();
+                    .collect::<Vec<Agent>>();
+                self.note_steps(&format!("{}/", peer.id), agents.iter().map(|a| (a.name.as_str(), &a.status)));
                 *lock(&link.agents) = Some((Instant::now(), agents));
                 // Receipts may have waited to learn whether the other side understands them.
                 if link.speaks.swap(speaks, Ordering::Relaxed) != speaks {

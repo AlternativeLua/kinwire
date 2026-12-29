@@ -352,7 +352,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             Layer::Help | Layer::Note { .. } | Layer::Paired { .. } => vec![("enter", "Close")],
             Layer::Reading { .. } => vec![("↑↓", "Scroll"), ("r", "Reply"), ("d", "Delete"), ("esc", "Close")],
             Layer::Write { .. } => vec![("enter", "Send"), ("alt enter", "New line"), ("tab", "Urgent"), ("esc", "Back")],
-            Layer::Menu { .. } => vec![("↑↓", "Move"), ("enter", "Choose"), ("esc", "Back")],
+            Layer::Menu { .. } | Layer::Agent { .. } => vec![("↑↓", "Move"), ("enter", "Choose"), ("esc", "Back")],
             Layer::Ask { fields, .. } if fields.len() > 1 => vec![("tab", "Next field"), ("enter", "Continue"), ("esc", "Back")],
             Layer::Ask { .. } => vec![("enter", "Continue"), ("esc", "Back")],
             Layer::Rooms { .. } => vec![("space", "Tick"), ("enter", "Continue"), ("esc", "Back")],
@@ -408,7 +408,7 @@ fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, a
 }
 
 fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, part: u16) {
-    let (top, bottom) = if area.height >= 17 && !d.letters.is_empty() {
+    let (top, bottom) = if area.height >= 17 && !(d.letters.is_empty() && d.agents.is_empty()) {
         let [top, _, bottom] =
             Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length((area.height / 3).min(10))])
                 .areas(area);
@@ -417,8 +417,95 @@ fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, 
         (area, None)
     };
     list(overview_items(d, look, top.width as usize, part), app.selected(), look, frame, top);
-    if let Some(bottom) = bottom {
-        recent(d, look, frame, bottom);
+    let Some(bottom) = bottom else { return };
+    // Whoever is chosen is shown in the same place as the messages, so nothing else moves.
+    let chosen = app.selected().and_then(|row| match row {
+        Row::Agent(address) => d.agents.iter().find(|a| a.address == *address),
+        _ => None,
+    });
+    match chosen {
+        Some(a) => {
+            frame.render_widget(strong(fit(&a.address, bottom.width as usize)), bottom);
+            let rest = Rect { y: bottom.y + 1, height: bottom.height - 1, ..bottom };
+            for (n, line) in about_agent(d, a, look, bottom.width as usize).into_iter().take(rest.height as usize).enumerate() {
+                frame.render_widget(line, Rect { y: rest.y + n as u16, height: 1, ..rest });
+            }
+        }
+        None if !d.letters.is_empty() => recent(d, look, frame, bottom),
+        None => {}
+    }
+}
+
+/// What an agent is busy with right now, and then what it did before that, newest first.
+fn about_agent(d: &Overview, a: &Seen, look: Look, width: usize) -> Vec<Line<'static>> {
+    const VALUES: usize = 12;
+    let s = &a.agent.status;
+    let row = |label: &str, value: String| Line::from(cells(width, vec![(0, quiet(label)), (VALUES, plain(value))]));
+    let some = |list: Vec<String>| {
+        let more = if list.len() > 3 { format!(" and {} more", list.len() - 3) } else { String::new() };
+        (!list.is_empty()).then(|| format!("{}{more}", list.iter().take(3).cloned().collect::<Vec<_>>().join(", ")))
+    };
+    let (dot, color, word) = state_mark(&s.state, look);
+    let since = match ago(now() - s.age_seconds as i64 * 1000).as_str() {
+        "now" => "since just now".to_string(),
+        time => format!("for {time}"),
+    };
+    let mut lines = vec![match s.state.is_empty() {
+        true => row("Now", "Its computer does not say".into()),
+        false => {
+            let texts =
+                vec![(0, quiet("Now")), (VALUES, Span::styled(dot, color)), (VALUES + 2, plain(format!("{word} {since}")))];
+            Line::from(cells(width, texts))
+        }
+    }];
+    let editing = s.file.as_ref().map(|f| format!("Editing {f}"));
+    let task = a.agent.working_on.clone().or_else(|| s.doing.clone()).filter(|t| Some(t) != editing.as_ref());
+    let issue = d.claims.iter().find(|c| c.holder == a.address).map(|c| {
+        let title = c.why.as_ref().map(|t| format!(" {t}")).unwrap_or_default();
+        format!("{}{title}", issue_name(&c.path))
+    });
+    let task = task.filter(|t| issue.as_ref().is_none_or(|_| !t.starts_with("Issue ")));
+    let (name, computer) = a.address.split_once('@').unwrap_or_default();
+    let checks = d.runs.iter().flat_map(|v| {
+        let its = move |c: &&crate::wire::Check| c.running.iter().any(|m| m.agent == name && v.run.name(m.computer) == computer);
+        v.run.checks.iter().filter(its).map(|c| format!("{} ({})", c.text, v.run.title))
+    });
+    let files: Vec<String> = d.locks.iter().filter(|l| l.holder == a.address).map(|l| l.path.clone()).collect();
+    let rows = [
+        ("Waits for", s.waits_for.clone()),
+        ("Task", task),
+        ("Issue", issue),
+        ("Check", checks.into_iter().next()),
+        ("Editing", s.file.clone()),
+        ("Has locked", some(files)),
+        ("Will change", some(a.agent.files.clone())),
+    ];
+    lines.extend(rows.into_iter().filter_map(|(label, value)| Some(row(label, value?))));
+    // The newest step is what is shown as now.
+    for (n, step) in a.steps.iter().rev().skip(1).enumerate() {
+        let (_, _, word) = state_mark(&step.state, look);
+        let text = match (&step.doing, &step.waits_for) {
+            (_, Some(waits)) if step.state == "waits" => format!("Waited for {waits}"),
+            (Some(doing), _) if step.state != "idle" => doing.clone(),
+            _ => word.to_string(),
+        };
+        let label = if n == 0 { "Before" } else { "" };
+        let time = ago(step.at);
+        let room = width.saturating_sub(time.width() + 2);
+        let mut left = cells(room, vec![(0, quiet(label)), (VALUES, quiet(text))]);
+        let used: usize = left.iter().map(|s| s.content.width()).sum();
+        left.push(quiet(format!("{}{time}", " ".repeat(width.saturating_sub(used + time.width())))));
+        lines.push(Line::from(left));
+    }
+    lines
+}
+
+fn state_mark(state: &str, look: Look) -> (&'static str, Style, &'static str) {
+    match state {
+        "works" => ("●", look.good(), "At work"),
+        "waits" => ("●", look.warn(), "Waiting"),
+        "idle" => ("○", QUIET, "Idle"),
+        _ => (" ", QUIET, ""),
     }
 }
 
@@ -430,12 +517,7 @@ fn agent_item(d: &Overview, a: &Seen, look: Look, width: usize) -> Item {
         Level::Member => plain(""),
         Level::Helper => quiet("helper"),
     };
-    let (dot, color) = match s.state.as_str() {
-        "works" => ("●", look.good()),
-        "waits" => ("●", look.warn()),
-        "idle" => ("○", QUIET),
-        _ => (" ", QUIET),
-    };
+    let (dot, color, _) = state_mark(&s.state, look);
     let doing =
         a.agent.working_on.clone().filter(|_| s.doing.is_none()).or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
     let waits = s.waits_for.as_ref().map(|w| format!("waits for {w}")).or_else(|| (s.state == "idle").then(|| "idle".into()));
@@ -720,6 +802,15 @@ fn settings(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
             Set::Device => (Some("This computer"), "Name".to_string(), d.device.clone(), false),
             Set::Person => (None, "Your name".into(), d.person.clone(), false),
             Set::Network => (None, "Connections".into(), network_name(&s.network), false),
+            Set::Remote => {
+                let value = match &app.remote {
+                    Ok(Some(true)) => "On for new sessions".to_string(),
+                    Ok(Some(false)) => "Off".into(),
+                    Ok(None) => "As Claude Code decides".into(),
+                    Err(error) => error.clone(),
+                };
+                (None, "Remote Control".into(), value, false)
+            }
             Set::Room(name) => {
                 let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
                 let first = d.rooms.first().is_some_and(|(n, _)| n == name);
@@ -775,6 +866,9 @@ fn settings(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
             Set::Person => "Shown to people you pair with.",
             Set::Network => {
                 "Public servers help two computers find each other. They cannot read messages, but see addresses and times."
+            }
+            Set::Remote => {
+                "Follow and steer new Claude Code sessions from claude.ai/code and the Claude app. It is Claude Code’s own setting."
             }
             Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
             Set::AddRoom => "A room is one project folder that you can share with other people.",
@@ -833,7 +927,7 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     let furthest = count.saturating_sub(body.height);
     // The chosen item is always in sight, however long the text above it is.
     let scroll = match layer {
-        Layer::Menu { items, at, .. } => {
+        Layer::Menu { items, at, .. } | Layer::Agent { items, at, .. } => {
             let line = lines.len().saturating_sub(items.len() - at) as u16;
             (line + 1).saturating_sub(body.height)
         }
@@ -905,6 +999,30 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 "Open new Claude Code sessions in the project on both computers. Then ask one of them “Who is on kinwire?”",
             ));
             ("Paired".into(), lines, 0)
+        }
+        Layer::Agent { address, items, at } => {
+            let found = app.data.as_ref().and_then(|d| Some((d, d.agents.iter().find(|a| a.address == *address)?)));
+            let mut lines: Vec<Said> = match found {
+                Some((d, a)) => about_agent(d, a, look, width).into_iter().map(Said::from).collect(),
+                None => text("This session is not open any more."),
+            };
+            if let Some((d, a)) = found {
+                if !a.address.ends_with(&format!("@{}", d.device)) {
+                    lines.push(blank());
+                    lines.extend(text(&format!(
+                        "Its say here: {}. That is set on its own computer, up to what you allow the computer.",
+                        a.agent.level.name()
+                    )));
+                }
+                if a.agent.quiet {
+                    lines.push(blank());
+                    lines
+                        .extend(text("It wants quiet for now, so messages wait. Urgent ones from people and leads get through."));
+                }
+            }
+            lines.push(blank());
+            lines.extend(items.iter().enumerate().map(|(n, (label, _))| option(label, n == *at, false)));
+            (fit(address, width), lines, 0)
         }
         Layer::Menu { title, text: body, items, at, chosen } => {
             let mut lines = Vec::new();

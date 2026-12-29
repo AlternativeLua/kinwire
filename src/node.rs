@@ -26,6 +26,8 @@ const MAX_WAITING: usize = 200;
 const MAX_BATCH: usize = 128 * 1024;
 const MAX_FILES: usize = 20;
 const MAX_NOTICES: usize = 60;
+/// How many of an agent's last steps are kept.
+const MAX_STEPS: usize = 12;
 /// A turn that has shown no sign for this long has probably ended.
 const NO_SIGN_MS: i64 = 30 * 60_000;
 /// Before the time at which the quiet mode that holds a message ends.
@@ -50,6 +52,8 @@ pub(crate) struct Inner {
     pub started: std::time::Instant,
     /// Likewise, and never together with `locks`.
     pub runs: Mutex<Runs>,
+    /// By session here, and by computer and name for others. Nothing else is locked while this is.
+    pub steps: Mutex<HashMap<String, Vec<Step>>>,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -122,6 +126,15 @@ impl Session {
     }
 }
 
+/// Something an agent did or waited for, and since when.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Step {
+    pub at: i64,
+    pub state: String,
+    pub doing: Option<String>,
+    pub waits_for: Option<String>,
+}
+
 /// How a request proves which session it belongs to.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Caller {
@@ -151,6 +164,9 @@ pub struct Me {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Seen {
+    /// What it did lately, oldest first, as far as this computer saw it. Only for the overview.
+    #[serde(default)]
+    pub steps: Vec<Step>,
     pub address: String,
     /// `None` when it is the user's own.
     pub person: Option<String>,
@@ -346,6 +362,7 @@ impl Node {
             locks: Mutex::default(),
             started: std::time::Instant::now(),
             runs: Mutex::default(),
+            steps: Mutex::default(),
             quiet_set: Notify::new(),
             outcomes: broadcast::channel(256).0,
         }));
@@ -738,13 +755,43 @@ impl Node {
                 (_, Some((text, since))) => (if still(since) { "waits" } else { "works" }, Some(text)),
                 _ => ("works", None),
             };
-            let status = Status { state: state.into(), doing, waits_for, age_seconds: 0 };
+            let file = s.last_file.clone().filter(|_| turn != Turn::Idle);
+            let status = Status { state: state.into(), doing, waits_for, file, age_seconds: 0 };
             if s.status.0 != status {
-                s.status = (status, now());
+                // Going from file to file is still the same work.
+                let same = Status { file: s.status.0.file.clone(), ..status.clone() } == s.status.0;
+                s.status = (status, if same { s.status.1 } else { now() });
                 changed = true;
             }
         }
+        if changed {
+            let all: Vec<(String, Status)> =
+                lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.public(false).status)).collect();
+            self.note_steps("", all.iter().map(|(id, status)| (id.as_str(), status)));
+        }
         changed
+    }
+
+    /// Remembers what changed for these agents, which are all there are under this prefix.
+    pub(crate) fn note_steps<'a>(&self, prefix: &str, agents: impl Iterator<Item = (&'a str, &'a Status)>) {
+        let agents: Vec<(String, &Status)> = agents.map(|(name, status)| (format!("{prefix}{name}"), status)).collect();
+        let mut steps = lock(&self.0.steps);
+        let ours = |key: &String| if prefix.is_empty() { !key.contains('/') } else { key.starts_with(prefix) };
+        steps.retain(|key, _| !ours(key) || agents.iter().any(|(name, _)| name == key));
+        for (key, s) in agents.into_iter().filter(|(_, s)| !s.state.is_empty()) {
+            let list = steps.entry(key).or_default();
+            let doing = s.file.as_ref().map(|f| format!("Editing {f}")).or_else(|| s.doing.clone());
+            let step =
+                Step { at: now() - s.age_seconds as i64 * 1000, state: s.state.clone(), doing, waits_for: s.waits_for.clone() };
+            match list.last() {
+                Some(last) if Step { at: last.at, ..step.clone() } == *last => {}
+                // A new file is a step of its own, although the work goes on.
+                Some(last) if step.at <= last.at => list.push(Step { at: now(), ..step }),
+                _ => list.push(step),
+            }
+            let extra = list.len().saturating_sub(MAX_STEPS);
+            list.drain(..extra);
+        }
     }
 
     pub(crate) fn status_changed(&self) {
@@ -806,7 +853,12 @@ impl Node {
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
             .iter()
             .filter(|s| s.name != name)
-            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public(self.is_quiet(&s.id)) })
+            .map(|s| Seen {
+                steps: Vec::new(),
+                address: format!("{}@{device}", s.name),
+                person: None,
+                agent: s.public(self.is_quiet(&s.id)),
+            })
             .collect();
         let (mut away, mut systems) = (Vec::new(), Vec::new());
         let mut people = vec![(format!("{HUMAN}@{device}"), None)];
@@ -823,6 +875,7 @@ impl Node {
                         people.push((format!("{HUMAN}@{}", peer.name), (!peer.mine).then(|| peer.person.clone())));
                     }
                     agents.extend(list.into_iter().filter(|a| peer.mine || a.room == room).map(|agent| Seen {
+                        steps: Vec::new(),
                         address: format!("{}@{}", agent.name, peer.name),
                         person: (!peer.mine).then(|| peer.person.clone()),
                         agent: Agent { level: agent.level.min(trust), ..agent },
@@ -1765,15 +1818,23 @@ impl Node {
     /// Every open agent on every computer, as the person here sees them.
     fn everyone(&self) -> Result<Vec<Seen>> {
         let device = self.device()?;
+        let steps = lock(&self.0.steps).clone();
+        let of = |key: String| steps.get(&key).cloned().unwrap_or_default();
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
             .iter()
-            .map(|s| Seen { address: format!("{}@{device}", s.name), person: None, agent: s.public(self.is_quiet(&s.id)) })
+            .map(|s| Seen {
+                steps: of(s.id.clone()),
+                address: format!("{}@{device}", s.name),
+                person: None,
+                agent: s.public(self.is_quiet(&s.id)),
+            })
             .collect();
         let peers = lock(&self.0.store).peers()?;
         for peer in peers.into_iter().filter(|p| !p.paused) {
             let trust = lock(&self.0.store).trust(&peer)?.unwrap_or_default();
             let list = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
             agents.extend(list.into_iter().map(|agent| Seen {
+                steps: of(format!("{}/{}", peer.id, agent.name)),
                 address: format!("{}@{}", agent.name, peer.name),
                 person: (!peer.mine).then(|| peer.person.clone()),
                 agent: Agent { level: agent.level.min(trust), ..agent },

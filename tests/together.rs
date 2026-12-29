@@ -391,3 +391,32 @@ async fn an_agent_hears_at_once_what_it_can_do_next() {
         until("it is gone", || b.node.runs().unwrap().is_empty()).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_sides_remember_what_an_agent_did() {
+    let (a, b, _ann, ben) = pair().await;
+    b.node.turned(&ben.caller, Turn::Works).unwrap();
+    for file in ["src/a.rs", "src/b.rs", "src/b.rs"] {
+        let path = ben.caller.cwd.join(file).to_str().unwrap().to_string();
+        b.node.before_edit(&ben.caller, &path).await.unwrap();
+        let there = || {
+            let all = a.node.overview().unwrap().agents;
+            all.into_iter().find(|s| s.address == "game@arch").and_then(|s| s.agent.status.file)
+        };
+        until("the file is known", || there().as_deref() == Some(file)).await;
+    }
+    b.node.turned(&ben.caller, Turn::Idle).unwrap();
+    for c in [&a, &b] {
+        let steps = || c.node.overview().unwrap().agents.into_iter().find(|s| s.address == "game@arch").unwrap().steps;
+        until("idle", || steps().last().is_some_and(|s| s.state == "idle")).await;
+        let doing: Vec<String> = steps().into_iter().filter_map(|s| s.doing).collect();
+        assert_eq!(doing, ["Editing src/a.rs", "Editing src/b.rs"], "{:?}", steps());
+        assert!(steps().windows(2).all(|w| w[0].at <= w[1].at));
+    }
+    for n in 0..30 {
+        let path = ben.caller.cwd.join(format!("f{n}.rs")).to_str().unwrap().to_string();
+        b.node.before_edit(&ben.caller, &path).await.unwrap();
+    }
+    let all = b.node.overview().unwrap().agents;
+    assert!(all.iter().all(|s| s.steps.len() <= 12));
+}

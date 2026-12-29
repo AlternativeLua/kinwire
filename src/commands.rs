@@ -1,5 +1,6 @@
 use super::{CoauthorCmd, IssuesCmd, PeerCmd, RoomCmd, TestsCmd, confirm};
 use anyhow::{Result, bail};
+use kinwire::claude;
 use kinwire::credit::{self, CreditView};
 use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
@@ -167,6 +168,9 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
     if name == "network" {
         bail!("use: kinwire network {value}");
     }
+    if name == "remote-control" {
+        return remote_control(&value);
+    }
     if !matches!(
         name.as_str(),
         "locks" | "lock-minutes" | "lock-scope" | "level" | "coauthor" | "coauthor-hours" | "receipts" | "keep-days"
@@ -182,6 +186,25 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
     Ok(())
 }
 
+fn remote_control(value: &str) -> Result<()> {
+    let on = match value {
+        "on" => true,
+        "off" => false,
+        _ => bail!("remote-control can be on or off"),
+    };
+    let file = claude::settings_file()?;
+    if on && claude::remote(&file)? != Some(true) {
+        println!("{}", claude::REMOTE_MEANS);
+        if !confirm("Turn it on?")? {
+            println!("Nothing was changed.");
+            return Ok(());
+        }
+    }
+    claude::set_remote(&file, on)?;
+    println!("remote-control is now {value}. It counts for new sessions; the setting is in {}.", file.display());
+    Ok(())
+}
+
 pub async fn settings(home: &Home) -> Result<()> {
     let s: Settings = ipc::call(home, &Request::Settings).await?;
     println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
@@ -193,6 +216,12 @@ pub async fn settings(home: &Home) -> Result<()> {
     println!("coauthor        {:10} off, helped or everyone; see: kinwire coauthor list", s.coauthor);
     println!("coauthor-hours  {:<10} how far back help counts", s.coauthor_hours);
     println!("network         {:10} change with: kinwire network <mode>", s.network);
+    let remote = match claude::settings_file().and_then(|file| claude::remote(&file)) {
+        Ok(Some(on)) => if on { "on" } else { "off" }.to_string(),
+        Ok(None) => "not set".into(),
+        Err(_) => "unknown".into(),
+    };
+    println!("remote-control  {remote:10} on or off: whether new Claude Code sessions here connect to Remote Control");
     let all: Overview = ipc::call(home, &Request::Overview).await?;
     for (room, key, value) in all.room_settings {
         println!("in #{room}: {key} {value}");

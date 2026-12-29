@@ -249,7 +249,10 @@ pub struct Status {
     pub state: String,
     pub doing: Option<String>,
     pub waits_for: Option<String>,
-    /// How long all of this has been so.
+    /// The file it edited last in this turn, also where it says something else about its work.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// How long all of this but the file has been so.
     pub age_seconds: u64,
 }
 

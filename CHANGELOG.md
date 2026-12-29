@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.4.1
+## 0.5.0
+
+### Features
+- Choose an agent in the overview to see it live: its task, issue, check and files, what it waits for, and what it did before.
+- Turn on Claude Code’s Remote Control for every new session, under Settings or with `kinwire set remote-control on`. It is off until you choose it.
 
 ### Fixes
 - Going past another computer’s lock no longer says that the lock is gone when you choose it in the very moment it is announced.
