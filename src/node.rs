@@ -262,9 +262,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub fn alive(pid: i32) -> bool {
-    rustix::process::Pid::from_raw(pid).is_some_and(|pid| {
-        !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
-    })
+    rustix::process::Pid::from_raw(pid)
+        .is_some_and(|pid| !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH)))
 }
 
 impl Node {
@@ -304,7 +303,8 @@ impl Node {
         let open: Vec<String> = lock(&node.0.sessions).iter().map(|s| s.id.clone()).collect();
         let held = lock(&node.0.store).locks()?.into_iter().filter(|h| open.contains(&h.session)).collect();
         let waiting = lock(&node.0.store).setting("waiting-files")?;
-        let kept: Option<HashMap<String, Vec<String>>> = lock(&node.0.store).setting("notices")?.and_then(|text| serde_json::from_str(&text).ok());
+        let kept: Option<HashMap<String, Vec<String>>> =
+            lock(&node.0.store).setting("notices")?.and_then(|text| serde_json::from_str(&text).ok());
         lock(&node.0.store).unset("notices")?;
         for (session, texts) in kept.unwrap_or_default() {
             for text in texts {
@@ -467,7 +467,8 @@ impl Node {
         }
         s.wake.notify_one();
         let quiet_until = lock(&self.0.store).quiet(&s.id)?.unwrap_or(0);
-        let locks = lock(&self.0.store).room_setting(s.room.as_deref().unwrap_or_default(), "locks")?.unwrap_or_else(|| "auto".into());
+        let locks =
+            lock(&self.0.store).room_setting(s.room.as_deref().unwrap_or_default(), "locks")?.unwrap_or_else(|| "auto".into());
         let me = Me {
             working_on: s.working_on.clone(),
             files: s.files.clone(),
@@ -506,8 +507,7 @@ impl Node {
     }
 
     fn refresh_rooms(&self) -> Result<()> {
-        let rooms: Vec<_> =
-            lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.cwd.clone())).collect();
+        let rooms: Vec<_> = lock(&self.0.sessions).iter().map(|s| (s.id.clone(), s.cwd.clone())).collect();
         for (id, cwd) in rooms {
             let room = self.room_for(&cwd)?;
             self.leave_rooms_but(&id, room.as_deref())?;
@@ -563,7 +563,10 @@ impl Node {
         let device = self.device()?;
         let id = {
             let mut sessions = lock(&self.0.sessions);
-            let s = sessions.iter_mut().find(|s| s.name == name).with_context(|| format!("there is no open session called {name} here"))?;
+            let s = sessions
+                .iter_mut()
+                .find(|s| s.name == name)
+                .with_context(|| format!("there is no open session called {name} here"))?;
             s.level = level;
             s.id.clone()
         };
@@ -608,7 +611,11 @@ impl Node {
             && !s.notices.contains(&text)
         {
             let full = s.notices.len() + 1 == MAX_NOTICES;
-            s.notices.push(if full { "More happened than fits here; use the kinwire `who` and `tests` tools to see how things stand.".into() } else { text });
+            s.notices.push(if full {
+                "More happened than fits here; use the kinwire `who` and `tests` tools to see how things stand.".into()
+            } else {
+                text
+            });
             s.wake.notify_one();
         }
     }
@@ -631,7 +638,9 @@ impl Node {
                     let more = if waits.len() > 1 { format!(" and {} more", waits.len() - 1) } else { String::new() };
                     format!("{path}{more}{}", holder.as_ref().map(|h| format!(" ({h})")).unwrap_or_default())
                 });
-                let claim = table.claim_of(id).map(|(name, title)| format!("Issue {name}{}", title.map(|t| format!(": {t}")).unwrap_or_default()));
+                let claim = table
+                    .claim_of(id)
+                    .map(|(name, title)| format!("Issue {name}{}", title.map(|t| format!(": {t}")).unwrap_or_default()));
                 found.insert(id.clone(), Found { check: None, claim, waits: file });
             }
         }
@@ -703,7 +712,11 @@ impl Node {
         if peer.paused {
             return Vec::new();
         }
-        lock(&self.0.sessions).iter().filter(|s| peer.may_use(s.room.as_deref())).map(|s| s.public(self.is_quiet(&s.id))).collect()
+        lock(&self.0.sessions)
+            .iter()
+            .filter(|s| peer.may_use(s.room.as_deref()))
+            .map(|s| s.public(self.is_quiet(&s.id)))
+            .collect()
     }
 
     pub fn who(&self, caller: &Caller) -> Result<Who> {
@@ -742,7 +755,16 @@ impl Node {
         let locks = self.locks()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
         let claims = self.claims()?.into_iter().filter(|l| room.as_deref() == Some(&l.room)).collect();
         let quiet_until = lock(&self.0.store).quiet(&id)?.unwrap_or(0);
-        Ok(Who { claims, system: self.system()?, systems, me: Me { name, device, room, wakes, level, quiet_until, locks: String::new(), working_on, files }, agents, away, locks, people })
+        Ok(Who {
+            claims,
+            system: self.system()?,
+            systems,
+            me: Me { name, device, room, wakes, level, quiet_until, locks: String::new(), working_on, files },
+            agents,
+            away,
+            locks,
+            people,
+        })
     }
 
     pub fn announce(
@@ -828,7 +850,8 @@ impl Node {
 
     /// The person at this computer writes, by their own hand.
     pub async fn say(&self, to: Option<String>, text: String, reply_to: Option<String>, urgent: bool) -> Result<Vec<Receipt>> {
-        self.write(Author { session: HUMAN.into(), name: HUMAN.into(), room: None, caller: None }, to, text, reply_to, urgent).await
+        self.write(Author { session: HUMAN.into(), name: HUMAN.into(), room: None, caller: None }, to, text, reply_to, urgent)
+            .await
     }
 
     async fn write(
@@ -894,7 +917,10 @@ impl Node {
                         .find(|p| p.id.to_string() == parent.peer)
                         .context("that computer is no longer paired")?;
                     envelope.room = parent.envelope.room;
-                    ensure!(human || peer.mine || envelope.room == room, "this session is no longer in the room that message came from");
+                    ensure!(
+                        human || peer.mine || envelope.room == room,
+                        "this session is no longer in the room that message came from"
+                    );
                     ensure!(peer.may_use(envelope.room.as_deref()), "that room is no longer shared with {}", peer.name);
                     remote.push((peer, envelope.clone()));
                 }
@@ -912,11 +938,8 @@ impl Node {
                     .filter(|s| s.room.as_deref() == Some(name) && s.id != session)
                     .map(|s| (s.id.clone(), s.name.clone()))
                     .collect();
-                remote = peers
-                    .into_iter()
-                    .filter(|p| !p.paused && p.may_use(Some(name)))
-                    .map(|p| (p, envelope.clone()))
-                    .collect();
+                remote =
+                    peers.into_iter().filter(|p| !p.paused && p.may_use(Some(name))).map(|p| (p, envelope.clone())).collect();
                 ensure!(!local.is_empty() || !remote.is_empty(), "nobody else is in #{name}");
             }
             (Some(to), _) => {
@@ -927,7 +950,9 @@ impl Node {
                         envelope.room = None;
                         let id = match name == HUMAN {
                             true => HUMAN.to_string(),
-                            false => self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?,
+                            false => {
+                                self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?
+                            }
                         };
                         ensure!(id != session, "that is you");
                         local.push((id, name));
@@ -992,7 +1017,9 @@ impl Node {
             }
             let cwd = match &live {
                 Some((_, cwd, _)) => cwd.clone(),
-                None => lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default(),
+                None => {
+                    lock(&self.0.store).known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default()
+                }
             };
             let message = new_id("m");
             let quiet = lock(&self.0.store).quiet(&id)?.filter(|_| !urgent && live.is_some());
@@ -1097,9 +1124,10 @@ impl Node {
             if place == device {
                 return Ok((name.into(), None));
             }
-            let peer = peers.iter().find(|p| p.name == place).with_context(|| {
-                format!("there is no paired computer called {place}; use `who` to see who is there")
-            })?;
+            let peer = peers
+                .iter()
+                .find(|p| p.name == place)
+                .with_context(|| format!("there is no paired computer called {place}; use `who` to see who is there"))?;
             return Ok((name.into(), Some(peer.clone())));
         }
         if to == HUMAN {
@@ -1139,9 +1167,8 @@ impl Node {
     pub(crate) fn receive(&self, peer: &Peer, mut e: Envelope) -> Result<Answer> {
         let refuse = |reason: &str| Ok(Answer::Refused { reason: reason.into() });
         let ids_fine = valid_id(&e.id) && valid_id(&e.thread) && e.reply_to.as_deref().is_none_or(valid_id);
-        let names_fine = guard::is_slug(&e.from)
-            && e.to.as_deref().is_none_or(guard::is_slug)
-            && e.room.as_deref().is_none_or(guard::is_slug);
+        let names_fine =
+            guard::is_slug(&e.from) && e.to.as_deref().is_none_or(guard::is_slug) && e.room.as_deref().is_none_or(guard::is_slug);
         if !ids_fine || !names_fine || e.text.trim().is_empty() || e.text.len() > MAX_TEXT {
             return refuse("the message is malformed");
         }
@@ -1214,7 +1241,8 @@ impl Node {
         let quiet: Option<i64> = match live && !e.urgent {
             true => {
                 let store = lock(&self.0.store);
-                let until: Vec<Option<i64>> = targets.iter().map(|(id, ..)| if id == HUMAN { Ok(None) } else { store.quiet(id) }).collect::<Result<_>>()?;
+                let until: Vec<Option<i64>> =
+                    targets.iter().map(|(id, ..)| if id == HUMAN { Ok(None) } else { store.quiet(id) }).collect::<Result<_>>()?;
                 // Delivered if anyone gets it now, or else held until the first of them does.
                 until.into_iter().collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().min())
             }
@@ -1306,7 +1334,10 @@ impl Node {
         Ok(match minutes {
             Some(_) => format!("messages for {who} wait until quiet mode ends"),
             None => match lock(&self.0.store).quiet("")?.filter(|_| !id.is_empty()) {
-                Some(until) => format!("{who} has no quiet time of its own any more, but the whole computer is quiet for {} more min", minutes_until(until)),
+                Some(until) => format!(
+                    "{who} has no quiet time of its own any more, but the whole computer is quiet for {} more min",
+                    minutes_until(until)
+                ),
                 None => format!("quiet mode is off for {who}"),
             },
         })
@@ -1356,15 +1387,27 @@ impl Node {
             ensure!((0..=3650).contains(days), "that is not a number of days");
         }
         if let Forget::With { computer } = what {
-            ensure!(lock(&self.0.store).peers()?.iter().any(|p| p.name == *computer), "there is no paired computer called {computer}");
+            ensure!(
+                lock(&self.0.store).peers()?.iter().any(|p| p.name == *computer),
+                "there is no paired computer called {computer}"
+            );
         }
         lock(&self.0.store).forget(what)
     }
 
     fn sender_of(&self, mail: &Mail, reader: Level) -> Result<Option<Sender>> {
         if mail.peer == LOCAL {
-            let from = lock(&self.0.sessions).iter().find(|s| s.answers_to(&mail.envelope.from)).map(|s| s.level).filter(|_| !mail.envelope.human);
-            return Ok(Some(Sender { device: None, person: self.person()?, mine: true, say: from.map_or(Ordering::Equal, |l| l.cmp(&reader)) }));
+            let from = lock(&self.0.sessions)
+                .iter()
+                .find(|s| s.answers_to(&mail.envelope.from))
+                .map(|s| s.level)
+                .filter(|_| !mail.envelope.human);
+            return Ok(Some(Sender {
+                device: None,
+                person: self.person()?,
+                mine: true,
+                say: from.map_or(Ordering::Equal, |l| l.cmp(&reader)),
+            }));
         }
         let peers = lock(&self.0.store).peers()?;
         let Some(peer) = peers.into_iter().find(|p| p.id.to_string() == mail.peer) else { return Ok(None) };
@@ -1377,14 +1420,11 @@ impl Node {
         loop {
             wake.notified().await;
             loop {
-                let state = lock(&self.0.sessions)
-                    .iter_mut()
-                    .find(|s| Arc::ptr_eq(&s.wake, &wake))
-                    .map(|s| {
-                        // Kinwire's own news waits for the end of quiet mode as well.
-                        let notices = if self.is_quiet(&s.id) { Vec::new() } else { std::mem::take(&mut s.notices) };
-                        (s.saved(), s.room.clone(), notices)
-                    });
+                let state = lock(&self.0.sessions).iter_mut().find(|s| Arc::ptr_eq(&s.wake, &wake)).map(|s| {
+                    // Kinwire's own news waits for the end of quiet mode as well.
+                    let notices = if self.is_quiet(&s.id) { Vec::new() } else { std::mem::take(&mut s.notices) };
+                    (s.saved(), s.room.clone(), notices)
+                });
                 let Some((SavedSession { id, name, cwd, socket: Some(socket), .. }, room, notices)) = state else { return };
                 let told = match notices.is_empty() {
                     true => Ok(()),
@@ -1433,9 +1473,9 @@ impl Node {
             .filter(|m| {
                 let place = m.envelope.room.as_deref();
                 m.peer == LOCAL
-                    || peers.iter().any(|p| {
-                        p.id.to_string() == m.peer && !p.paused && p.may_use(place) && (p.mine || place == room)
-                    })
+                    || peers
+                        .iter()
+                        .any(|p| p.id.to_string() == m.peer && !p.paused && p.may_use(place) && (p.mine || place == room))
             })
             .take(20)
             .take_while(|m| {
@@ -1449,14 +1489,7 @@ impl Node {
         Ok(mail)
     }
 
-    async fn deliver_batch(
-        &self,
-        session: &str,
-        name: &str,
-        cwd: &Path,
-        room: Option<&str>,
-        socket: &Path,
-    ) -> Result<usize> {
+    async fn deliver_batch(&self, session: &str, name: &str, cwd: &Path, room: Option<&str>, socket: &Path) -> Result<usize> {
         let mail = self.claim(session, cwd, room)?;
         let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
         let here = self.device()?;
@@ -1585,7 +1618,9 @@ impl Node {
     pub fn configure(&self, key: &str, value: &str) -> Result<()> {
         match key {
             "device" => ensure!(guard::is_slug(value), "a computer name can use a-z, 0-9, - and _, up to 32 characters"),
-            "person" => ensure!(guard::person(value) == value, "a name can use letters, digits, spaces and - ' ., up to 32 characters"),
+            "person" => {
+                ensure!(guard::person(value) == value, "a name can use letters, digits, spaces and - ' ., up to 32 characters")
+            }
             "network" => drop(Network::parse(value)?),
             "locks" => ensure!(matches!(value, "auto" | "manual" | "off"), "locks can be auto, manual or off"),
             "lock-scope" => ensure!(matches!(value, "project" | "branch"), "lock-scope can be project or branch"),
@@ -1629,7 +1664,10 @@ impl Node {
 
     /// A setting for one room only. `None` goes back to what counts everywhere.
     pub fn configure_room(&self, room: &str, key: &str, value: Option<&str>) -> Result<()> {
-        ensure!(matches!(key, "locks" | "lock-minutes" | "lock-scope"), "{key} is not a setting of single rooms; locks, lock-minutes and lock-scope are");
+        ensure!(
+            matches!(key, "locks" | "lock-minutes" | "lock-scope"),
+            "{key} is not a setting of single rooms; locks, lock-minutes and lock-scope are"
+        );
         ensure!(self.rooms()?.iter().any(|(n, _)| n == room), "there is no room called {room} here");
         if let Some(value) = value {
             let fine = match key {
@@ -1733,7 +1771,11 @@ impl Node {
         let mut next = tokio::time::Instant::now() + tick;
         while !self.0.endpoint.is_closed() {
             // Quiet mode ends on time, and the rest is looked at every now and then.
-            let ends = quiet.iter().map(|(_, until)| *until).min().map_or(tick, |until| Duration::from_millis((until - now()).max(0) as u64 + 20));
+            let ends = quiet
+                .iter()
+                .map(|(_, until)| *until)
+                .min()
+                .map_or(tick, |until| Duration::from_millis((until - now()).max(0) as u64 + 20));
             tokio::select! {
                 _ = tokio::time::sleep(ends.min(next.saturating_duration_since(tokio::time::Instant::now()))) => {}
                 _ = self.0.quiet_set.notified() => {}
@@ -1789,7 +1831,9 @@ pub fn more_say(person: &str, level: Level) -> String {
         _ => format!("Agents of {person}"),
     };
     let whom = if level == Level::Lead { "your members and helpers" } else { "your helpers" };
-    format!("{who} could then decide what {whom} do in the shared rooms, and take over their file locks. They still could not approve anything for you.")
+    format!(
+        "{who} could then decide what {whom} do in the shared rooms, and take over their file locks. They still could not approve anything for you."
+    )
 }
 
 pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
@@ -1836,7 +1880,8 @@ pub(crate) fn branch_of(file: &str, cwd: &Path, base: &Path) -> (Option<String>,
     let tree = Some(top.to_string_lossy().into_owned());
     let Some(git) = git_folder(&top) else { return (None, tree) };
     let base = real(base);
-    let outer = top.parent().and_then(repository).filter(|outer| outer.starts_with(&base) || Some(outer) == repository(&base).as_ref());
+    let outer =
+        top.parent().and_then(repository).filter(|outer| outer.starts_with(&base) || Some(outer) == repository(&base).as_ref());
     if let Some(outer) = outer {
         let worktrees = git_folder(&outer).map(|g| g.join("worktrees"));
         if worktrees.is_none_or(|w| !git.starts_with(real(&w))) {

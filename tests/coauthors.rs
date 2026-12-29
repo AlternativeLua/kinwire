@@ -74,7 +74,8 @@ fn names_go_into_real_messages_and_nowhere_else() {
     let file = dir.path().join("MSG");
     let add = |text: &str| {
         std::fs::write(&file, text).unwrap();
-        credit::add_to_message(dir.path(), &file, &[ben(), Credit { name: "Ann".into(), email: "Ann@example.org".into() }]).unwrap();
+        credit::add_to_message(dir.path(), &file, &[ben(), Credit { name: "Ann".into(), email: "Ann@example.org".into() }])
+            .unwrap();
         std::fs::read_to_string(&file).unwrap()
     };
     let line = "Co-authored-by: Ben <7+ben@users.noreply.github.com>";
@@ -137,9 +138,13 @@ fn hooks_of_others_are_left_alone() {
     std::fs::create_dir_all(own.join(".git/hooks")).unwrap();
     std::fs::write(own.join(".git/hooks/commit-msg"), "#!/bin/sh\necho mine\n").unwrap();
     git(&managed, &["config", "core.hooksPath", ".husky"]);
-    let rooms: Vec<_> = [&plain, &own, &managed, &loose].iter().enumerate().map(|(n, p)| (format!("r{n}"), p.to_path_buf())).collect();
+    let rooms: Vec<_> =
+        [&plain, &own, &managed, &loose].iter().enumerate().map(|(n, p)| (format!("r{n}"), p.to_path_buf())).collect();
     let lines = credit::sync_hooks(&rooms, true);
-    assert!(lines[0].contains("can now name") && lines[1].contains("has its own") && lines[2].contains("has its own"), "{lines:?}");
+    assert!(
+        lines[0].contains("can now name") && lines[1].contains("has its own") && lines[2].contains("has its own"),
+        "{lines:?}"
+    );
     assert!(lines[3].contains("not a git repository"));
     assert!(credit::sync_hooks(&rooms[..1], true).is_empty());
     assert!(std::fs::read_to_string(plain.join(".git/hooks/commit-msg")).unwrap().contains("Added by kinwire"));

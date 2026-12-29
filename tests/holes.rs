@@ -38,7 +38,8 @@ async fn a_notice_waits_until_the_session_can_take_it() {
     let fresh = a.dir.path().join("fresh.sock");
     let listener = UnixListener::bind(&fresh).unwrap();
     std::fs::rename(&fresh, &socket).unwrap();
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept()).await.expect("the notice was lost").unwrap();
+    let (stream, _) =
+        tokio::time::timeout(Duration::from_secs(15), listener.accept()).await.expect("the notice was lost").unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).await.unwrap();
     assert!(line.contains("Free now: x.rs"), "{line}");
@@ -63,7 +64,8 @@ fn count(computer: &Computer) -> rusqlite::Connection {
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_count_whether_or_not_they_are_replies() {
     let (a, b, mut ann, mut ben) = connected().await;
-    let hop = |c: &Computer| -> u32 { count(c).query_row("SELECT hop FROM mail ORDER BY seq DESC LIMIT 1", [], |r| r.get(0)).unwrap() };
+    let hop =
+        |c: &Computer| -> u32 { count(c).query_row("SELECT hop FROM mail ORDER BY seq DESC LIMIT 1", [], |r| r.get(0)).unwrap() };
     for round in 0..3 {
         a.say(&ann, "game@arch", "ping").await.unwrap();
         ben.next().await;
@@ -104,7 +106,12 @@ async fn an_older_computer_that_does_not_count_is_counted_here() {
     let key = SecretKey::from_bytes(&random());
     let invite = a.node.invite(false, vec!["game".into()], 5).await.unwrap();
     let (_end, conn) = raw(PAIR, &key, invite.addr.clone()).await.unwrap();
-    let request = PairRequest { secret: invite.secret, device: "eve".into(), person: "Eve".into(), addr: iroh::EndpointAddr::new(key.public()) };
+    let request = PairRequest {
+        secret: invite.secret,
+        device: "eve".into(),
+        person: "Eve".into(),
+        addr: iroh::EndpointAddr::new(key.public()),
+    };
     ask(&conn, &postcard::to_stdvec(&request).unwrap()).await.unwrap();
     let (_e, conn) = raw(MAIN, &key, invite.addr.clone()).await.unwrap();
     stay_polite(&conn);
@@ -175,7 +182,8 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
     store.set("network", "direct").unwrap();
     store.save_room("game", &project.canonicalize().unwrap()).unwrap();
     drop(store);
-    let edit = serde_json::json!({ "session_id": "s-1", "cwd": project, "tool_input": { "file_path": project.join("x.rs") } }).to_string();
+    let edit = serde_json::json!({ "session_id": "s-1", "cwd": project, "tool_input": { "file_path": project.join("x.rs") } })
+        .to_string();
 
     assert!(kinwire(home.path(), &["hook", "edit"], &edit).status.success());
     assert!(ipc::running(&home).await, "an edit starts it");
@@ -188,7 +196,9 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
         let db = rusqlite::Connection::open(home.database()).unwrap();
         db.query_row("SELECT COUNT(*) FROM person_wrote", [], |r| r.get(0)).unwrap()
     };
-    for (prompt, count) in [("<cross-session-message>hi</cross-session-message>", 0), ("Message [kinwire message m-1]", 0), ("go on", 1)] {
+    for (prompt, count) in
+        [("<cross-session-message>hi</cross-session-message>", 0), ("Message [kinwire message m-1]", 0), ("go on", 1)]
+    {
         let input = serde_json::json!({ "session_id": "s-1", "cwd": project, "prompt": prompt }).to_string();
         assert!(kinwire(home.path(), &["hook", "prompt"], &input).status.success());
         assert_eq!(typed(), count, "{prompt}");

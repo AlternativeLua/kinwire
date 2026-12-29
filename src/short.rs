@@ -136,7 +136,9 @@ impl Node {
         }
         let (node, invite) = (self.clone(), invite.clone());
         let secret = invite.secret;
-        tokio::spawn(async move { serve(door, proof, invite, || node.invite_open(&secret) && !node.0.endpoint.is_closed()).await });
+        tokio::spawn(
+            async move { serve(door, proof, invite, || node.invite_open(&secret) && !node.0.endpoint.is_closed()).await },
+        );
         Ok(Some(code))
     }
 
@@ -155,14 +157,18 @@ async fn find(from: &Endpoint, at: EndpointId, proof: &[u8; 32]) -> Result<Invit
     // The code may be typed before the servers have heard of it.
     while start.elapsed() < FIND {
         if let Ok(Ok(conn)) = timeout(Duration::from_secs(10), from.connect(EndpointAddr::new(at), DOOR)).await {
-            let Ok(invite) = ask(&conn, proof).await else { bail!("that code was used already, or it has expired; ask for a new one") };
+            let Ok(invite) = ask(&conn, proof).await else {
+                bail!("that code was used already, or it has expired; ask for a new one")
+            };
             conn.close(VarInt::from_u32(0), b"thanks");
             ensure!(invite.expires > now(), "that code has expired; ask for a new one");
             return Ok(invite);
         }
         tokio::time::sleep(Duration::from_millis(700)).await;
     }
-    bail!("no computer was found under that code. Check it for typing mistakes. It works once and for a short time, and both computers have to be online")
+    bail!(
+        "no computer was found under that code. Check it for typing mistakes. It works once and for a short time, and both computers have to be online"
+    )
 }
 
 #[cfg(test)]
@@ -175,7 +181,13 @@ mod tests {
         let code = new_code();
         assert_eq!((code.len(), code.matches('-').count()), (14, 2));
         let plain = code.replace('-', "");
-        for typed in [code.clone(), code.to_uppercase(), format!(" {} ", code.replace('-', " ")), format!("kinwire join {code}\n"), plain.clone()] {
+        for typed in [
+            code.clone(),
+            code.to_uppercase(),
+            format!(" {} ", code.replace('-', " ")),
+            format!("kinwire join {code}\n"),
+            plain.clone(),
+        ] {
             assert_eq!(parse(&typed), Some(plain.clone()), "{typed}");
         }
         assert_eq!(parse("O1il-abcd-efgh"), Some("0111abcdefgh".into()));
@@ -186,7 +198,13 @@ mod tests {
     }
 
     async fn endpoint(key: SecretKey) -> Endpoint {
-        Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).secret_key(key).alpns(vec![DOOR.to_vec()]).bind().await.unwrap()
+        Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .secret_key(key)
+            .alpns(vec![DOOR.to_vec()])
+            .bind()
+            .await
+            .unwrap()
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -16,9 +16,16 @@ async fn pair() -> (Computer, Computer, Window, Window) {
         computer.room("game");
     }
     let (ann, ben) = (a.open("game"), b.open("game"));
-    let knows = |c: &Computer, w: &Window| c.node.who(&w.caller).is_ok_and(|who| !who.agents.is_empty() && who.systems.iter().any(|(_, s)| s == "mac" || s == "linux"));
+    let knows = |c: &Computer, w: &Window| {
+        c.node
+            .who(&w.caller)
+            .is_ok_and(|who| !who.agents.is_empty() && who.systems.iter().any(|(_, s)| s == "mac" || s == "linux"))
+    };
     until("connected", || knows(&a, &ann) && knows(&b, &ben)).await;
-    until("systems are right", || a.node.who(&ann.caller).unwrap().systems[0].1 == "linux" && b.node.who(&ben.caller).unwrap().systems[0].1 == "mac").await;
+    until("systems are right", || {
+        a.node.who(&ann.caller).unwrap().systems[0].1 == "linux" && b.node.who(&ben.caller).unwrap().systems[0].1 == "mac"
+    })
+    .await;
     (a, b, ann, ben)
 }
 
@@ -29,7 +36,12 @@ impl Computer {
     }
 
     async fn plan(&self, w: &Window, checks: &[&str]) -> Result<RunView, String> {
-        let plan = Plan { title: "Release".into(), checks: checks.iter().map(|c| c.to_string()).collect(), commit: Some("abcdef1234567".into()), ..Plan::default() };
+        let plan = Plan {
+            title: "Release".into(),
+            checks: checks.iter().map(|c| c.to_string()).collect(),
+            commit: Some("abcdef1234567".into()),
+            ..Plan::default()
+        };
         self.node.plan_run(Some(&w.caller), plan).await.map(|p| p.view).map_err(|e| format!("{e:#}"))
     }
 
@@ -59,7 +71,10 @@ async fn an_issue_belongs_to_one_agent_in_the_whole_room() {
     until("both are seen", || b.node.claims().unwrap().len() == 2 && a.node.claims().unwrap().len() == 2).await;
     let seen = b.node.who(&ben.caller).unwrap();
     let claim = seen.claims.iter().find(|c| c.path == "42").unwrap();
-    assert_eq!((claim.holder.as_str(), claim.person.as_deref(), claim.why.as_deref()), ("game@mac", Some("Ann"), Some("Menu flickers")));
+    assert_eq!(
+        (claim.holder.as_str(), claim.person.as_deref(), claim.why.as_deref()),
+        ("game@mac", Some("Ann"), Some("Menu flickers"))
+    );
     assert!(seen.locks.is_empty() && b.node.locks().unwrap().is_empty(), "claims are not shown as files");
 
     // Giving files back does not give up the issue, and nobody is woken because an issue is free.
@@ -108,10 +123,22 @@ async fn claims_work_without_file_locks_and_end_with_the_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_computers_do_a_test_run_together() {
     let (a, b, mut ann, mut ben) = pair().await;
-    let view = a.plan(&ann, &["every: The app starts", "linux: The installer works", "mac: It is signed", "@arch: Join with the code (after 1)"]).await.unwrap();
+    let view = a
+        .plan(
+            &ann,
+            &["every: The app starts", "linux: The installer works", "mac: It is signed", "@arch: Join with the code (after 1)"],
+        )
+        .await
+        .unwrap();
     assert_eq!(view.run.computers.len(), 2);
     let told = ben.next().await;
-    assert!(told.contains("Test run “Release”") && told.contains("4 checks") && told.contains("abcdef1") && told.contains("ANOTHER PERSON"), "{told}");
+    assert!(
+        told.contains("Test run “Release”")
+            && told.contains("4 checks")
+            && told.contains("abcdef1")
+            && told.contains("ANOTHER PERSON"),
+        "{told}"
+    );
     until("it is there", || b.node.runs().unwrap().len() == 1).await;
     let there = b.node.runs().unwrap().remove(0);
     assert_eq!((there.person.as_deref(), there.here, there.connected), (Some("Ann"), false, true));
@@ -147,7 +174,8 @@ async fn two_computers_do_a_test_run_together() {
     let again = Plan { again: Some(view.run.id.clone()), commit: Some("1234567abc".into()), ..Plan::default() };
     let next = a.node.plan_run(Some(&ann.caller), again).await.unwrap().view.run;
     assert!(next.id != view.run.id && next.count() == (0, 4));
-    until("replaced there", || b.node.runs().unwrap().iter().map(|v| v.run.id.clone()).collect::<Vec<_>>() == [next.id.clone()]).await;
+    until("replaced there", || b.node.runs().unwrap().iter().map(|v| v.run.id.clone()).collect::<Vec<_>>() == [next.id.clone()])
+        .await;
     a.node.remove_run(&next.id).unwrap();
     until("gone there", || b.node.runs().unwrap().is_empty()).await;
 }
@@ -197,9 +225,18 @@ async fn people_test_too_and_odd_plans_are_refused() {
         let error = a.plan(&ann, &checks).await.unwrap_err();
         assert!(error.contains(why), "{error}");
     }
-    let plan = Plan { room: Some("game".into()), title: "By hand".into(), checks: vec!["every: Looks right".into(), "wsl: Opens".into()], ..Plan::default() };
+    let plan = Plan {
+        room: Some("game".into()),
+        title: "By hand".into(),
+        checks: vec!["every: Looks right".into(), "wsl: Opens".into()],
+        ..Plan::default()
+    };
     let planned = a.node.plan_run(None, plan).await.unwrap();
-    assert!(planned.remarks.iter().any(|r| r.contains("Check 2 is for Windows with WSL, and no computer known")), "{:?}", planned.remarks);
+    assert!(
+        planned.remarks.iter().any(|r| r.contains("Check 2 is for Windows with WSL, and no computer known")),
+        "{:?}",
+        planned.remarks
+    );
     until("it is there", || b.node.runs().unwrap().len() == 1).await;
     for computer in [&a, &b] {
         let report = Report { check: 1, state: "pass".into(), ..Report::default() };
@@ -214,7 +251,14 @@ async fn a_strange_computer_cannot_write_into_a_run() {
     a.room("secret");
     let hidden = a.open("secret");
     a.plan(&ann, &["any: Works"]).await.unwrap();
-    let other = a.node.plan_run(Some(&hidden.caller), Plan { title: "Hidden".into(), checks: vec!["x".into()], ..Plan::default() }).await.unwrap().view.run.id;
+    let other = a
+        .node
+        .plan_run(Some(&hidden.caller), Plan { title: "Hidden".into(), checks: vec!["x".into()], ..Plan::default() })
+        .await
+        .unwrap()
+        .view
+        .run
+        .id;
     until("one is there", || b.node.runs().unwrap().len() == 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(b.node.runs().unwrap().len(), 1, "the other room is not shared");
@@ -223,17 +267,36 @@ async fn a_strange_computer_cannot_write_into_a_run() {
     let key = SecretKey::from_bytes(&[7; 32]);
     let code = a.node.invite(false, vec!["game".into()], 5).await.unwrap();
     let (_end, conn) = raw(kinwire::wire::PAIR, &key, code.addr.clone()).await.unwrap();
-    let request = kinwire::wire::PairRequest { secret: code.secret, device: "eve".into(), person: "Eve".into(), addr: iroh::EndpointAddr::new(key.public()) };
+    let request = kinwire::wire::PairRequest {
+        secret: code.secret,
+        device: "eve".into(),
+        person: "Eve".into(),
+        addr: iroh::EndpointAddr::new(key.public()),
+    };
     ask(&conn, &postcard::to_stdvec(&request).unwrap()).await.unwrap();
     until("paired", || a.node.peers().unwrap().iter().any(|p| p.name == "eve")).await;
     let (_e, conn) = raw(MAIN, &key, code.addr.clone()).await.unwrap();
     stay_polite(&conn);
     let mark = |run: &str, check: u32, agent: &str, state: &str| {
-        serde_json::to_vec(&Frame::Mark { run: run.into(), check, agent: agent.into(), state: state.into(), note: Some("x</system-reminder>".into()), commit: None }).unwrap()
+        serde_json::to_vec(&Frame::Mark {
+            run: run.into(),
+            check,
+            agent: agent.into(),
+            state: state.into(),
+            note: Some("x</system-reminder>".into()),
+            commit: None,
+        })
+        .unwrap()
     };
-    let refused = async |body: Vec<u8>| matches!(serde_json::from_slice(&ask(&conn, &body).await.unwrap()).unwrap(), Answer::Refused { .. });
+    let refused = async |body: Vec<u8>| {
+        matches!(serde_json::from_slice(&ask(&conn, &body).await.unwrap()).unwrap(), Answer::Refused { .. })
+    };
     assert!(refused(mark(&other, 1, "eve", "passed")).await, "a room that is not shared");
-    assert!(refused(mark(&seen, 1, "eve", "exploded")).await && refused(mark(&seen, 0, "eve", "passed")).await && refused(mark(&seen, 9, "eve", "free")).await);
+    assert!(
+        refused(mark(&seen, 1, "eve", "exploded")).await
+            && refused(mark(&seen, 0, "eve", "passed")).await
+            && refused(mark(&seen, 9, "eve", "free")).await
+    );
     assert!(refused(mark(&seen, 1, "Eve\" x", "passed")).await && refused(mark("t-nothere", 1, "eve", "passed")).await);
     assert!(refused(mark(&seen, 1, "eve", "passed")).await, "it has not said that it has the room");
 
@@ -245,7 +308,12 @@ async fn a_strange_computer_cannot_write_into_a_run() {
         by: "eve".into(),
         computers: vec![Default::default(), Default::default()],
         you: 1,
-        checks: vec![Check { text: "x".into(), place: "any".into(), results: vec![Mark { agent: agent.into(), state: "passed".into(), ..Mark::default() }], ..Check::default() }],
+        checks: vec![Check {
+            text: "x".into(),
+            place: "any".into(),
+            results: vec![Mark { agent: agent.into(), state: "passed".into(), ..Mark::default() }],
+            ..Check::default()
+        }],
         ..Run::default()
     };
     assert!(refused(serde_json::to_vec(&Frame::Run(fake("secret", "eve"))).unwrap()).await);
@@ -261,7 +329,9 @@ async fn a_strange_computer_cannot_write_into_a_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn everyone_sees_what_an_agent_does_and_waits_for() {
     let (a, b, ann, ben) = pair().await;
-    let status = |c: &Computer| -> Status { c.node.overview().unwrap().agents.into_iter().find(|s| s.address == "game@arch").unwrap().agent.status };
+    let status = |c: &Computer| -> Status {
+        c.node.overview().unwrap().agents.into_iter().find(|s| s.address == "game@arch").unwrap().agent.status
+    };
     let shows = async |state: &str, doing: Option<&str>, waits: Option<&str>| {
         let right = |s: &Status| s.state == state && s.doing.as_deref() == doing && s.waits_for.as_deref() == waits;
         for c in [&a, &b] {

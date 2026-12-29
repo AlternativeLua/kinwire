@@ -236,7 +236,21 @@ async fn a_hostile_guest_is_contained() {
         assert!(matches!(give(&conn, e).await, Answer::Refused { .. }), "{:?}", e.to);
     }
     let fake = Agent { name: "root".into(), room: Some("secret".into()), ..Agent::default() };
-    ask(&conn, &serde_json::to_vec(&Frame::Hello { agents: vec![fake], addr: None, locks: vec![], credit: None, speaks: 3, system: None, rooms: vec![] }).unwrap()).await.unwrap();
+    ask(
+        &conn,
+        &serde_json::to_vec(&Frame::Hello {
+            agents: vec![fake],
+            addr: None,
+            locks: vec![],
+            credit: None,
+            speaks: 3,
+            system: None,
+            rooms: vec![],
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(!a.sees(&hidden).iter().any(|s| s.starts_with("root")));
     assert!(hidden.silent().await);
 
@@ -277,7 +291,16 @@ fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
         })
         .collect();
     let addr = iroh::EndpointAddr::new(key.public()).with_ip_addr(([127, 0, 0, 1], port).into());
-    serde_json::to_vec(&Frame::Hello { agents, addr: Some(addr), locks: vec![], credit: None, speaks: 3, system: None, rooms: vec![] }).unwrap()
+    serde_json::to_vec(&Frame::Hello {
+        agents,
+        addr: Some(addr),
+        locks: vec![],
+        credit: None,
+        speaks: 3,
+        system: None,
+        rooms: vec![],
+    })
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

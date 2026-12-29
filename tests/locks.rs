@@ -197,7 +197,13 @@ async fn a_worktree_in_the_project_counts_as_the_same_files() {
     a.room("game");
     let game = a.folder("game");
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git").arg("-C").arg(&game).args(["-c", "user.name=a", "-c", "user.email=a@b.co"]).args(args).output().unwrap();
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&game)
+            .args(["-c", "user.name=a", "-c", "user.email=a@b.co"])
+            .args(args)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     };
     git(&["init", "-q"]);
@@ -210,7 +216,16 @@ async fn a_worktree_in_the_project_counts_as_the_same_files() {
 }
 
 async fn claim(conn: &Connection, room: &str, paths: &[&str]) -> Answer {
-    let claim = Claim { id: new_id("c"), room: room.into(), agent: "evil".into(), paths: paths.iter().map(|p| p.to_string()).collect(), why: None, left_seconds: 60, over: true, branch: None };
+    let claim = Claim {
+        id: new_id("c"),
+        room: room.into(),
+        agent: "evil".into(),
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+        why: None,
+        left_seconds: 60,
+        over: true,
+        branch: None,
+    };
     serde_json::from_slice(&ask(conn, &serde_json::to_vec(&Frame::Claim(claim)).unwrap()).await.unwrap()).unwrap()
 }
 
@@ -225,7 +240,12 @@ async fn a_hostile_or_older_computer_does_little_harm() {
     let invite = a.node.invite(false, vec!["game".into()], 5).await.unwrap();
     let key = SecretKey::generate();
     let (_e1, pairing) = raw(PAIR, &key, invite.addr.clone()).await.unwrap();
-    let request = PairRequest { secret: invite.secret, device: "evil".into(), person: "Eve".into(), addr: iroh::EndpointAddr::new(key.public()) };
+    let request = PairRequest {
+        secret: invite.secret,
+        device: "evil".into(),
+        person: "Eve".into(),
+        addr: iroh::EndpointAddr::new(key.public()),
+    };
     ask(&pairing, &postcard::to_stdvec(&request).unwrap()).await.unwrap();
     let (_e2, conn) = raw(MAIN, &key, invite.addr.clone()).await.unwrap();
 
@@ -579,7 +599,13 @@ async fn going_past_a_lock_works_for_a_claimed_folder_and_changing_ids() {
 }
 
 fn git(folder: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git").arg("-C").arg(folder).args(["-c", "user.name=a", "-c", "user.email=a@b.co"]).args(args).output().unwrap();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=a", "-c", "user.email=a@b.co"])
+        .args(args)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 

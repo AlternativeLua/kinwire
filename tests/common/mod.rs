@@ -114,12 +114,8 @@ pub async fn friends() -> (Computer, Computer) {
 }
 
 pub async fn raw(alpn: &[u8], key: &SecretKey, to: iroh::EndpointAddr) -> Option<(Endpoint, Connection)> {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .secret_key(key.clone())
-        .bind()
-        .await
-        .unwrap();
+    let endpoint =
+        Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).secret_key(key.clone()).bind().await.unwrap();
     let conn = timeout(Duration::from_secs(5), endpoint.connect(to, alpn)).await.ok()?.ok()?;
     Some((endpoint, conn))
 }

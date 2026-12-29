@@ -85,7 +85,10 @@ fn full() -> Overview {
         ],
         peers: vec![peer("arch", "Ben", false, true), peer("desk", "Ann", true, false)],
         rooms: vec![("game".into(), "/work/game".into()), ("site".into(), "/work/site".into())],
-        locks: vec![lock("l-1", "src/net/mod.rs", "net@arch", false), lock("l-2", "server/src/very/deep/folder/with/a/long/name/session.rs", "api@mac", true)],
+        locks: vec![
+            lock("l-1", "src/net/mod.rs", "net@arch", false),
+            lock("l-2", "server/src/very/deep/folder/with/a/long/name/session.rs", "api@mac", true),
+        ],
         claims: vec![],
         runs: vec![],
         credits: vec![CreditView {
@@ -158,7 +161,25 @@ fn the_overview_shows_everything_at_once() {
     let app = app(full());
     for (width, height) in [(130, 30), (80, 34)] {
         let text = screen(&app, width, height);
-        for part in ["› mac", "this computer", "api", "lead", "arch", "Ben", "● online", "24 ms", "desk", "○ offline", "Locked files", "free in", "src/net/mod.rs", "12 min", "session.rs", "7777", "● waits for that computer"] {
+        for part in [
+            "› mac",
+            "this computer",
+            "api",
+            "lead",
+            "arch",
+            "Ben",
+            "● online",
+            "24 ms",
+            "desk",
+            "○ offline",
+            "Locked files",
+            "free in",
+            "src/net/mod.rs",
+            "12 min",
+            "session.rs",
+            "7777",
+            "● waits for that computer",
+        ] {
             assert!(text.contains(part), "{width} wide, no {part}:\n{text}");
         }
     }
@@ -210,7 +231,8 @@ fn a_new_user_is_led_from_the_name_to_a_code() {
     (fresh.device, fresh.peers, fresh.rooms, fresh.agents) = ("this-computer".into(), vec![], vec![], vec![]);
     let mut app = app(fresh.clone());
     assert!(screen(&app, 90, 30).contains("Welcome to Kinwire"));
-    app.layers = vec![ask(Form::Welcome, "Welcome to Kinwire", "", vec![Field::new("This computer", ""), Field::new("Your name", "")])];
+    app.layers =
+        vec![ask(Form::Welcome, "Welcome to Kinwire", "", vec![Field::new("This computer", ""), Field::new("Your name", "")])];
     write(&mut app, "My Mac");
     press(&mut app, &[TabKey]);
     write(&mut app, "Ann");
@@ -219,7 +241,9 @@ fn a_new_user_is_led_from_the_name_to_a_code() {
     press(&mut app, &[BackTab, KeyCode::Home, KeyCode::Delete]);
     let Some(Layer::Ask { fields, .. }) = app.layers.last_mut() else { panic!() };
     fields[0] = Field::new("This computer", "mac");
-    assert!(matches!(&press(&mut app, &[Enter, Enter])[..], [Act::Name { device, person }] if device == "mac" && person == "Ann"));
+    assert!(
+        matches!(&press(&mut app, &[Enter, Enter])[..], [Act::Name { device, person }] if device == "mac" && person == "Ann")
+    );
     fresh.device = "mac".into();
     app.on(Event::Done(Ok("named".into())));
     app.on(Event::Data(Ok(Box::new(fresh.clone()))));
@@ -234,7 +258,10 @@ fn a_new_user_is_led_from_the_name_to_a_code() {
     let code = ipc::Code { short: Some("k7f2-9qxm-4wtr".into()), long: format!("kinwire-{}", "A".repeat(300)) };
     assert!(app.on(Event::Invited { code, mine: false, rooms: vec!["game".into()] }).is_empty());
     let text = screen(&app, 90, 30);
-    assert!(text.contains(" k7f2-9qxm-4wtr ") && !text.contains("kinwire-AAA") && text.contains("Works once, for 15 more min"), "{text}");
+    assert!(
+        text.contains(" k7f2-9qxm-4wtr ") && !text.contains("kinwire-AAA") && text.contains("Works once, for 15 more min"),
+        "{text}"
+    );
     assert!(matches!(&press(&mut app, &[Char('c')])[..], [Act::Copy(line)] if line == "kinwire join k7f2-9qxm-4wtr"));
     assert!(matches!(&press(&mut app, &[Char('l')])[..], [Act::Copy(line)] if line.starts_with("kinwire join kinwire-AAA")));
     assert!(screen(&app, 90, 30).contains("kinwire-AAA"));
@@ -311,7 +338,16 @@ fn settings_change_in_place() {
     let mut app = app(full());
     press(&mut app, &[Char('5')]);
     let text = screen(&app, 100, 46);
-    for part in ["Your name", "#game", "File locks", "Automatic", "Others name me as", "Not shared", "Ben on arch", "not named, as 7+ben@"] {
+    for part in [
+        "Your name",
+        "#game",
+        "File locks",
+        "Automatic",
+        "Others name me as",
+        "Not shared",
+        "Ben on arch",
+        "not named, as 7+ben@",
+    ] {
         assert!(text.contains(part), "no {part}:\n{text}");
     }
     let mut change = |row: Set, keys: &[KeyCode]| {
@@ -374,7 +410,9 @@ fn everything_stands_on_the_same_lines() {
         assert_eq!(at(&["this computer", "Ben", "yours", "#game", "#site"]), 20);
         assert_eq!(at(&["● online", "○ offline", "lead"]), 34);
         assert_eq!(at(&["›", "✓"]), 0);
-        let end = |wanted: &str| text.lines().find_map(|l| l.find(wanted).map(|at| l[..at].chars().count() + wanted.chars().count())).unwrap();
+        let end = |wanted: &str| {
+            text.lines().find_map(|l| l.find(wanted).map(|at| l[..at].chars().count() + wanted.chars().count())).unwrap()
+        };
         assert!(["24 ms", "free in", "12 min"].windows(2).all(|w| end(w[0]) == end(w[1])), "{text}");
     }
     let before = |app: &App| starts(&screen(app, 100, 40), &["mac", "Automatic", "Off", "Not shared"]);
@@ -467,7 +505,14 @@ fn messages_open_and_codes_show_whatever_else_was_done() {
     app.on(Event::Answer(read, Box::new(Event::Letter(Box::new(letter(58, "api", "x", "read", "sent"))))));
     press(&mut app, &[Esc]);
     assert_eq!(app.busy(), Some("Making a code"));
-    app.on(Event::Answer(invite, Box::new(Event::Invited { code: ipc::Code { short: Some("abcd-efgh-jkmn".into()), long: "kinwire-abc".into() }, mine: true, rooms: vec![] })));
+    app.on(Event::Answer(
+        invite,
+        Box::new(Event::Invited {
+            code: ipc::Code { short: Some("abcd-efgh-jkmn".into()), long: "kinwire-abc".into() },
+            mine: true,
+            rooms: vec![],
+        }),
+    ));
     assert!(screen(&app, 90, 30).contains("abcd-efgh-jkmn") && app.busy().is_none());
 }
 
@@ -527,7 +572,10 @@ fn with_news() -> Overview {
 fn a_person_writes_answers_and_deletes() {
     let mut app = app(with_news());
     let text = screen(&app, 130, 32);
-    assert!(text.contains("Messages ●") && text.contains("net@arch → you  ● new") && text.contains("you → net@arch  ✓ read"), "{text}");
+    assert!(
+        text.contains("Messages ●") && text.contains("net@arch → you  ● new") && text.contains("you → net@arch  ✓ read"),
+        "{text}"
+    );
     app.go(Tab::Messages);
     select(&mut app, Row::Letter(59));
     press(&mut app, &[Char('r')]);
@@ -537,7 +585,10 @@ fn a_person_writes_answers_and_deletes() {
     press(&mut app, &[Char('!'), TabKey, Char(' ')]);
     assert!(screen(&app, 90, 30).contains("[x] Urgent"));
     let acts = press(&mut app, &[Enter]);
-    assert!(matches!(&acts[..], [Act::Say { to: None, reply: Some(id), text, urgent: true }] if id == "m-59" && text == "Yes,\nplease\n!"), "{acts:?}");
+    assert!(
+        matches!(&acts[..], [Act::Say { to: None, reply: Some(id), text, urgent: true }] if id == "m-59" && text == "Yes,\nplease\n!"),
+        "{acts:?}"
+    );
     assert!(press(&mut app, &[Enter]).is_empty(), "sent twice");
     app.on(answer(&app, Event::Done(Err(anyhow::anyhow!("too many messages")))));
     assert!(screen(&app, 90, 30).contains("too many messages") && app.layers.len() == 1);
@@ -555,7 +606,9 @@ fn a_person_writes_answers_and_deletes() {
     press(&mut app, &[Esc]);
     select(&mut app, Row::Agent("net@arch".into()));
     press(&mut app, &[Char('m'), Char('!')]);
-    assert!(matches!(&press(&mut app, &[Enter])[..], [Act::Say { to: Some(to), text, urgent: false, .. }] if to == "net@arch" && text == "hi!"));
+    assert!(
+        matches!(&press(&mut app, &[Enter])[..], [Act::Say { to: Some(to), text, urgent: false, .. }] if to == "net@arch" && text == "hi!")
+    );
     app.on(answer(&app, Event::Done(Ok("ok".into()))));
 
     select(&mut app, Row::Here);
@@ -584,7 +637,14 @@ fn quiet_history_and_rooms_are_set_in_place() {
     assert!(text.contains("quiet, 45 min") && text.lines().any(|l| l.contains("web ") && l.contains("quiet")), "{text}");
     app.go(Tab::Settings);
     let text = screen(&app, 110, 44);
-    for part in ["Quiet mode                45 min left", "Say when I read them      Yes", "Keep them for             30 days", "Delete messages", "Locks count               On every branch", "own lock settings"] {
+    for part in [
+        "Quiet mode                45 min left",
+        "Say when I read them      Yes",
+        "Keep them for             30 days",
+        "Delete messages",
+        "Locks count               On every branch",
+        "own lock settings",
+    ] {
         assert!(text.contains(part), "no {part}:\n{text}");
     }
     let mut change = |row: Set, keys: &[KeyCode]| {
@@ -609,7 +669,10 @@ fn quiet_history_and_rooms_are_set_in_place() {
     press(&mut app, &[Down, Enter]);
     let text = screen(&app, 90, 30);
     assert!(text.lines().any(|l| l.contains("› Off") && l.contains("✓")), "{text}");
-    assert!(format!("{:?}", press(&mut app, &[Char('k'), Char('k'), Char('k'), Enter])).contains(r#"ConfigureRoom { room: "game", key: "locks", value: None }"#));
+    assert!(
+        format!("{:?}", press(&mut app, &[Char('k'), Char('k'), Char('k'), Enter]))
+            .contains(r#"ConfigureRoom { room: "game", key: "locks", value: None }"#)
+    );
 }
 
 #[test]
@@ -702,7 +765,8 @@ fn a_short_code_is_typed_and_a_long_one_survives_messy_copying() {
     assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::Join(code)] if *code == long));
 
     // As it comes out of a selection in a terminal: the command, borders, spaces and line breaks.
-    let messy: String = long.as_bytes().chunks(40).map(|part| format!("  │   {}   │\r\n", String::from_utf8_lossy(part))).collect();
+    let messy: String =
+        long.as_bytes().chunks(40).map(|part| format!("  │   {}   │\r\n", String::from_utf8_lossy(part))).collect();
     for pasted in [messy.clone(), format!("│  kinwire join  │\n{messy}"), format!("kinwire join {long}\n")] {
         press(&mut app, &[Char('a'), Down, Down, Enter]);
         write(&mut app, &pasted);
@@ -723,7 +787,11 @@ fn escape_goes_back_and_then_quits() {
     press(&mut app, &[Char('?')]);
     press(&mut app, &[Esc]);
     assert!(!app.quit && app.layers.is_empty());
-    assert!(screen(&app, 130, 32).contains("esc Quit") && screen(&app, 60, 24).contains("esc Quit") && screen(&app, 24, 24).contains("esc Quit"));
+    assert!(
+        screen(&app, 130, 32).contains("esc Quit")
+            && screen(&app, 60, 24).contains("esc Quit")
+            && screen(&app, 24, 24).contains("esc Quit")
+    );
     app.go(Tab::Settings);
     assert!(screen(&app, 80, 24).contains("esc Quit"));
     press(&mut app, &[Esc]);
@@ -745,9 +813,29 @@ fn quitting_does_not_throw_away_a_message() {
 fn busy_room() -> Overview {
     use crate::runs::RunView;
     use crate::wire::{Check, Computer, Mark, Run};
-    let claim = |key: &str, holder: &str, title: &str, here| LockView { id: format!("c-{key}"), path: key.into(), holder: holder.into(), why: Some(title.into()), here, since: now() - 7_200_000, ..full().locks[0].clone() };
-    let mark = |computer, agent: &str, state: &str, note: &str| Mark { computer, agent: agent.into(), state: state.into(), note: (!note.is_empty()).then(|| note.into()), ..Mark::default() };
-    let check = |text: &str, place: &str, after, running, results| Check { text: text.into(), place: place.into(), after, running, results };
+    let claim = |key: &str, holder: &str, title: &str, here| LockView {
+        id: format!("c-{key}"),
+        path: key.into(),
+        holder: holder.into(),
+        why: Some(title.into()),
+        here,
+        since: now() - 7_200_000,
+        ..full().locks[0].clone()
+    };
+    let mark = |computer, agent: &str, state: &str, note: &str| Mark {
+        computer,
+        agent: agent.into(),
+        state: state.into(),
+        note: (!note.is_empty()).then(|| note.into()),
+        ..Mark::default()
+    };
+    let check = |text: &str, place: &str, after, running, results| Check {
+        text: text.into(),
+        place: place.into(),
+        after,
+        running,
+        results,
+    };
     let computer = |name: &str, system: &str| Computer { name: name.into(), system: Some(system.into()) };
     let run = Run {
         id: "t-abc234".into(),
@@ -760,16 +848,33 @@ fn busy_room() -> Overview {
         computers: vec![computer("mac", "mac"), computer("arch", "linux")],
         you: 0,
         checks: vec![
-            check("The app starts and shows the menu", "every", None, vec![], vec![mark(0, "api", "passed", ""), mark(1, "net", "passed", "")]),
+            check(
+                "The app starts and shows the menu",
+                "every",
+                None,
+                vec![],
+                vec![mark(0, "api", "passed", ""), mark(1, "net", "passed", "")],
+            ),
             check("The installer works on a clean system", "linux", None, vec![], vec![mark(1, "net", "failed", "exit code 1")]),
             check("Host a match", "mac", None, vec![mark(0, "api", "running", "")], vec![]),
             check("Join the match with the code", "@1", Some(3), vec![], vec![]),
             check("The sound is in time", "any", None, vec![], vec![]),
         ],
     };
-    let theirs = Run { id: "t-xyz234".into(), title: "Netcode".into(), commit: None, computers: vec![computer("arch", "linux"), computer("mac", "mac")], you: 1, checks: vec![run.checks[4].clone()], ..run.clone() };
+    let theirs = Run {
+        id: "t-xyz234".into(),
+        title: "Netcode".into(),
+        commit: None,
+        computers: vec![computer("arch", "linux"), computer("mac", "mac")],
+        you: 1,
+        checks: vec![run.checks[4].clone()],
+        ..run.clone()
+    };
     Overview {
-        claims: vec![claim("42", "api@mac", "Menu flickers on resize", true), claim("7", "net@arch", "Timeouts in the netcode", false)],
+        claims: vec![
+            claim("42", "api@mac", "Menu flickers on resize", true),
+            claim("7", "net@arch", "Timeouts in the netcode", false),
+        ],
         runs: vec![
             RunView { run, person: None, here: true, connected: true },
             RunView { run: theirs, person: Some("Ben".into()), here: false, connected: false },
@@ -779,13 +884,21 @@ fn busy_room() -> Overview {
 }
 
 fn github() -> Event {
-    let issue = |number, title: &str| issues::Issue { number, title: title.into(), url: format!("https://github.com/x/game/issues/{number}"), ..Default::default() };
+    let issue = |number, title: &str| issues::Issue {
+        number,
+        title: title.into(),
+        url: format!("https://github.com/x/game/issues/{number}"),
+        ..Default::default()
+    };
     let list = vec![
         issue(42, "Menu flickers on resize"),
         issue(51, "Sound is a frame late after the settings were changed while a match was running"),
         issues::Issue { pulls: vec![60], ..issue(48, "Crash when the host leaves") },
     ];
-    Event::Issues(vec![("game".into(), Ok(Issues { list, login: None })), ("site".into(), Err("this folder is not a GitHub repository".into()))])
+    Event::Issues(vec![
+        ("game".into(), Ok(Issues { list, login: None })),
+        ("site".into(), Err("this folder is not a GitHub repository".into())),
+    ])
 }
 
 #[test]
@@ -801,8 +914,14 @@ fn issues_show_who_is_on_what() {
         assert!(text.contains("#42") && text.contains("#51"), "{width}");
     }
     let text = screen(&app, 130, 32);
-    let column = |needle: &str| text.lines().find(|l| l.contains(needle)).map(|l| l.chars().position(|c| matches!(c, '●' | '○'))).unwrap();
-    assert!(text.contains("● api@mac") && text.contains("○ free") && text.contains("pull request #60 may close it") && text.contains("Not listed: this folder"));
+    let column =
+        |needle: &str| text.lines().find(|l| l.contains(needle)).map(|l| l.chars().position(|c| matches!(c, '●' | '○'))).unwrap();
+    assert!(
+        text.contains("● api@mac")
+            && text.contains("○ free")
+            && text.contains("pull request #60 may close it")
+            && text.contains("Not listed: this folder")
+    );
     assert_eq!(column("#42"), column("#51"));
     let order: Vec<_> = app.issue_lines().iter().map(|l| l.key.clone()).collect();
     assert_eq!(order, ["7", "42", "51", "48"]);
@@ -815,7 +934,16 @@ fn issues_show_who_is_on_what() {
     select(&mut app, Row::Issue("game".into(), "42".into()));
     let freed = press(&mut app, &[Enter, Down, Enter]);
     assert!(matches!(&freed[..], [Act::Call(Request::BreakLock { id }, _)] if id == "c-42"), "{freed:?}");
-    let web = Overview { agents: vec![agent("web@mac", "site", Level::Member, "")], claims: vec![LockView { path: "9".into(), holder: "web@mac".into(), why: Some("Blurry logo".into()), ..full().locks[0].clone() }], ..full() };
+    let web = Overview {
+        agents: vec![agent("web@mac", "site", Level::Member, "")],
+        claims: vec![LockView {
+            path: "9".into(),
+            holder: "web@mac".into(),
+            why: Some("Blurry logo".into()),
+            ..full().locks[0].clone()
+        }],
+        ..full()
+    };
     let shown = self::app(web);
     assert!(screen(&shown, 130, 32).contains("Issue #9: Blurry logo"));
 }
@@ -828,10 +956,23 @@ fn tests_show_every_check_and_people_can_take_part() {
         assert!(screen(&app, width, height).contains("Release 0.4"), "{width}");
     }
     let text = screen(&app, 130, 32);
-    for part in ["2 of 5 done", "every computer", "✓ mac passed, arch passed", "● failed on arch: “exit code 1”", "● api@mac is on it", "○ waits for 3", "○ to do", "arch is offline"] {
+    for part in [
+        "2 of 5 done",
+        "every computer",
+        "✓ mac passed, arch passed",
+        "● failed on arch: “exit code 1”",
+        "● api@mac is on it",
+        "○ waits for 3",
+        "○ to do",
+        "arch is offline",
+    ] {
         assert!(text.contains(part), "{part}");
     }
-    let marks: Vec<_> = text.lines().filter(|l| l.contains(" on it") || l.contains("waits for") || l.contains("exit code")).map(|l| l.chars().position(|c| matches!(c, '●' | '○'))).collect();
+    let marks: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains(" on it") || l.contains("waits for") || l.contains("exit code"))
+        .map(|l| l.chars().position(|c| matches!(c, '●' | '○')))
+        .collect();
     assert!(marks.windows(2).all(|w| w[0] == w[1]), "{marks:?}");
 
     // What only the other computer can do is only shown.
@@ -858,14 +999,23 @@ fn tests_show_every_check_and_people_can_take_part() {
     assert!(screen(&app, 100, 30).contains("arch keeps this test run") && matches!(app.layers.last(), Some(Layer::Note { .. })));
     press(&mut app, &[Esc, Char('n')]);
     assert!(screen(&app, 100, 30).contains("/work/game/TESTS.md"));
-    let empty = { let mut app = self::app(full()); press(&mut app, &[Char('3')]); app };
+    let empty = {
+        let mut app = self::app(full());
+        press(&mut app, &[Char('3')]);
+        app
+    };
     assert!(screen(&empty, 100, 30).contains("No test runs yet") && screen(&empty, 100, 30).contains("n New test run"));
 }
 
 #[test]
 fn the_overview_says_what_everyone_does_and_waits_for() {
     use crate::wire::Status;
-    let status = |state: &str, doing: Option<&str>, waits: Option<&str>, minutes: u64| Status { state: state.into(), doing: doing.map(String::from), waits_for: waits.map(String::from), age_seconds: minutes * 60 + 5 };
+    let status = |state: &str, doing: Option<&str>, waits: Option<&str>, minutes: u64| Status {
+        state: state.into(),
+        doing: doing.map(String::from),
+        waits_for: waits.map(String::from),
+        age_seconds: minutes * 60 + 5,
+    };
     let mut data = full();
     data.agents[0].agent.status = status("works", Some("Splitting the server"), None, 3);
     data.agents[1].agent.status = status("idle", None, None, 125);
@@ -875,7 +1025,11 @@ fn the_overview_says_what_everyone_does_and_waits_for() {
     let line = |name: &str| text.lines().find(|l| l.trim_start_matches(['›', ' ']).starts_with(name)).unwrap().to_string();
     assert!(line("api").contains("● Splitting the server") && line("api").ends_with("3 min"), "{text}");
     assert!(line("web").contains("○") && line("web").contains("idle") && line("web").ends_with("2 h"));
-    assert!(line("net").contains("● Reworking the netcode") && line("net").contains("waits for src/net/mod.rs (api@mac)") && line("net").ends_with("now"));
+    assert!(
+        line("net").contains("● Reworking the netcode")
+            && line("net").contains("waits for src/net/mod.rs (api@mac)")
+            && line("net").ends_with("now")
+    );
     let at = |name: &str| line(name).chars().position(|c| matches!(c, '●' | '○'));
     assert!(at("api") == at("web") && at("web") == at("net"));
     for (width, height) in [(80, 34), (60, 30)] {

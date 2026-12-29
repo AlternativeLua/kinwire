@@ -1,7 +1,7 @@
 use super::{App, Field, Layer, Row, Set, Tab};
 use crate::locks::issue_name;
-use crate::runs::{self, Standing};
 use crate::node::{Letter, Overview, Seen, Settings, held_until};
+use crate::runs::{self, Standing};
 use crate::wire::{Level, now};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
@@ -125,7 +125,10 @@ fn cells(width: usize, texts: Vec<(usize, Span<'static>)>) -> Vec<Span<'static>>
             continue;
         }
         // What follows closes up only when it brings its own space, as the word after a dot does.
-        let end = starts.get(n + 1).map_or(width, |next| if at + span.content.width() == *next { *next } else { next.saturating_sub(1) }).min(width);
+        let end = starts
+            .get(n + 1)
+            .map_or(width, |next| if at + span.content.width() == *next { *next } else { next.saturating_sub(1) })
+            .min(width);
         let text = fit(&span.content, end.saturating_sub(at));
         out.push(plain(" ".repeat(at.saturating_sub(used))));
         used = at.max(used) + text.width();
@@ -230,7 +233,9 @@ pub fn name_of(d: &Overview, address: &str) -> String {
     match address.strip_prefix("human@") {
         Some(computer) if computer == d.device => "you".into(),
         // With the computer, as people choose their own names and two can choose the same.
-        Some(computer) => d.peers.iter().find(|p| p.name == computer).map_or(address.into(), |p| format!("{} on {computer}", p.person)),
+        Some(computer) => {
+            d.peers.iter().find(|p| p.name == computer).map_or(address.into(), |p| format!("{} on {computer}", p.person))
+        }
         None if address == "human" => "you".into(),
         None => address.into(),
     }
@@ -360,7 +365,9 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         };
     }
     match app.selected() {
-        Some(Row::Letter(_)) => vec![("enter", "Read"), ("r", "Reply"), ("m", "Write"), ("d", "Delete"), ("?", "Keys"), ("esc", "Quit")],
+        Some(Row::Letter(_)) => {
+            vec![("enter", "Read"), ("r", "Reply"), ("m", "Write"), ("d", "Delete"), ("?", "Keys"), ("esc", "Quit")]
+        }
         _ if app.tab == Tab::Tests => {
             let open = app.selected().map(|_| ("enter", "Open"));
             open.into_iter().chain([("n", "New test run"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]).collect()
@@ -403,7 +410,8 @@ fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, a
 fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, part: u16) {
     let (top, bottom) = if area.height >= 17 && !d.letters.is_empty() {
         let [top, _, bottom] =
-            Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length((area.height / 3).min(10))]).areas(area);
+            Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length((area.height / 3).min(10))])
+                .areas(area);
         (top, Some(bottom))
     } else {
         (area, None)
@@ -428,7 +436,8 @@ fn agent_item(d: &Overview, a: &Seen, look: Look, width: usize) -> Item {
         "idle" => ("○", QUIET),
         _ => (" ", QUIET),
     };
-    let doing = a.agent.working_on.clone().filter(|_| s.doing.is_none()).or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
+    let doing =
+        a.agent.working_on.clone().filter(|_| s.doing.is_none()).or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
     let waits = s.waits_for.as_ref().map(|w| format!("waits for {w}")).or_else(|| (s.state == "idle").then(|| "idle".into()));
     let mut texts = vec![(INDENT, plain(a.agent.name.clone()))];
     let at = if width >= 72 { FOURTH } else { SECOND };
@@ -473,7 +482,8 @@ fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item
     };
     let here = cells(width, vec![(0, strong(d.device.clone())), (SECOND, quiet("this computer"))]);
     let hush = minutes_left(d.settings.quiet_until);
-    let mut items = vec![Item { row: Some(Row::Here), left: here, right: (hush > 0).then(|| quiet(format!("quiet, {hush} min"))) }];
+    let mut items =
+        vec![Item { row: Some(Row::Here), left: here, right: (hush > 0).then(|| quiet(format!("quiet, {hush} min"))) }];
     let own = agents(&d.device);
     if own.is_empty() {
         items.push(Item { row: None, left: cells(width, vec![(INDENT, quiet("No sessions are open"))]), right: None });
@@ -488,7 +498,12 @@ fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item
             (_, _, Some(problem)) => ("●", look.warn(), problem.clone()),
             _ => ("○", QUIET, "offline".into()),
         };
-        let texts = vec![(0, strong(p.name.clone())), (SECOND, quiet(whose)), (THIRD, Span::styled(dot, color)), (THIRD + 2, quiet(word))];
+        let texts = vec![
+            (0, strong(p.name.clone())),
+            (SECOND, quiet(whose)),
+            (THIRD, Span::styled(dot, color)),
+            (THIRD + 2, quiet(word)),
+        ];
         let right = p.path.as_deref().filter(|_| p.online).map(|path| quiet(speed(path)));
         let room = width.saturating_sub(right.as_ref().map_or(0, |r| r.content.width() + 2));
         items.push(Item { row: Some(Row::Computer(p.name.clone())), left: cells(room, texts), right });
@@ -496,7 +511,11 @@ fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item
     }
     if d.peers.is_empty() {
         items.push(Item::gap());
-        items.push(Item { row: None, left: vec![quiet("No other computers yet. Press "), plain("a"), quiet(" to add one")], right: None });
+        items.push(Item {
+            row: None,
+            left: vec![quiet("No other computers yet. Press "), plain("a"), quiet(" to add one")],
+            right: None,
+        });
     }
     if d.locks.is_empty() {
         return items;
@@ -506,10 +525,15 @@ fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item
     let longest = d.locks.iter().map(|l| l.path.width()).max().unwrap_or(0);
     let holder = if longest > THIRD - INDENT - 1 && width >= FOURTH + 24 { FOURTH } else { THIRD };
     items.extend(d.locks.iter().map(|l| {
-        let right = if l.ignored { "ignored".to_string() } else { format!("{} min", ((l.until - now()).max(0) as u64).div_ceil(60_000)) };
+        let right =
+            if l.ignored { "ignored".to_string() } else { format!("{} min", ((l.until - now()).max(0) as u64).div_ceil(60_000)) };
         let path = middle(&l.path, holder.min(width).saturating_sub(INDENT + 1));
         let texts = vec![(INDENT, plain(path)), (holder, quiet(l.holder.clone()))];
-        Item { row: Some(Row::Lock(l.id.clone())), left: cells(width.saturating_sub(right.width() + 2), texts), right: Some(quiet(right)) }
+        Item {
+            row: Some(Row::Lock(l.id.clone())),
+            left: cells(width.saturating_sub(right.width() + 2), texts),
+            right: Some(quiet(right)),
+        }
     }));
     items
 }
@@ -582,7 +606,11 @@ fn tests(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
         let right = if v.connected { format!("{done} of {all} done") } else { format!("{} is offline", run.name(0)) };
         let commit = run.commit.as_ref().map(|c| format!(", commit {}", runs::short(c))).unwrap_or_default();
         let texts = vec![(0, strong(run.title.clone())), (place_at, quiet(format!("#{}{commit}", run.room)))];
-        items.push(Item { row: Some(Row::Run(run.id.clone())), left: cells(width.saturating_sub(right.width() + 2), texts), right: Some(quiet(right)) });
+        items.push(Item {
+            row: Some(Row::Run(run.id.clone())),
+            left: cells(width.saturating_sub(right.width() + 2), texts),
+            right: Some(quiet(right)),
+        });
         for (n, check) in run.checks.iter().enumerate() {
             let (dot, color) = match run.standing(check) {
                 Standing::Passed => ("✓", look.good()),
@@ -739,13 +767,21 @@ fn settings(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
         Some(Row::Set(set)) => match set {
             Set::Device => "Part of each address, such as api@laptop.",
             Set::Person => "Shown to people you pair with.",
-            Set::Network => "Public servers help two computers find each other. They cannot read messages, but see addresses and times.",
+            Set::Network => {
+                "Public servers help two computers find each other. They cannot read messages, but see addresses and times."
+            }
             Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
             Set::AddRoom => "A room is one project folder that you can share with other people.",
-            Set::Level => "Leads decide how shared work is split, and can take over file locks. One session’s level is set on the overview.",
-            Set::Locks => "Automatic: a file is locked for the others while an agent edits it. Their locks stop edits here as well.",
+            Set::Level => {
+                "Leads decide how shared work is split, and can take over file locks. One session’s level is set on the overview."
+            }
+            Set::Locks => {
+                "Automatic: a file is locked for the others while an agent edits it. Their locks stop edits here as well."
+            }
             Set::LockMinutes => "Counts from the last edit. Agents can also lock files by name for longer.",
-            Set::LockScope => "Per git branch: agents on different branches can edit the same file. It needs this setting on both computers.",
+            Set::LockScope => {
+                "Per git branch: agents on different branches can edit the same file. It needs this setting on both computers."
+            }
             Set::Quiet => "Messages wait and come together when it ends. Urgent ones from people and leads get through.",
             Set::Receipts => "Senders see when their message was read here, by an agent or by you.",
             Set::KeepDays => "Older messages are deleted from this computer by themselves.",
@@ -784,7 +820,8 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     let (title, lines, scroll) = content(layer, app, look, inside, &mut cursor);
     let count = lines.len().min(60_000) as u16;
     let height = (count + 4).min(full.height.saturating_sub(2));
-    let area = Rect { x: full.x + (full.width - width) / 2, y: full.y + (full.height - height) / 2, width, height }.intersection(full);
+    let area =
+        Rect { x: full.x + (full.width - width) / 2, y: full.y + (full.height - height) / 2, width, height }.intersection(full);
     let body = area.inner(Margin::new(4, 2));
     // Follows the cursor when a small window cannot show the whole form.
     let furthest = count.saturating_sub(body.height);
@@ -835,14 +872,24 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 ("q", "Quit"),
                 ("", "Kinwire keeps running after you quit"),
             ];
-            let lines = rows.iter().map(|(key, what)| Line::from(cells(width, vec![(0, plain(*key)), (14, quiet(*what))])).into()).collect();
+            let lines = rows
+                .iter()
+                .map(|(key, what)| Line::from(cells(width, vec![(0, plain(*key)), (14, quiet(*what))])).into())
+                .collect();
             ("Keys".into(), lines, 0)
         }
         Layer::Note { title, text: body } => (fit(title, width), text(body), 0),
         Layer::Paired { name, person } => {
-            let whose = if person.is_empty() { format!("{name} is now one of your computers.") } else { format!("{name} belongs to {person}.") };
-            let mut lines = vec![Said { mark: Some(Span::styled("✓", look.good())), line: Line::from(whose), right: None }, blank()];
-            lines.extend(text("Open new Claude Code sessions in the project on both computers. Then ask one of them “Who is on kinwire?”"));
+            let whose = if person.is_empty() {
+                format!("{name} is now one of your computers.")
+            } else {
+                format!("{name} belongs to {person}.")
+            };
+            let mut lines =
+                vec![Said { mark: Some(Span::styled("✓", look.good())), line: Line::from(whose), right: None }, blank()];
+            lines.extend(text(
+                "Open new Claude Code sessions in the project on both computers. Then ask one of them “Who is on kinwire?”",
+            ));
             ("Paired".into(), lines, 0)
         }
         Layer::Menu { title, text: body, items, at, chosen } => {
@@ -860,7 +907,12 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 None => "Which rooms may they reach? They see nothing else on this computer.",
             });
             lines.push(blank());
-            lines.extend(items.iter().enumerate().map(|(n, (name, on))| option(&format!("[{}] #{name}", if *on { "x" } else { " " }), n == *at, false)));
+            lines.extend(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (name, on))| option(&format!("[{}] #{name}", if *on { "x" } else { " " }), n == *at, false)),
+            );
             if peer.is_none() {
                 lines.push(blank());
                 lines.push(option("Link another folder", *at == items.len(), false));
@@ -871,7 +923,9 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
             let short = code.short.as_ref().filter(|_| !long);
             let mut lines = text(match short {
                 Some(_) => "On the other computer, open kinwire, press a, choose “I was sent a code” and type:",
-                None => "This long code is for computers that cannot use a short one. It is copied, so paste it in kinwire on the other computer.",
+                None => {
+                    "This long code is for computers that cannot use a short one. It is copied, so paste it in kinwire on the other computer."
+                }
             });
             lines.push(blank());
             match short {
@@ -886,8 +940,13 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
             lines.push(blank());
             let left = ((expires - now()).max(0) as u64).div_ceil(60_000);
             let (mark, words) = match (*expires > now(), copied) {
-                (false, _) => (Some(Span::styled("!", look.warn())), "This code has expired. Close it and make a new one".to_string()),
-                (_, true) => (Some(Span::styled("✓", look.good())), format!("Copied. Works once, for {left} more min. Waiting for the other computer…")),
+                (false, _) => {
+                    (Some(Span::styled("!", look.warn())), "This code has expired. Close it and make a new one".to_string())
+                }
+                (_, true) => (
+                    Some(Span::styled("✓", look.good())),
+                    format!("Copied. Works once, for {left} more min. Waiting for the other computer…"),
+                ),
                 _ => (None, format!("Works once, for {left} more min. Waiting for the other computer…")),
             };
             for (n, l) in wrap(&words, width).into_iter().enumerate() {
@@ -906,7 +965,9 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                     *cursor = Some((x as u16, lines.len() as u16));
                 }
                 let rest = width.saturating_sub(shown.width());
-                lines.push(Line::from(Span::styled(shown + &" ".repeat(rest), Style::new().add_modifier(Modifier::UNDERLINED))).into());
+                lines.push(
+                    Line::from(Span::styled(shown + &" ".repeat(rest), Style::new().add_modifier(Modifier::UNDERLINED))).into(),
+                );
             }
             lines.push(blank());
             match (problem.is_empty(), app.busy()) {
@@ -930,7 +991,8 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
             }
             let count = flow.len().max(3);
             for n in 0..count {
-                let part: String = flow.get(n).map(|part| field.text[part.clone()].iter().filter(|c| **c != '\n').collect()).unwrap_or_default();
+                let part: String =
+                    flow.get(n).map(|part| field.text[part.clone()].iter().filter(|c| **c != '\n').collect()).unwrap_or_default();
                 let style = if n + 1 == count { Style::new().add_modifier(Modifier::UNDERLINED) } else { PLAIN };
                 let rest = width.saturating_sub(part.width());
                 lines.push(Line::from(Span::styled(part + &" ".repeat(rest), style)).into());

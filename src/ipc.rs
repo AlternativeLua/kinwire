@@ -23,52 +23,172 @@ const MAX_REQUEST: u64 = 1024 * 1024;
 pub enum Request {
     // Fields added later have a default: sessions opened before an update go on with the old program.
     Register(Caller),
-    Unregister { session: String },
+    Unregister {
+        session: String,
+    },
     Who(Caller),
-    Send { caller: Caller, to: Option<String>, text: String, reply_to: Option<String>, #[serde(default)] urgent: bool },
-    Say { to: Option<String>, text: String, reply_to: Option<String>, #[serde(default)] urgent: bool },
-    Inbox { caller: Caller, limit: u32, #[serde(default)] sent: bool },
-    MarkRead { caller: Caller, ids: Vec<String> },
-    Unread { caller: Caller },
-    PersonWrote { caller: Caller },
-    Quiet { session: Option<String>, minutes: Option<u64> },
-    Forget { what: Forget },
-    ConfigureRoom { room: String, key: String, value: Option<String> },
-    Announce { caller: Caller, working_on: Option<String>, files: Option<Vec<String>>, name: Option<String>, #[serde(default)] waiting_for: Option<String> },
-    Turn { caller: Caller, turn: Turn },
+    Send {
+        caller: Caller,
+        to: Option<String>,
+        text: String,
+        reply_to: Option<String>,
+        #[serde(default)]
+        urgent: bool,
+    },
+    Say {
+        to: Option<String>,
+        text: String,
+        reply_to: Option<String>,
+        #[serde(default)]
+        urgent: bool,
+    },
+    Inbox {
+        caller: Caller,
+        limit: u32,
+        #[serde(default)]
+        sent: bool,
+    },
+    MarkRead {
+        caller: Caller,
+        ids: Vec<String>,
+    },
+    Unread {
+        caller: Caller,
+    },
+    PersonWrote {
+        caller: Caller,
+    },
+    Quiet {
+        session: Option<String>,
+        minutes: Option<u64>,
+    },
+    Forget {
+        what: Forget,
+    },
+    ConfigureRoom {
+        room: String,
+        key: String,
+        value: Option<String>,
+    },
+    Announce {
+        caller: Caller,
+        working_on: Option<String>,
+        files: Option<Vec<String>>,
+        name: Option<String>,
+        #[serde(default)]
+        waiting_for: Option<String>,
+    },
+    Turn {
+        caller: Caller,
+        turn: Turn,
+    },
     Status,
-    Configure { key: String, value: String },
-    Invite { mine: bool, rooms: Vec<String>, minutes: i64 },
-    Join { code: String },
+    Configure {
+        key: String,
+        value: String,
+    },
+    Invite {
+        mine: bool,
+        rooms: Vec<String>,
+        minutes: i64,
+    },
+    Join {
+        code: String,
+    },
     /// The long code behind a short one.
-    OpenCode { code: String },
+    OpenCode {
+        code: String,
+    },
     Peers,
-    ChangePeer { name: String, change: PeerChange },
+    ChangePeer {
+        name: String,
+        change: PeerChange,
+    },
     Rooms,
-    SaveRoom { name: String, path: PathBuf },
-    RemoveRoom { name: String },
-    Ping { name: String, count: usize },
-    Log { limit: u32 },
-    Letter { seq: i64 },
-    Lock { caller: Caller, files: Vec<String>, why: Option<String>, minutes: Option<u64>, #[serde(default)] take_over: bool },
-    Unlock { caller: Caller, files: Option<Vec<String>> },
-    BeforeEdit { caller: Caller, file: String },
-    ClaimIssue { caller: Caller, issue: String, title: Option<String>, take_over: bool },
-    ReleaseIssue { caller: Caller, issue: Option<String> },
+    SaveRoom {
+        name: String,
+        path: PathBuf,
+    },
+    RemoveRoom {
+        name: String,
+    },
+    Ping {
+        name: String,
+        count: usize,
+    },
+    Log {
+        limit: u32,
+    },
+    Letter {
+        seq: i64,
+    },
+    Lock {
+        caller: Caller,
+        files: Vec<String>,
+        why: Option<String>,
+        minutes: Option<u64>,
+        #[serde(default)]
+        take_over: bool,
+    },
+    Unlock {
+        caller: Caller,
+        files: Option<Vec<String>>,
+    },
+    BeforeEdit {
+        caller: Caller,
+        file: String,
+    },
+    ClaimIssue {
+        caller: Caller,
+        issue: String,
+        title: Option<String>,
+        take_over: bool,
+    },
+    ReleaseIssue {
+        caller: Caller,
+        issue: Option<String>,
+    },
     Claims,
-    PlanRun { caller: Option<Caller>, plan: Box<Plan> },
-    Runs { caller: Option<Caller> },
-    Report { caller: Option<Caller>, report: Box<Report> },
-    RemoveRun { run: String },
+    PlanRun {
+        caller: Option<Caller>,
+        plan: Box<Plan>,
+    },
+    Runs {
+        caller: Option<Caller>,
+    },
+    Report {
+        caller: Option<Caller>,
+        report: Box<Report>,
+    },
+    RemoveRun {
+        run: String,
+    },
     Locks,
-    BreakLock { id: String },
-    SetLevel { session: String, level: Level },
-    SetTrust { computer: String, level: Option<Level> },
+    BreakLock {
+        id: String,
+    },
+    SetLevel {
+        session: String,
+        level: Level,
+    },
+    SetTrust {
+        computer: String,
+        level: Option<Level>,
+    },
     Settings,
-    SetCredit { credit: Option<Credit> },
+    SetCredit {
+        credit: Option<Credit>,
+    },
     Credits,
-    AllowCredit { computer: String, credit: Credit, allowed: bool },
-    CreditFor { top: PathBuf, caller: Option<Caller> },
+    AllowCredit {
+        computer: String,
+        credit: Credit,
+        allowed: bool,
+    },
+    CreditFor {
+        top: PathBuf,
+        caller: Option<Caller>,
+    },
     Overview,
     Stop,
 }
@@ -116,7 +236,9 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Quiet { session, minutes } => json(node.set_quiet(session.as_deref(), minutes)?),
         Request::Forget { what } => json(node.forget(&what)?),
         Request::ConfigureRoom { room, key, value } => json(node.configure_room(&room, &key, value.as_deref())?),
-        Request::Announce { caller, working_on, files, name, waiting_for } => json(node.announce(&caller, working_on, files, name, waiting_for)?),
+        Request::Announce { caller, working_on, files, name, waiting_for } => {
+            json(node.announce(&caller, working_on, files, name, waiting_for)?)
+        }
         Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),
         Request::Status => json(Status {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -128,7 +250,7 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Invite { mine, rooms, minutes } => {
             let invite = node.invite(mine, rooms, minutes).await?;
             json(Code { short: node.shorten(&invite).await?, long: invite.encode()? })
-        },
+        }
         Request::OpenCode { code } => json(node.open_code(&code).await?.encode()?),
         Request::Join { code } => json(node.join(&code).await?),
         Request::Peers => json(node.peers()?),
@@ -149,7 +271,9 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::SetTrust { computer, level } => json(node.set_trust(&computer, level)?),
         Request::Unlock { caller, files } => json(node.unlock_files(&caller, files.as_deref())?),
         Request::BeforeEdit { caller, file } => json(node.before_edit(&caller, &file).await?),
-        Request::ClaimIssue { caller, issue, title, take_over } => json(node.claim_issue(&caller, &issue, title, take_over).await?),
+        Request::ClaimIssue { caller, issue, title, take_over } => {
+            json(node.claim_issue(&caller, &issue, title, take_over).await?)
+        }
         Request::ReleaseIssue { caller, issue } => json(node.release_issue(&caller, issue.as_deref())?),
         Request::Claims => json(node.claims()?),
         Request::PlanRun { caller, plan } => json(node.plan_run(caller.as_ref(), *plan).await?),

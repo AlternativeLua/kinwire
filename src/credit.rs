@@ -83,7 +83,12 @@ impl Node {
             .into_iter()
             .find(|c| c.computer == computer)
             .with_context(|| format!("{computer} has not said how to be named in commits; they run: kinwire coauthor me"))?;
-        ensure!(view.credit == *credit, "the name or address changed just now to {} <{}>; look again", view.credit.name, view.credit.email);
+        ensure!(
+            view.credit == *credit,
+            "the name or address changed just now to {} <{}>; look again",
+            view.credit.name,
+            view.credit.email
+        );
         let store = lock(&self.0.store);
         let peer = store.peers()?.into_iter().find(|p| p.name == computer).context("that computer is gone")?;
         store.save_credit(peer.id, Some(&view.credit), allowed)?;
@@ -176,7 +181,9 @@ fn is_ours(text: &str) -> bool {
 
 fn sync_hook(folder: &Path, on: bool) -> Result<Option<String>> {
     let program = quoted(&std::env::current_exe()?);
-    let by_hand = format!("this repository has its own commit-msg hook. To credit people here, add this line to it: {program} hook commit \"$1\"");
+    let by_hand = format!(
+        "this repository has its own commit-msg hook. To credit people here, add this line to it: {program} hook commit \"$1\""
+    );
     let hook = match hook_place(folder) {
         Place::NoRepository => return Ok(on.then(|| "not a git repository, so there are no commits to add names to".into())),
         Place::Managed => return Ok(on.then_some(by_hand)),
@@ -191,7 +198,12 @@ fn sync_hook(folder: &Path, on: bool) -> Result<Option<String>> {
             return Ok(Some("removed the commit hook".into()));
         }
         // Without a setting that names people, the line does nothing, so it can stay until they remove it.
-        return Ok(calls.then(|| format!("your own commit-msg hook also calls kinwire; that line does nothing now, and you can remove it from {}", hook.display())));
+        return Ok(calls.then(|| {
+            format!(
+                "your own commit-msg hook also calls kinwire; that line does nothing now, and you can remove it from {}",
+                hook.display()
+            )
+        }));
     }
     if !ours && calls {
         return Ok(None);
@@ -225,7 +237,8 @@ pub fn add_to_message(folder: &Path, file: &Path, credits: &[Credit]) -> Result<
     let text = std::fs::read_to_string(file)?;
     // Git says so when no editor was open. Then a line that starts with # is part of the message.
     let typed = std::env::var("GIT_EDITOR").is_ok_and(|editor| editor == ":");
-    let written: String = text.lines().take_while(|l| !l.contains("------------------------ >8 ---")).map(|l| format!("{l}\n")).collect();
+    let written: String =
+        text.lines().take_while(|l| !l.contains("------------------------ >8 ---")).map(|l| format!("{l}\n")).collect();
     let mut strip = Command::new("git")
         .arg("stripspace")
         .args((!typed).then_some("--strip-comments"))
@@ -250,8 +263,9 @@ pub fn add_to_message(folder: &Path, file: &Path, credits: &[Credit]) -> Result<
     let own = |key: &str| git(folder, &["config", "--get", key]).is_some_and(|address| address.to_lowercase() == author);
     let someone_else = author != ident("GIT_COMMITTER_IDENT").0 && !own("user.email") && !own("author.email");
     // An amended commit keeps its time. With the same words too, it is the same commit made again.
-    let again = git(folder, &["log", "-1", "--format=%at %B"])
-        .is_some_and(|last| last.to_lowercase().split_once(' ').is_some_and(|(at, words)| at == time && words.trim() == written.trim()));
+    let again = git(folder, &["log", "-1", "--format=%at %B"]).is_some_and(|last| {
+        last.to_lowercase().split_once(' ').is_some_and(|(at, words)| at == time && words.trim() == written.trim())
+    });
     if someone_else || again {
         return Ok(());
     }

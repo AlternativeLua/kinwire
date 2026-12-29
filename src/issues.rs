@@ -129,7 +129,9 @@ async fn gh(folder: &Path, args: &[&str]) -> Result<String> {
     command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1");
     let out = match tokio::time::timeout(WAIT, command.output()).await {
         Err(_) => bail!("GitHub did not answer in time"),
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => bail!("GitHub’s own program gh is not installed; get it from https://cli.github.com"),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            bail!("GitHub’s own program gh is not installed; get it from https://cli.github.com")
+        }
         Ok(out) => out.context("could not start gh")?,
     };
     if out.status.success() {
@@ -147,7 +149,9 @@ async fn gh(folder: &Path, args: &[&str]) -> Result<String> {
 
 /// The open issues of the repository in this folder.
 pub async fn open(folder: &Path) -> Result<Issues> {
-    let list = async |more: &str| gh(folder, &["issue", "list", "--state", "open", "--limit", "100", "--json", &format!("{FIELDS}{more}")]).await;
+    let list = async |more: &str| {
+        gh(folder, &["issue", "list", "--state", "open", "--limit", "100", "--json", &format!("{FIELDS}{more}")]).await
+    };
     let all = async {
         match list(",closedByPullRequestsReferences,blockedBy").await {
             // Older versions of gh do not know these, and then refuse everything.
@@ -180,18 +184,24 @@ pub async fn title(folder: &Path, key: &str) -> Result<Option<String>> {
 
 fn words(text: &str) -> impl Iterator<Item = String> {
     const COMMON: [&str; 40] = [
-        "the", "and", "for", "with", "that", "this", "from", "into", "when", "not", "are", "was", "has", "have", "can", "all", "src", "lib", "main",
-        "mod", "app", "agent", "issue", "issues", "fix", "fixing", "add", "adding", "new", "bug", "working", "work", "code", "file", "files", "use",
-        "using", "game", "project", "test",
+        "the", "and", "for", "with", "that", "this", "from", "into", "when", "not", "are", "was", "has", "have", "can", "all",
+        "src", "lib", "main", "mod", "app", "agent", "issue", "issues", "fix", "fixing", "add", "adding", "new", "bug",
+        "working", "work", "code", "file", "files", "use", "using", "game", "project", "test",
     ];
     let text = text.to_lowercase();
-    let list: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3 && !COMMON.contains(w)).map(String::from).collect();
+    let list: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !COMMON.contains(w))
+        .map(String::from)
+        .collect();
     list.into_iter()
 }
 
 /// Names of files in a text, as far as they can be told apart from other words.
 fn files(text: &str) -> Vec<&str> {
-    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_\-./]*[A-Za-z0-9_\-]\.[A-Za-z][A-Za-z0-9]{0,7}\b|(?:[A-Za-z0-9_\-.]+/)+[A-Za-z0-9_\-.]+").unwrap());
+    static FILE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[A-Za-z0-9_\-./]*[A-Za-z0-9_\-]\.[A-Za-z][A-Za-z0-9]{0,7}\b|(?:[A-Za-z0-9_\-.]+/)+[A-Za-z0-9_\-.]+").unwrap()
+    });
     FILE.find_iter(text).map(|m| m.as_str().trim_start_matches("./").trim_end_matches(['.', '/'])).collect()
 }
 
@@ -207,7 +217,11 @@ fn same_file(mentioned: &str, path: &str) -> bool {
 fn systems(issue: &Issue) -> Vec<&'static str> {
     let text = format!("{} {}", issue.title, issue.labels.join(" ")).to_lowercase();
     let has = |names: &[&str]| text.split(|c: char| !c.is_alphanumeric()).any(|w| names.contains(&w));
-    let all = [("mac", has(&["mac", "macos", "osx"])), ("linux", has(&["linux", "ubuntu", "debian", "fedora", "archlinux"])), ("wsl", has(&["windows", "wsl"]))];
+    let all = [
+        ("mac", has(&["mac", "macos", "osx"])),
+        ("linux", has(&["linux", "ubuntu", "debian", "fedora", "archlinux"])),
+        ("wsl", has(&["windows", "wsl"])),
+    ];
     all.into_iter().filter(|(_, yes)| *yes).map(|(name, _)| name).collect()
 }
 
@@ -222,7 +236,11 @@ pub fn fit<'a>(issues: &'a [Issue], around: &Around) -> Vec<Fit<'a>> {
             let meant = systems(issue);
             if !meant.is_empty() && !around.system.is_empty() && !meant.contains(&around.system.as_str()) {
                 let names: Vec<_> = meant.iter().map(|s| system_name(s)).collect();
-                remarks.push(format!("it is about {}, and this computer runs {}", names.join(" and "), system_name(&around.system)));
+                remarks.push(format!(
+                    "it is about {}, and this computer runs {}",
+                    names.join(" and "),
+                    system_name(&around.system)
+                ));
             }
             if !issue.pulls.is_empty() {
                 remarks.push(format!("pull request {} may close it", numbers(&issue.pulls)));
@@ -234,8 +252,12 @@ pub fn fit<'a>(issues: &'a [Issue], around: &Around) -> Vec<Fit<'a>> {
                 remarks.push(format!("assigned to {} on GitHub", issue.assignees.join(", ")));
             }
             let mentioned = files(&issue.body);
-            let mut others: Vec<String> =
-                around.busy.iter().filter(|(_, path)| mentioned.iter().any(|m| same_file(m, path))).map(|(who, path)| format!("{who} is on {path}")).collect();
+            let mut others: Vec<String> = around
+                .busy
+                .iter()
+                .filter(|(_, path)| mentioned.iter().any(|m| same_file(m, path)))
+                .map(|(who, path)| format!("{who} is on {path}"))
+                .collect();
             others.sort();
             others.dedup();
             others.truncate(3);
@@ -246,9 +268,14 @@ pub fn fit<'a>(issues: &'a [Issue], around: &Around) -> Vec<Fit<'a>> {
             if let Some(claim) = around.claims.iter().find(|c| c.path == issue.number.to_string()) {
                 let mine = claim.holder == around.me;
                 standing = if mine { Standing::Mine } else { Standing::Taken };
-                remarks = if mine { Vec::new() } else { vec![format!("{}{}", claim.holder, claim.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default())] };
+                remarks = if mine {
+                    Vec::new()
+                } else {
+                    vec![format!("{}{}", claim.holder, claim.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default())]
+                };
             }
-            let (head, body): (Vec<_>, Vec<_>) = (words(&format!("{} {}", issue.title, issue.labels.join(" "))).collect(), words(&issue.body).collect());
+            let (head, body): (Vec<_>, Vec<_>) =
+                (words(&format!("{} {}", issue.title, issue.labels.join(" "))).collect(), words(&issue.body).collect());
             let mut shared: Vec<String> = focus.iter().filter(|w| head.contains(w) || body.contains(w)).cloned().collect();
             shared.sort();
             shared.dedup();
@@ -282,7 +309,11 @@ pub fn show(fits: &[Fit], claims: &[LockView]) -> String {
         for f in list.iter().take(most) {
             let labels = if f.issue.labels.is_empty() { String::new() } else { format!(" [{}]", f.issue.labels.join(", ")) };
             let remarks = if f.remarks.is_empty() { String::new() } else { format!(": {}", f.remarks.join("; ")) };
-            let shared = if f.shared.is_empty() || standing == Standing::Taken { String::new() } else { format!(" (fits: {})", f.shared.join(", ")) };
+            let shared = if f.shared.is_empty() || standing == Standing::Taken {
+                String::new()
+            } else {
+                format!(" (fits: {})", f.shared.join(", "))
+            };
             out.push_str(&format!("\n- #{} “{}”{labels}{shared}{remarks}", f.issue.number, f.issue.title));
         }
         if list.len() > most {

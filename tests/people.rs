@@ -70,7 +70,9 @@ async fn people_reach_only_what_is_shared() {
     assert!(b.type_to("secret@mac", "x", false).await.unwrap().contains("refused"));
     assert!(b.type_to("#secret", "x", false).await.unwrap_err().contains("no room called secret"));
     assert!(hidden.silent().await);
-    assert!(a.node.announce(&ann.caller, None, None, Some("human".into()), None).unwrap_err().to_string().contains("the person here"));
+    assert!(
+        a.node.announce(&ann.caller, None, None, Some("human".into()), None).unwrap_err().to_string().contains("the person here")
+    );
     a.folder("human");
     let odd = a.open("human");
     assert_eq!(a.node.who(&odd.caller).unwrap().me.name, "human-2");
@@ -225,7 +227,8 @@ async fn a_short_history_does_not_drop_what_is_still_to_come() {
     a.say(&ann, "game@arch", "held for days").await.unwrap();
     a.say(&ann, "game@arch", "erase-this-canary").await.unwrap();
     let store = |c: &Computer| rusqlite::Connection::open(c.dir.path().join("home/kinwire.db")).unwrap();
-    let age = |c: &Computer, days: i64| store(c).execute("UPDATE mail SET sent_at = sent_at - ?1", [days * 24 * 3_600_000]).unwrap();
+    let age =
+        |c: &Computer, days: i64| store(c).execute("UPDATE mail SET sent_at = sent_at - ?1", [days * 24 * 3_600_000]).unwrap();
     age(&b, 5);
     b.node.configure("keep-days", "1").unwrap();
     assert_eq!(b.node.log(10).unwrap().len(), 2, "messages that were promised are gone");

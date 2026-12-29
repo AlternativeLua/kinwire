@@ -3,8 +3,8 @@ use crate::runs::Kept;
 use crate::wire::{Credit, Envelope, Level, ReadMark, now};
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
-use serde::{Deserialize, Serialize};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -255,11 +255,9 @@ impl Store {
     pub fn quiet(&self, session: &str) -> Result<Option<i64>> {
         Ok(self
             .0
-            .query_row(
-                "SELECT MAX(until) FROM quiets WHERE session IN ('', ?1) AND until > ?2",
-                params![session, now()],
-                |r| r.get::<_, Option<i64>>(0),
-            )
+            .query_row("SELECT MAX(until) FROM quiets WHERE session IN ('', ?1) AND until > ?2", params![session, now()], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
             .optional()?
             .flatten())
     }
@@ -375,7 +373,8 @@ impl Store {
     }
 
     pub fn locks(&self) -> Result<Vec<Held>> {
-        let mut query = self.0.prepare_cached("SELECT id, session, room, path, why, since, until, lease, auto, branch, tree FROM locks")?;
+        let mut query =
+            self.0.prepare_cached("SELECT id, session, room, path, why, since, until, lease, auto, branch, tree FROM locks")?;
         let rows = query.query_map([], |r| {
             Ok(Held {
                 id: r.get(0)?,
@@ -444,7 +443,9 @@ impl Store {
     pub fn save_credit(&self, peer: EndpointId, credit: Option<&Credit>, allowed: bool) -> Result<()> {
         let peer = peer.to_string();
         match credit {
-            Some(c) => self.0.execute("INSERT OR REPLACE INTO credits VALUES (?1, ?2, ?3, ?4)", params![peer, c.name, c.email, allowed])?,
+            Some(c) => self
+                .0
+                .execute("INSERT OR REPLACE INTO credits VALUES (?1, ?2, ?3, ?4)", params![peer, c.name, c.email, allowed])?,
             None => self.0.execute("DELETE FROM credits WHERE peer = ?1", [peer])?,
         };
         Ok(())
@@ -592,9 +593,8 @@ impl Store {
 
     /// Sessions by name that are closed now but may come back, newest first.
     pub fn known_sessions(&self, live_only: bool) -> Result<Vec<SavedSession>> {
-        let mut query = self
-            .0
-            .prepare_cached("SELECT id, name, cwd, socket, pid FROM sessions WHERE live >= ?1 ORDER BY seen DESC")?;
+        let mut query =
+            self.0.prepare_cached("SELECT id, name, cwd, socket, pid FROM sessions WHERE live >= ?1 ORDER BY seen DESC")?;
         let rows = query.query_map([live_only], |r| {
             Ok(SavedSession {
                 id: r.get(0)?,
@@ -700,9 +700,9 @@ impl Store {
     }
 
     pub fn already_received(&self, peer: &str, id: &str) -> Result<Option<Vec<String>>> {
-        let mut query = self
-            .0
-            .prepare_cached("SELECT session, state IN ('waiting', 'handing') FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1")?;
+        let mut query = self.0.prepare_cached(
+            "SELECT session, state IN ('waiting', 'handing') FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1",
+        )?;
         let rows: Vec<(String, bool)> =
             query.query_map([id, peer], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok((!rows.is_empty()).then(|| rows.into_iter().filter(|(_, waits)| *waits).map(|(session, _)| session).collect()))
@@ -759,8 +759,7 @@ impl Store {
     }
 
     pub fn inbox(&self, session: &str, limit: u32) -> Result<Vec<Mail>> {
-        let mut mail =
-            self.mail("WHERE incoming = 1 AND session = ?1 ORDER BY seq DESC LIMIT ?2", params![session, limit])?;
+        let mut mail = self.mail("WHERE incoming = 1 AND session = ?1 ORDER BY seq DESC LIMIT ?2", params![session, limit])?;
         mail.reverse();
         Ok(mail)
     }

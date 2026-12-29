@@ -28,7 +28,12 @@ pub fn is_slug(text: &str) -> bool {
 
 /// Removes characters a person would not see, and disarms tags that Claude Code itself uses for framing.
 pub fn clean(text: &str) -> String {
-    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{fe00}-\x{fe0f}\x{e0100}-\x{e01ef}\x{115f}\x{1160}\x{3164}\x{ffa0}[\p{Cc}--[\n\t]]]").unwrap());
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"[\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{fe00}-\x{fe0f}\x{e0100}-\x{e01ef}\x{115f}\x{1160}\x{3164}\x{ffa0}[\p{Cc}--[\n\t]]]",
+        )
+        .unwrap()
+    });
     static TAGS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"<([\s/\p{M}]*(?:(?i:cross-session-|system-|agent-message|teammate-message|task-notification|local-command|persisted-|user-prompt|bash-|ide_|tool_|function_|command-|untrusted|antml)|(?:user|system|human|assistant|channel|function|invoke|parameter|hook)(?:[\s>/_:-]|$)))",
@@ -45,8 +50,7 @@ pub fn file_name(text: &str) -> String {
 
 /// Names of people sit in message headers, so they keep only what a name needs.
 pub fn person(text: &str) -> String {
-    let kept: String =
-        text.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '\'' | '.') { c } else { ' ' }).collect();
+    let kept: String = text.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '\'' | '.') { c } else { ' ' }).collect();
     let name = one_line(&kept, 32);
     if name.is_empty() { "someone".into() } else { name }
 }
@@ -86,7 +90,10 @@ pub fn secret_in(text: &str) -> Option<&'static str> {
             ("a DigitalOcean token", r"\bdo[opr]_v1_[a-f0-9]{40,}"),
             ("a SendGrid key", r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}"),
             ("a Google secret", r"\bGOCSPX-[A-Za-z0-9_-]{20,}"),
-            ("a Slack address that anyone can post to", r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}"),
+            (
+                "a Slack address that anyone can post to",
+                r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}",
+            ),
             ("a Discord address that anyone can post to", r"discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{40,}"),
             ("a bot token", r"\b\d{8,10}:AA[A-Za-z0-9_-]{32,}|\b[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"),
             ("an Azure key", r"\bAccountKey=[A-Za-z0-9+/]{60,}"),
@@ -99,7 +106,11 @@ pub fn secret_in(text: &str) -> Option<&'static str> {
     let known = KINDS.iter().find(|(_, pattern)| pattern.is_match(text)).map(|(kind, _)| *kind);
     known
         .or_else(|| password_in_address(text).then_some("a password in an address"))
-        .or_else(|| words(text, |c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '=' | '_' | '-' | '.')).any(random_forty).then_some("an AWS secret key"))
+        .or_else(|| {
+            words(text, |c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '=' | '_' | '-' | '.'))
+                .any(random_forty)
+                .then_some("an AWS secret key")
+        })
         .or_else(|| pairing_code_in(text).then_some("a kinwire pairing code"))
 }
 
@@ -109,8 +120,12 @@ fn words(text: &str, part: impl Fn(char) -> bool) -> impl Iterator<Item = &str> 
 
 /// Such as `postgres://app:hunter2@db`, but not where something only stands for the password.
 fn password_in_address(text: &str) -> bool {
-    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@"'<>]*:([^\s/@"']+)@"#).unwrap());
-    let stand_in = |p: &str| p.starts_with(['$', '{', '[', '<', '%']) && !p.starts_with("%2") || p.chars().all(|c| matches!(c, '*' | 'x' | 'X' | '.' | '…'));
+    static ADDRESS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@"'<>]*:([^\s/@"']+)@"#).unwrap());
+    let stand_in = |p: &str| {
+        p.starts_with(['$', '{', '[', '<', '%']) && !p.starts_with("%2")
+            || p.chars().all(|c| matches!(c, '*' | 'x' | 'X' | '.' | '…'))
+    };
     ADDRESS.captures_iter(text).any(|c| !stand_in(&c[1]))
 }
 
@@ -134,7 +149,8 @@ fn random_forty(word: &str) -> bool {
 
 /// A short code as `short` makes them: three groups of four. Words and years, as in `unit-test-2024`, look different.
 pub fn pairing_code_in(text: &str) -> bool {
-    let letter = |c: char| c.is_ascii_digit() || (c.is_ascii_alphabetic() && !matches!(c.to_ascii_lowercase(), 'i' | 'l' | 'o' | 'u'));
+    let letter =
+        |c: char| c.is_ascii_digit() || (c.is_ascii_alphabetic() && !matches!(c.to_ascii_lowercase(), 'i' | 'l' | 'o' | 'u'));
     let mixed = |g: &&str| g.chars().any(|c| c.is_ascii_digit()) && g.chars().any(|c| c.is_ascii_alphabetic());
     words(text, |c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).any(|word| {
         let groups: Vec<&str> = word.trim_end_matches('.').split('-').collect();

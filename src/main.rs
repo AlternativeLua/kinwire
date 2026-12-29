@@ -7,9 +7,9 @@ use kinwire::issues;
 use kinwire::locks::{LockView, Taken, issue_key, issue_name};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
+use kinwire::node::{Caller, Node, Overview, Settings, more_say};
 use kinwire::runs::{self, Plan, Planned, Report, RunView};
 use kinwire::short;
-use kinwire::node::{more_say, Caller, Node, Overview, Settings};
 use kinwire::store::Forget;
 use kinwire::wire::{Credit, Invite, Level, Turn, now};
 use serde::Deserialize;
@@ -221,9 +221,14 @@ enum TestsCmd {
 #[derive(Subcommand)]
 enum RoomCmd {
     /// Sessions opened in this folder join the room
-    Add { name: String, folder: PathBuf },
+    Add {
+        name: String,
+        folder: PathBuf,
+    },
     /// Unlink a room from its folder
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
     List,
 }
 
@@ -246,21 +251,37 @@ enum CoauthorCmd {
     Everyone,
     Off,
     /// Agree to name the person at this computer
-    Allow { computer: String },
-    Deny { computer: String },
+    Allow {
+        computer: String,
+    },
+    Deny {
+        computer: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum PeerCmd {
     List,
     /// Stop all contact until you resume it
-    Pause { computer: String },
-    Resume { computer: String },
+    Pause {
+        computer: String,
+    },
+    Resume {
+        computer: String,
+    },
     /// Unpair a computer
-    Remove { computer: String },
-    Rename { computer: String, name: String },
+    Remove {
+        computer: String,
+    },
+    Rename {
+        computer: String,
+        name: String,
+    },
     /// Replace the rooms another person's computer may use
-    Rooms { computer: String, rooms: Vec<String> },
+    Rooms {
+        computer: String,
+        rooms: Vec<String>,
+    },
 }
 
 /// Pairing and sharing are the user's decisions, so an agent may not make them on its own.
@@ -330,7 +351,10 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Restart => ipc::stop(&home).await?,
         Cmd::Status | Cmd::Start | Cmd::Ping { .. } | Cmd::Log { .. } | Cmd::Locks => {}
         Cmd::Issues { command: None } | Cmd::Tests { command: None } => {}
-        Cmd::Set { name: None, .. } | Cmd::Quiet { time: None, .. } | Cmd::Level { level: None, .. } | Cmd::Coauthor(CoauthorCmd::List) => {}
+        Cmd::Set { name: None, .. }
+        | Cmd::Quiet { time: None, .. }
+        | Cmd::Level { level: None, .. }
+        | Cmd::Coauthor(CoauthorCmd::List) => {}
         Cmd::Room(RoomCmd::List) | Cmd::Peer(PeerCmd::List) => {}
         _ => person_only()?,
     }
@@ -374,7 +398,9 @@ async fn run(command: Cmd) -> Result<()> {
                 ask(Request::BreakLock { id: l.id }).await?;
                 match l.here {
                     true => println!("Released {file}, which {} had.", l.holder),
-                    false => println!("Agents here may now edit {file}. {} still has it locked there, so agree with them.", l.holder),
+                    false => {
+                        println!("Agents here may now edit {file}. {} still has it locked there, so agree with them.", l.holder)
+                    }
                 }
             }
         }
@@ -387,7 +413,9 @@ async fn run(command: Cmd) -> Result<()> {
             let peer = all.peers.iter().find(|p| p.name == who.strip_prefix('@').unwrap_or(&who));
             let done: String = match (is_session, peer) {
                 (true, Some(_)) if session == who => {
-                    bail!("{who} is a session here and also a computer; write {who}{own} for the session, or @{who} for the computer")
+                    bail!(
+                        "{who} is a session here and also a computer; write {who}{own} for the session, or @{who} for the computer"
+                    )
                 }
                 (true, _) => {
                     let Some(level) = level else { bail!("a session is a lead, member or helper") };
@@ -403,13 +431,16 @@ async fn run(command: Cmd) -> Result<()> {
                     }
                     ipc::call(&home, &Request::SetTrust { computer: p.name.clone(), level }).await?
                 }
-                _ => bail!("there is no open session or paired computer called {who}. The level of another computer's agent is set over there"),
+                _ => bail!(
+                    "there is no open session or paired computer called {who}. The level of another computer's agent is set over there"
+                ),
             };
             println!("Done: {done}.");
         }
         Cmd::Level { who, .. } => {
             let all: Overview = ipc::call(&home, &Request::Overview).await?;
-            let mut agents: Vec<_> = all.agents.iter().filter(|a| who.as_ref().is_none_or(|w| a.address.starts_with(w.as_str()))).collect();
+            let mut agents: Vec<_> =
+                all.agents.iter().filter(|a| who.as_ref().is_none_or(|w| a.address.starts_with(w.as_str()))).collect();
             agents.sort_by_key(|a| std::cmp::Reverse(a.agent.level));
             for a in &agents {
                 let whose = a.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
@@ -453,7 +484,9 @@ async fn run(command: Cmd) -> Result<()> {
                 (_, _, _, Some(name)) => (Forget::Room { name: name.clone() }, format!("messages in #{name}")),
                 _ => unreachable!(),
             };
-            println!("This deletes {words} from this computer. The other side keeps its own copy, and messages on their way stay.");
+            println!(
+                "This deletes {words} from this computer. The other side keeps its own copy, and messages on their way stay."
+            );
             if !confirm("It cannot be undone. Delete them?")? {
                 println!("Nothing was deleted.");
                 return Ok(());
@@ -474,7 +507,10 @@ async fn run(command: Cmd) -> Result<()> {
             if name == "network" {
                 bail!("use: kinwire network {value}");
             }
-            if !matches!(name.as_str(), "locks" | "lock-minutes" | "lock-scope" | "level" | "coauthor" | "coauthor-hours" | "receipts" | "keep-days") {
+            if !matches!(
+                name.as_str(),
+                "locks" | "lock-minutes" | "lock-scope" | "level" | "coauthor" | "coauthor-hours" | "receipts" | "keep-days"
+            ) {
                 bail!("there is no setting called {name}; see: kinwire set");
             }
             ask(Request::Configure { key: name.clone(), value: value.clone() }).await?;
@@ -488,8 +524,14 @@ async fn run(command: Cmd) -> Result<()> {
             let s: Settings = ipc::call(&home, &Request::Settings).await?;
             println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
             println!("lock-minutes    {:<10} how long a file stays locked after an edit", s.lock_minutes);
-            println!("lock-scope      {:10} project (locks count everywhere) or branch (only on the same git branch)", s.lock_scope);
-            println!("receipts        {:10} on or off: tell senders when their message was read", if s.receipts { "on" } else { "off" });
+            println!(
+                "lock-scope      {:10} project (locks count everywhere) or branch (only on the same git branch)",
+                s.lock_scope
+            );
+            println!(
+                "receipts        {:10} on or off: tell senders when their message was read",
+                if s.receipts { "on" } else { "off" }
+            );
             println!("keep-days       {:<10} how long messages are kept here", s.keep_days);
             println!("level           {:10} lead, member or helper: what new sessions here start as", s.level.name());
             println!("coauthor        {:10} off, helped or everyone; see: kinwire coauthor list", s.coauthor);
@@ -677,7 +719,11 @@ async fn issue_command(home: &Home, command: Option<IssuesCmd>) -> Result<()> {
             ipc::call::<LockView>(home, &Request::BreakLock { id: c.id }).await?;
             match c.here {
                 true => println!("Issue {} is free. {} had it.", issue_name(&key), c.holder),
-                false => println!("Agents here may now claim issue {}. {} still has it there, so agree with them.", issue_name(&key), c.holder),
+                false => println!(
+                    "Agents here may now claim issue {}. {} still has it there, so agree with them.",
+                    issue_name(&key),
+                    c.holder
+                ),
             }
         }
         return Ok(());

@@ -3,7 +3,8 @@ use crate::node::{Node, Outcome, QUIET_NOTE, free_name, lock};
 use crate::runs::About;
 use crate::store::Peer;
 use crate::wire::{
-    Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, ReadMark, SPEAKS, Status, now, random, valid_id,
+    Agent, Answer, Frame, Invite, Level, MAIN, MAX_FRAME, PAIR, PairAnswer, PairRequest, ReadMark, SPEAKS, Status, now, random,
+    valid_id,
 };
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, VarInt, presets};
@@ -452,7 +453,9 @@ impl Node {
             if let Ok(frame) = serde_json::from_str::<Frame>(&body) {
                 match ask(conn, &frame).await? {
                     Answer::Later { seconds } => return Ok(Some(seconds)),
-                    Answer::Refused { reason } => tracing::info!("{} did not take a test result: {}", peer.name, guard::one_line(&reason, 200)),
+                    Answer::Refused { reason } => {
+                        tracing::info!("{} did not take a test result: {}", peer.name, guard::one_line(&reason, 200))
+                    }
                     _ => {}
                 }
             }
@@ -523,7 +526,9 @@ impl Node {
                 self.heard_runs(&peer, &ids);
                 Answer::Ok
             }
-            Ok(Frame::Mark { run, check, agent, state, note, commit }) => self.marked(&peer, &run, check, &agent, &state, note, commit),
+            Ok(Frame::Mark { run, check, agent, state, note, commit }) => {
+                self.marked(&peer, &run, check, &agent, &state, note, commit)
+            }
             Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms }) => {
                 let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
                 if !lock(&self.0.rates).allow(&[limit]) {
@@ -700,12 +705,8 @@ impl Node {
         ensure!(invite.addr.id != self.id(), "that invite was made on this computer; use it on the other one");
         ensure!(invite.mine != !invite.rooms.is_empty(), "that invite is not valid");
         ensure!(invite.rooms.iter().all(|r| guard::is_slug(r)), "that invite is not valid");
-        let request = PairRequest {
-            secret: invite.secret,
-            device: self.device()?,
-            person: self.person()?,
-            addr: self.0.endpoint.addr(),
-        };
+        let request =
+            PairRequest { secret: invite.secret, device: self.device()?, person: self.person()?, addr: self.0.endpoint.addr() };
         let conn = timeout(Duration::from_secs(20), self.0.endpoint.connect(invite.addr.clone(), PAIR))
             .await
             .ok()
@@ -746,7 +747,15 @@ impl Node {
         let person = guard::person(person);
         let linked = store.rooms()?;
         let unlinked = all.iter().filter(|r| !linked.iter().any(|(n, _)| n == *r)).cloned().collect();
-        store.save_peer(&Peer { id: addr.id, name: name.clone(), person: person.clone(), mine, rooms: all, addr, paused: false })?;
+        store.save_peer(&Peer {
+            id: addr.id,
+            name: name.clone(),
+            person: person.clone(),
+            mine,
+            rooms: all,
+            addr,
+            paused: false,
+        })?;
         Ok(Paired { name, person, mine, unlinked_rooms: unlinked })
     }
 
@@ -767,7 +776,10 @@ impl Node {
                 PeerStatus {
                     online: conn.is_some() && !p.paused,
                     agents: link.as_ref().and_then(|l| l.agents()).map_or(0, |a| a.len()),
-                    path: link.as_ref().and_then(|l| l.path()).map(|(kind, rtt)| format!("{kind}, {:.1} ms", rtt.as_secs_f64() * 1000.0)),
+                    path: link
+                        .as_ref()
+                        .and_then(|l| l.path())
+                        .map(|(kind, rtt)| format!("{kind}, {:.1} ms", rtt.as_secs_f64() * 1000.0)),
                     problem: link.and_then(|l| lock(&l.problem).clone()),
                     fingerprint: p.id.fmt_short().to_string(),
                     trust: lock(&self.0.store).trust(&p).ok().flatten(),

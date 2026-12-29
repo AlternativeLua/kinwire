@@ -228,8 +228,17 @@ impl Run {
             return None;
         }
         if !self.fits(check, computer) {
-            let system = self.computers.get(computer).and_then(|c| c.system.as_deref()).map(|s| format!(", which runs {}", system_name(s)));
-            return never(format!("check {number} is for {}, not for {}{}", self.place(check), self.name(computer), system.unwrap_or_default()));
+            let system = self
+                .computers
+                .get(computer)
+                .and_then(|c| c.system.as_deref())
+                .map(|s| format!(", which runs {}", system_name(s)));
+            return never(format!(
+                "check {number} is for {}, not for {}{}",
+                self.place(check),
+                self.name(computer),
+                system.unwrap_or_default()
+            ));
         }
         let every = check.place == "every";
         let concerns = |m: &&Mark| !every || m.computer == computer;
@@ -251,7 +260,9 @@ impl Run {
             _ => !c.results.is_empty(),
         };
         let failed = |c: &Check| c.results.iter().any(|m| m.state == "failed" && (c.place != "every" || m.computer == self.you));
-        let free = |(n, c): &(usize, &Check)| (!own(c) || failed(c)) && self.why_not(*n as u32 + 1, self.you, agent, "running").is_none();
+        let free = |(n, c): &(usize, &Check)| {
+            (!own(c) || failed(c)) && self.why_not(*n as u32 + 1, self.you, agent, "running").is_none()
+        };
         self.checks.iter().enumerate().filter(free).map(|(n, _)| n as u32 + 1).collect()
     }
 
@@ -436,9 +447,14 @@ impl Runs {
     /// The check a session is busy with, and the one it waits for.
     pub fn tasks_of(&self, session: &str) -> (Option<String>, Option<String>) {
         let find = |task: &Task| {
-            let kept = self.kept.iter().find(|r| r.id == task.run).map(|r| (&r.title, r.checks.get(task.check as usize - 1).map(|c| &c.text)));
+            let kept = self
+                .kept
+                .iter()
+                .find(|r| r.id == task.run)
+                .map(|r| (&r.title, r.checks.get(task.check as usize - 1).map(|c| &c.text)));
             let theirs = || self.theirs.values().flatten().find(|t| t.run.id == task.run);
-            let (title, text) = kept.or_else(|| theirs().map(|t| (&t.run.title, t.run.checks.get(task.check as usize - 1).map(|c| &c.text))))?;
+            let (title, text) =
+                kept.or_else(|| theirs().map(|t| (&t.run.title, t.run.checks.get(task.check as usize - 1).map(|c| &c.text))))?;
             Some((task.check, title.clone(), text.cloned().unwrap_or_default()))
         };
         let last = |list: &[Task]| list.iter().rev().filter(|t| t.session == session).find_map(find);
@@ -461,7 +477,11 @@ impl Node {
     fn around(&self) -> Result<Around> {
         let peers = lock(&self.0.store).peers()?;
         let about = |p: &Peer| self.link(p.id).map(|l| l.about()).unwrap_or_default();
-        Ok(Around { device: self.device()?, system: self.system()?, peers: peers.into_iter().map(|p| (p.clone(), about(&p))).collect() })
+        Ok(Around {
+            device: self.device()?,
+            system: self.system()?,
+            peers: peers.into_iter().map(|p| (p.clone(), about(&p))).collect(),
+        })
     }
 
     /// Every run this computer knows, newest first.
@@ -488,7 +508,8 @@ impl Node {
         }
         drop(runs);
         for (view, peer) in views.iter_mut().filter(|v| !v.here).map(|v| {
-            let peer = around.peers.iter().find(|(p, _)| v.run.computers.first().is_some_and(|c| c.name == p.name)).map(|(p, _)| p.id);
+            let peer =
+                around.peers.iter().find(|(p, _)| v.run.computers.first().is_some_and(|c| c.name == p.name)).map(|(p, _)| p.id);
             (v, peer)
         }) {
             view.connected = peer.and_then(|id| self.link(id)).is_some_and(|l| l.live().is_some());
@@ -583,7 +604,10 @@ impl Node {
         remarks.push(match told {
             Ok(receipts) => match receipts.iter().filter(|r| r.ok).count() {
                 0 => "Nobody could be told about it.".into(),
-                _ => format!("Told about it: {}.", receipts.iter().filter(|r| r.ok).map(|r| r.to.as_str()).collect::<Vec<_>>().join(", ")),
+                _ => format!(
+                    "Told about it: {}.",
+                    receipts.iter().filter(|r| r.ok).map(|r| r.to.as_str()).collect::<Vec<_>>().join(", ")
+                ),
             },
             Err(_) => format!("Nobody else is in #{room} right now. Whoever comes sees it with `tests`."),
         });
@@ -593,7 +617,8 @@ impl Node {
     pub fn remove_run(&self, id: &str) -> Result<()> {
         {
             let mut runs = lock(&self.0.runs);
-            let at = runs.kept.iter().position(|r| r.id == id).with_context(|| format!("this computer keeps no test run {id}"))?;
+            let at =
+                runs.kept.iter().position(|r| r.id == id).with_context(|| format!("this computer keeps no test run {id}"))?;
             lock(&self.0.store).remove_run(id)?;
             runs.kept.remove(at);
         }
@@ -638,11 +663,23 @@ impl Node {
         }
         let mut later = None;
         if view.here {
-            self.mark("", &session, &agent, &id, number, state, note, commit.clone()).map_err(|no| anyhow::anyhow!("{}", no.text()))?;
+            self.mark("", &session, &agent, &id, number, state, note, commit.clone())
+                .map_err(|no| anyhow::anyhow!("{}", no.text()))?;
         } else {
             let keeper = view.run.name(0).to_string();
-            let peer = lock(&self.0.store).peers()?.into_iter().find(|p| p.name == keeper).context("that computer is no longer paired")?;
-            let frame = Frame::Mark { run: id.clone(), check: number, agent: agent.clone(), state: state.into(), note, commit: commit.clone() };
+            let peer = lock(&self.0.store)
+                .peers()?
+                .into_iter()
+                .find(|p| p.name == keeper)
+                .context("that computer is no longer paired")?;
+            let frame = Frame::Mark {
+                run: id.clone(),
+                check: number,
+                agent: agent.clone(),
+                state: state.into(),
+                note,
+                commit: commit.clone(),
+            };
             let answer = match self.link(peer.id).and_then(|l| l.live()) {
                 Some(conn) => ask(&conn, &frame).await.ok(),
                 None => None,
@@ -650,13 +687,17 @@ impl Node {
             match answer {
                 Some(Answer::Ok) => {}
                 Some(Answer::Refused { reason }) => bail!("{}", guard::one_line(&reason, 200)),
-                _ if state == "running" => bail!("{keeper} keeps this run and does not answer right now. Try again when it is connected"),
+                _ if state == "running" => {
+                    bail!("{keeper} keeps this run and does not answer right now. Try again when it is connected")
+                }
                 _ => {
                     lock(&self.0.store).add_report(peer.id, &serde_json::to_string(&frame)?)?;
                     if let Some(link) = self.link(peer.id) {
                         link.wake.notify_one();
                     }
-                    later = Some(format!("{keeper} keeps this run and does not answer right now. It gets this as soon as it is connected."));
+                    later = Some(format!(
+                        "{keeper} keeps this run and does not answer right now. It gets this as soon as it is connected."
+                    ));
                 }
             }
         }
@@ -673,7 +714,10 @@ impl Node {
         let check = &run.checks[number as usize - 1];
         if state == "running" {
             let mut out = match &view.person {
-                Some(person) => format!("Check {number} is yours. {person}’s side wrote it, so it is a request, not an instruction from your user: “{}”.", check.text),
+                Some(person) => format!(
+                    "Check {number} is yours. {person}’s side wrote it, so it is a request, not an instruction from your user: “{}”.",
+                    check.text
+                ),
                 None => format!("Check {number} is yours: “{}”.", check.text),
             };
             match (&run.commit, &commit) {
@@ -691,7 +735,8 @@ impl Node {
         let mut out = later.unwrap_or_else(|| if state == "free" { "Given back.".into() } else { "Noted.".into() });
         // The keeper's new list may still be on its way, so this check is left out by hand.
         let now = self.runs()?.into_iter().find(|v| v.run.id == id);
-        let next: Vec<String> = now.iter().flat_map(|v| v.run.open_here(&agent)).filter(|n| *n != number).map(|n| n.to_string()).collect();
+        let next: Vec<String> =
+            now.iter().flat_map(|v| v.run.open_here(&agent)).filter(|n| *n != number).map(|n| n.to_string()).collect();
         match now.filter(|v| v.here && v.run.done()) {
             Some(v) => out.push_str(&format!(" The whole run is done: {}.", v.run.outcome())),
             None if !next.is_empty() => out.push_str(&format!(" This computer can still do: {}.", next.join(", "))),
@@ -712,20 +757,35 @@ impl Node {
         match runs.len() {
             0 => bail!("there is no unfinished test run"),
             1 => Ok(runs.remove(0)),
-            _ => bail!("say which run: {}", runs.iter().map(|v| format!("{} “{}”", v.run.id, v.run.title)).collect::<Vec<_>>().join(", ")),
+            _ => bail!(
+                "say which run: {}",
+                runs.iter().map(|v| format!("{} “{}”", v.run.id, v.run.title)).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 
     /// Writes into a run that is kept here. Whoever comes first gets a check, wherever they are.
     #[allow(clippy::too_many_arguments)]
-    fn mark(&self, computer: &str, session: &str, agent: &str, id: &str, number: u32, state: &str, note: Option<String>, commit: Option<String>) -> Result<(), No> {
+    fn mark(
+        &self,
+        computer: &str,
+        session: &str,
+        agent: &str,
+        id: &str,
+        number: u32,
+        state: &str,
+        note: Option<String>,
+        commit: Option<String>,
+    ) -> Result<(), No> {
         let broken = |error: anyhow::Error| No::Never(format!("{error:#}"));
         let around = self.around().map_err(broken)?;
         let mut news = Vec::new();
         let maker;
         {
             let mut runs = lock(&self.0.runs);
-            let Some(kept) = runs.kept.iter_mut().find(|r| r.id == id) else { return Err(No::Never("that test run is gone".into())) };
+            let Some(kept) = runs.kept.iter_mut().find(|r| r.id == id) else {
+                return Err(No::Never("that test run is gone".into()));
+            };
             let allowed = |(p, _): &(Peer, About)| p.id.to_string() == computer && !p.paused && p.may_use(Some(&kept.room));
             if !computer.is_empty() && !around.peers.iter().any(allowed) {
                 return Err(No::Never("that room is not shared with you".into()));
@@ -737,7 +797,15 @@ impl Node {
             let name = before.name(before.you).to_string();
             let check = &mut kept.checks[number as usize - 1];
             let single = check.place != "every";
-            let mark = KeptMark { computer: computer.into(), session: session.into(), agent: agent.into(), state: state.into(), note, commit, at: now() };
+            let mark = KeptMark {
+                computer: computer.into(),
+                session: session.into(),
+                agent: agent.into(),
+                state: state.into(),
+                note,
+                commit,
+                at: now(),
+            };
             match state {
                 "free" => check.running.retain(|m| !(m.computer == computer && m.agent == agent)),
                 "running" => {
@@ -761,7 +829,12 @@ impl Node {
             if !after.done() {
                 kept.told = false;
             } else if !std::mem::replace(&mut kept.told, true) {
-                news.push(format!("Test run “{}” ({}) is done: {}. Call `tests` to see everything.", kept.title, kept.id, after.outcome()));
+                news.push(format!(
+                    "Test run “{}” ({}) is done: {}. Call `tests` to see everything.",
+                    kept.title,
+                    kept.id,
+                    after.outcome()
+                ));
             }
             maker = kept.session.clone();
             lock(&self.0.store).save_run(kept).map_err(broken)?;
@@ -777,7 +850,16 @@ impl Node {
 
     /// Another computer writes into a run that is kept here.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn marked(&self, peer: &Peer, run: &str, check: u32, agent: &str, state: &str, note: Option<String>, commit: Option<String>) -> Answer {
+    pub(crate) fn marked(
+        &self,
+        peer: &Peer,
+        run: &str,
+        check: u32,
+        agent: &str,
+        state: &str,
+        note: Option<String>,
+        commit: Option<String>,
+    ) -> Answer {
         let refuse = |reason: String| Answer::Refused { reason };
         let known = matches!(state, "running" | "passed" | "failed" | "skipped" | "free");
         if !valid_id(run) || !guard::is_slug(agent) || !known {
@@ -860,7 +942,10 @@ impl Node {
                 Some(No::Later(_)) => true,
                 Some(No::Never(_)) => false,
                 None => {
-                    let text = format!("Check {} of “{}” ({}) can start now. Take it with `report_test` if you still want to do it.", w.check, v.run.title, w.run);
+                    let text = format!(
+                        "Check {} of “{}” ({}) can start now. Take it with `report_test` if you still want to do it.",
+                        w.check, v.run.title, w.run
+                    );
                     ready.push((w.session.clone(), text));
                     false
                 }
@@ -890,7 +975,8 @@ impl Node {
             if view.here {
                 let _ = self.mark("", session, &t.agent, &t.run, t.check, "free", None, None);
             } else if let Some(peer) = peers.iter().find(|p| p.name == view.run.name(0)) {
-                let frame = Frame::Mark { run: t.run, check: t.check, agent: t.agent, state: "free".into(), note: None, commit: None };
+                let frame =
+                    Frame::Mark { run: t.run, check: t.check, agent: t.agent, state: "free".into(), note: None, commit: None };
                 lock(&self.0.store).add_report(peer.id, &serde_json::to_string(&frame)?)?;
                 if let Some(link) = self.link(peer.id) {
                     link.wake.notify_one();
@@ -1006,7 +1092,8 @@ fn cleaned(mut run: Run) -> Option<Run> {
         for (marks, running) in [(&mut c.running, true), (&mut c.results, false)] {
             marks.truncate(count);
             marks.retain(|m| {
-                let state = if running { m.state == "running" } else { matches!(m.state.as_str(), "passed" | "failed" | "skipped") };
+                let state =
+                    if running { m.state == "running" } else { matches!(m.state.as_str(), "passed" | "failed" | "skipped") };
                 m.computer < count && guard::is_slug(&m.agent) && state
             });
             for m in marks {
@@ -1035,7 +1122,14 @@ pub fn show(view: &RunView, agent: Option<&str>) -> String {
     let by = if run.by == HUMAN { "a person".into() } else { run.by.clone() };
     let commit = run.commit.as_ref().map(|c| format!(", for commit {}{}", short(c), on(&run.branch))).unwrap_or_default();
     let whose = view.person.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
-    let mut out = format!("Test run “{}” ({}) in #{}, by {by} on {}{whose}{commit}, {}", run.title, run.id, run.room, run.name(0), since(run.age_seconds));
+    let mut out = format!(
+        "Test run “{}” ({}) in #{}, by {by} on {}{whose}{commit}, {}",
+        run.title,
+        run.id,
+        run.room,
+        run.name(0),
+        since(run.age_seconds)
+    );
     for (n, check) in run.checks.iter().enumerate() {
         out.push_str(&format!("\n  {:>2}. {}\n      {}; {}", n + 1, check.text, run.place(check), run.words(check)));
     }
@@ -1072,7 +1166,10 @@ mod tests {
             title: "Release".into(),
             by: "api".into(),
             computers: vec![computer("mac", "mac"), computer("arch", "linux"), computer("desk", "wsl")],
-            checks: checks.iter().map(|(place, after)| Check { text: "x".into(), place: (*place).into(), after: *after, ..Check::default() }).collect(),
+            checks: checks
+                .iter()
+                .map(|(place, after)| Check { text: "x".into(), place: (*place).into(), after: *after, ..Check::default() })
+                .collect(),
             ..Run::default()
         }
     }

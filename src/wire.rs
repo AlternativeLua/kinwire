@@ -36,15 +36,26 @@ pub enum Frame {
     },
     Message(Envelope),
     /// These messages were read. Only for computers that speak 3 or more.
-    Read { marks: Vec<ReadMark> },
+    Read {
+        marks: Vec<ReadMark>,
+    },
     /// Asked before files are locked. Computers from before 0.2 refuse it.
     Claim(Claim),
     /// A test run the sender keeps, as it stands now. This and the next two are only for computers that speak 4 or more.
     Run(Run),
     /// All test runs the sender keeps. Others are gone.
-    Runs { ids: Vec<String> },
+    Runs {
+        ids: Vec<String>,
+    },
     /// Asks the computer that keeps a run to write down who takes a check, or how it went.
-    Mark { run: String, check: u32, agent: String, state: String, note: Option<String>, commit: Option<String> },
+    Mark {
+        run: String,
+        check: u32,
+        agent: String,
+        state: String,
+        note: Option<String>,
+        commit: Option<String>,
+    },
     Ping,
 }
 
@@ -55,12 +66,20 @@ pub enum Answer {
     Delivered,
     Stored,
     /// Not now, but the sender should keep it and try again.
-    Later { seconds: u64 },
-    Refused { reason: String },
+    Later {
+        seconds: u64,
+    },
+    Refused {
+        reason: String,
+    },
     /// The answer to a claim when someone else has the files.
-    Held { by: Vec<Lock> },
+    Held {
+        by: Vec<Lock>,
+    },
     /// It arrived, and waits until quiet mode ends. Only for computers that speak 3 or more.
-    Quiet { minutes: u32 },
+    Quiet {
+        minutes: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -238,9 +257,13 @@ pub enum Turn {
     Works,
     Idle,
     /// It asks its user to allow this kind of thing, or asks a question.
-    Asks { question: bool },
+    Asks {
+        question: bool,
+    },
     /// A tool finished that was begun this many milliseconds ago.
-    Went { began: i64 },
+    Went {
+        began: i64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -306,7 +329,10 @@ impl Invite {
         let bytes = BASE64URL_NOPAD.decode(body.as_bytes()).ok().context("the code is incomplete or damaged")?;
         let invite: Self = postcard::from_bytes(&bytes).ok().context("the code is incomplete, or from another version")?;
         // Whoever made the code chose these, and they are shown before anyone agrees to anything.
-        ensure!(invite.rooms.len() <= 100 && invite.rooms.iter().all(|r| guard::is_slug(r)), "the code is damaged, or was made by hand");
+        ensure!(
+            invite.rooms.len() <= 100 && invite.rooms.iter().all(|r| guard::is_slug(r)),
+            "the code is damaged, or was made by hand"
+        );
         Ok(Self { device: guard::slug(&invite.device), person: guard::person(&invite.person), ..invite })
     }
 }

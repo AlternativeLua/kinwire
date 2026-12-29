@@ -232,7 +232,13 @@ impl Table {
         let holder = |w: &Waiting| {
             let own = self.held.iter().find(|h| h.session != session && clash(&w.room, &w.path, &h.room, &h.path));
             let own = own.map(|h| format!("{}@{here}", names.get(&h.session).map_or("agent", String::as_str)));
-            let theirs = || self.theirs.values().flatten().find(|t| clash(&w.room, &w.path, &t.lock.room, &t.lock.path)).map(|t| t.holder.clone());
+            let theirs = || {
+                self.theirs
+                    .values()
+                    .flatten()
+                    .find(|t| clash(&w.room, &w.path, &t.lock.room, &t.lock.path))
+                    .map(|t| t.holder.clone())
+            };
             let denied = || self.denied.iter().find(|d| clash(&w.room, &w.path, &d.room, &d.path)).map(|d| d.holder.clone());
             own.or_else(theirs).or_else(denied)
         };
@@ -256,12 +262,7 @@ impl Table {
         for list in self.theirs.values_mut() {
             let (live, gone): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|t| t.until > now);
             *list = live;
-            self.recent.extend(gone.into_iter().map(|t| Recent {
-                room: t.lock.room,
-                path: t.lock.path,
-                who: t.holder,
-                at: now,
-            }));
+            self.recent.extend(gone.into_iter().map(|t| Recent { room: t.lock.room, path: t.lock.path, who: t.holder, at: now }));
         }
         self.pending.retain(|p| now - p.since < PROMISE_MS);
         self.promised.retain(|p| p.until > now);
@@ -294,9 +295,8 @@ impl Table {
     /// Everything that stands in the way of `path`, except what `session` or `asking` has itself.
     fn against(&self, at: &Spot, path: &str, session: &str, asking: Option<EndpointId>, peers: &[Peer]) -> Vec<Clash> {
         let (room, branch) = (at.room, at.branch);
-        let allowed = |id: &EndpointId| {
-            Some(*id) != asking && peers.iter().any(|p| p.id == *id && !p.paused && p.may_use(Some(room)))
-        };
+        let allowed =
+            |id: &EndpointId| Some(*id) != asking && peers.iter().any(|p| p.id == *id && !p.paused && p.may_use(Some(room)));
         let mut found = Vec::new();
         for h in &self.held {
             if h.session != session && clash(room, path, &h.room, &h.path) && !at.apart_here(&h.branch, &h.tree) {
@@ -314,7 +314,13 @@ impl Table {
         for p in self.promised.iter().filter(|p| allowed(&p.peer) && !apart(branch, &p.branch)) {
             let other = p.paths.iter().find(|other| clash(room, path, &p.room, other) && !self.ignores(p.peer, room, other));
             if let Some(other) = other.filter(|_| !self.ignores(p.peer, room, path)) {
-                found.push(Clash::Promised { peer: p.peer, path: other.clone(), agent: p.agent.clone(), why: p.why.clone(), left: p.left });
+                found.push(Clash::Promised {
+                    peer: p.peer,
+                    path: other.clone(),
+                    agent: p.agent.clone(),
+                    why: p.why.clone(),
+                    left: p.left,
+                });
             }
         }
         if asking.is_none() {
@@ -334,7 +340,9 @@ impl Table {
         }
         let (room, branch) = (at.room, at.branch);
         let holder = holder.map(|(peer, until)| (peer.to_string(), until));
-        let known = |w: &&mut Waiting| w.session == session && w.room == room && w.path == path && w.branch == *branch && w.tree == *at.tree;
+        let known = |w: &&mut Waiting| {
+            w.session == session && w.room == room && w.path == path && w.branch == *branch && w.tree == *at.tree
+        };
         if let Some(w) = self.waiting.iter_mut().find(known) {
             w.holder = holder.or(w.holder.take());
         } else if !self.waits_full(session) {
@@ -446,7 +454,10 @@ impl Node {
             lock(&self.0.store).save_locks(&table.held)?;
         }
         for h in self.drop_locks(|h| off.contains(&h.room) && issue_of(&h.path).is_none())?.into_iter().filter(|h| !h.auto) {
-            self.tell(&h.session, format!("Your user switched file locks off in #{}, so your lock on {} has ended.", h.room, h.path));
+            self.tell(
+                &h.session,
+                format!("Your user switched file locks off in #{}, so your lock on {} has ended.", h.room, h.path),
+            );
         }
         self.presence_changed();
         Ok(())
@@ -508,7 +519,10 @@ impl Node {
         let paths: Vec<String> = files.iter().map(|f| lockable(f, &place)).collect::<Result<_>>()?;
         (place.branch, place.tree) = self.branch_for(&place, &files[0])?;
         for file in &files[1..] {
-            ensure!(self.branch_for(&place, file)?.0 == place.branch, "these files are on different branches; lock them one branch at a time");
+            ensure!(
+                self.branch_for(&place, file)?.0 == place.branch,
+                "these files are on different branches; lock them one branch at a time"
+            );
         }
         if let Some(kind) = why.as_deref().and_then(guard::secret_in) {
             bail!("not locked: the reason looks like it contains {kind}");
@@ -527,9 +541,18 @@ impl Node {
         {
             let mut table = lock(&self.0.locks);
             table.expire();
-            let others: Vec<String> =
-                table.held.iter().filter(|h| h.session == place.session && h.path != path).filter_map(|h| issue_of(&h.path)).map(issue_name).collect();
-            ensure!(others.len() < MAX_ISSUES, "this session already has {}. Finish or release one of them first", others.join(", "));
+            let others: Vec<String> = table
+                .held
+                .iter()
+                .filter(|h| h.session == place.session && h.path != path)
+                .filter_map(|h| issue_of(&h.path))
+                .map(issue_name)
+                .collect();
+            ensure!(
+                others.len() < MAX_ISSUES,
+                "this session already has {}. Finish or release one of them first",
+                others.join(", ")
+            );
         }
         let title = title.filter(|t| guard::secret_in(t).is_none()).map(|t| guard::quotable(&t, 120)).filter(|t| !t.is_empty());
         self.take(&place, vec![path], title, MAX_MINUTES, How::Named { over }).await
@@ -539,7 +562,9 @@ impl Node {
     pub fn release_issue(&self, caller: &Caller, issue: Option<&str>) -> Result<Vec<String>> {
         let place = self.lock_place(caller)?.context("issues are claimed inside a room, and this folder is not in one")?;
         let path = issue.map(|i| issue_key(i).map(|key| format!("{ISSUES}{key}"))).transpose()?;
-        let gone = self.drop_locks(|h| h.session == place.session && issue_of(&h.path).is_some() && path.as_ref().is_none_or(|p| *p == h.path))?;
+        let gone = self.drop_locks(|h| {
+            h.session == place.session && issue_of(&h.path).is_some() && path.as_ref().is_none_or(|p| *p == h.path)
+        })?;
         Ok(gone.iter().filter_map(|h| issue_of(&h.path)).map(issue_name).collect())
     }
 
@@ -603,15 +628,22 @@ impl Node {
         let below = |other: &str| levels.get(other).is_some_and(|l| l < level);
         let lease = lease as i64 * 60_000;
         let peers = lock(&self.0.store).peers()?;
-        let claim = Claim { id: new_id("c"), room: room.clone(), agent: name.clone(), paths: paths.clone(), why: why.clone(), left_seconds: lease as u64 / 1000, over, branch: place.branch.clone() };
+        let claim = Claim {
+            id: new_id("c"),
+            room: room.clone(),
+            agent: name.clone(),
+            paths: paths.clone(),
+            why: why.clone(),
+            left_seconds: lease as u64 / 1000,
+            over,
+            branch: place.branch.clone(),
+        };
         let mut found: Vec<(String, Vec<Clash>)> = Vec::new();
         let mut asked_over: Vec<(EndpointId, String, Clash)> = Vec::new();
         {
             let mut table = lock(&self.0.locks);
             table.expire();
-            let own = |path: &String| {
-                table.held.iter().position(|h| place.has(h) && covers(&h.path, path))
-            };
+            let own = |path: &String| table.held.iter().position(|h| place.has(h) && covers(&h.path, path));
             let owned: Option<Vec<usize>> = paths.iter().map(own).collect();
             if let Some(owned) = owned {
                 let mut tell = false;
@@ -625,10 +657,9 @@ impl Node {
                     h.until = h.until.max(now() + h.lease);
                     // Others only need to hear when their copy of the end time gets old.
                     let (id, late) = (h.id.clone(), h.until - h.lease / 4);
-                    tell |= table
-                        .published
-                        .iter()
-                        .any(|((peer, known), until)| *known == id && *until < late && self.link(*peer).is_some_and(|l| l.live().is_some()));
+                    tell |= table.published.iter().any(|((peer, known), until)| {
+                        *known == id && *until < late && self.link(*peer).is_some_and(|l| l.live().is_some())
+                    });
                 }
                 lock(&self.0.store).save_locks(&table.held)?;
                 drop(table);
@@ -638,7 +669,10 @@ impl Node {
                 return Ok(Taken { locked: paths, ..Taken::default() });
             }
             let count = table.held.iter().filter(|h| h.session == *session).count();
-            ensure!(auto || count + paths.len() <= MAX_HELD, "this session holds {count} locks already; unlock some, or lock a folder");
+            ensure!(
+                auto || count + paths.len() <= MAX_HELD,
+                "this session holds {count} locks already; unlock some, or lock a folder"
+            );
             if count + paths.len() > MAX_HELD
                 && let Some(oldest) = table.held.iter().filter(|h| h.session == *session && h.auto).min_by_key(|h| h.until)
             {
@@ -651,7 +685,9 @@ impl Node {
                     clashes.retain(|c| !matches!(c, Clash::Here(h) if below(&h.session)));
                     // Their own computer decides whether this session has more say, and only its yes counts.
                     let theirs = |c: &Clash| match c {
-                        Clash::There { peer, .. } | Clash::Promised { peer, .. } => self.link(*peer).and_then(|l| l.live()).map(|_| *peer),
+                        Clash::There { peer, .. } | Clash::Promised { peer, .. } => {
+                            self.link(*peer).and_then(|l| l.live()).map(|_| *peer)
+                        }
                         _ => None,
                     };
                     let (decided_there, rest): (Vec<_>, Vec<_>) = clashes.into_iter().partition(|c| theirs(c).is_some());
@@ -744,7 +780,8 @@ impl Node {
             });
         }
         if lost && taken.blocked.is_empty() && silent.is_empty() {
-            let clashes: Vec<_> = paths.iter().map(|p| (p.clone(), table.against(&place.spot(), p, session, None, &peers))).collect();
+            let clashes: Vec<_> =
+                paths.iter().map(|p| (p.clone(), table.against(&place.spot(), p, session, None, &peers))).collect();
             for (path, clashes) in clashes.iter().filter(|(_, c)| !c.is_empty()) {
                 table.wait_for(session, &place.spot(), path, holder_of(clashes));
             }
@@ -773,9 +810,11 @@ impl Node {
         ensure!(lock(&self.0.sessions).iter().any(|s| s.id == *session), "this session has ended");
         let mut yielded = Vec::new();
         for path in &paths {
-            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.held)
-                .into_iter()
-                .partition(|h| over && h.session != *session && clash(room, path, &h.room, &h.path) && !place.spot().apart_here(&h.branch, &h.tree));
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.held).into_iter().partition(|h| {
+                over && h.session != *session
+                    && clash(room, path, &h.room, &h.path)
+                    && !place.spot().apart_here(&h.branch, &h.tree)
+            });
             table.held = kept;
             yielded.extend(gone);
             for r in table.recent.iter().rev().filter(|r| clash(room, path, &r.room, &r.path)).take(1) {
@@ -795,7 +834,9 @@ impl Node {
                 branch: place.branch.clone(),
                 tree: place.tree.clone(),
             });
-            table.waiting.retain(|w| !(w.session == *session && w.room == *room && w.branch == place.branch && covers(path, &w.path)));
+            table
+                .waiting
+                .retain(|w| !(w.session == *session && w.room == *room && w.branch == place.branch && covers(path, &w.path)));
         }
         lock(&self.0.store).save_locks(&table.held)?;
         drop(table);
@@ -899,7 +940,9 @@ impl Node {
         table.expire();
         let mut by: Vec<Lock> = Vec::new();
         for path in &claim.paths {
-            for found in table.against(&Spot { room: &claim.room, branch: &claim.branch, tree: &None }, path, "", Some(peer.id), &peers) {
+            for found in
+                table.against(&Spot { room: &claim.room, branch: &claim.branch, tree: &None }, path, "", Some(peer.id), &peers)
+            {
                 by.push(match found {
                     Clash::Here(h) if stronger.contains(&h.session) => continue,
                     Clash::Here(h) => public(&h, &names),
@@ -919,12 +962,20 @@ impl Node {
                 });
             }
         }
-        let rival = |p: &Pending| !apart(&p.branch, &claim.branch) && p.paths.iter().any(|a| claim.paths.iter().any(|b| clash(&claim.room, b, &p.room, a)));
+        let rival = |p: &Pending| {
+            !apart(&p.branch, &claim.branch)
+                && p.paths.iter().any(|a| claim.paths.iter().any(|b| clash(&claim.room, b, &p.room, a)))
+        };
         for p in table.pending.iter().filter(|p| rival(p) && p.id < claim.id) {
             by.push(Lock {
                 id: "taking".into(),
                 room: claim.room.clone(),
-                path: p.paths.iter().find(|a| claim.paths.iter().any(|b| clash(&claim.room, b, &p.room, a))).unwrap_or(&p.paths[0]).clone(),
+                path: p
+                    .paths
+                    .iter()
+                    .find(|a| claim.paths.iter().any(|b| clash(&claim.room, b, &p.room, a)))
+                    .unwrap_or(&p.paths[0])
+                    .clone(),
                 agent: names.get(&p.session).cloned().unwrap_or_else(|| "agent".into()),
                 left_seconds: 60,
                 ..Lock::default()
@@ -938,11 +989,21 @@ impl Node {
             p.lost = true;
         }
         // Another computer may still say no, so nothing is given up until their lock is announced.
-        let giving = |h: &&Held| stronger.contains(&h.session) && !apart(&h.branch, &claim.branch) && claim.paths.iter().any(|p| clash(&claim.room, p, &h.room, &h.path));
+        let giving = |h: &&Held| {
+            stronger.contains(&h.session)
+                && !apart(&h.branch, &claim.branch)
+                && claim.paths.iter().any(|p| clash(&claim.room, p, &h.room, &h.path))
+        };
         let sessions: Vec<String> = table.held.iter().filter(giving).map(|h| h.session.clone()).collect();
         if !sessions.is_empty() {
             let until = now() + 2 * 60_000;
-            table.takeovers.push(Takeover { peer: peer.id, room: claim.room.clone(), paths: claim.paths.clone(), sessions, until });
+            table.takeovers.push(Takeover {
+                peer: peer.id,
+                room: claim.room.clone(),
+                paths: claim.paths.clone(),
+                sessions,
+                until,
+            });
         }
         table.promised.push(Promise {
             peer: peer.id,
@@ -986,7 +1047,8 @@ impl Node {
                 d.peer != peer.id || d.elsewhere || (!released && now() - d.at < 60_000)
             });
             for t in &mut fresh {
-                let same = |old: &&Theirs| old.lock.id == t.lock.id || (old.lock.room == t.lock.room && old.lock.path == t.lock.path);
+                let same =
+                    |old: &&Theirs| old.lock.id == t.lock.id || (old.lock.room == t.lock.room && old.lock.path == t.lock.path);
                 if let Some(old) = before.iter().find(same) {
                     t.key = old.key.clone();
                 }
@@ -1005,20 +1067,27 @@ impl Node {
                 table.promised.retain(|p| p.peer != peer.id || !p.paths.contains(&new.lock.path));
                 let given = |h: &Held, table: &Table| {
                     table.takeovers.iter().any(|t| {
-                        t.peer == peer.id && t.room == new.lock.room && t.paths.contains(&new.lock.path) && t.sessions.contains(&h.session)
+                        t.peer == peer.id
+                            && t.room == new.lock.room
+                            && t.paths.contains(&new.lock.path)
+                            && t.sessions.contains(&h.session)
                     })
                 };
-                let hit: Vec<Held> =
-                    table
-                        .held
-                        .iter()
-                        .filter(|h| clash(&h.room, &h.path, &new.lock.room, &new.lock.path) && !apart(&h.branch, &new.lock.branch))
-                        .cloned()
-                        .collect();
+                let hit: Vec<Held> = table
+                    .held
+                    .iter()
+                    .filter(|h| clash(&h.room, &h.path, &new.lock.room, &new.lock.path) && !apart(&h.branch, &new.lock.branch))
+                    .cloned()
+                    .collect();
                 for h in hit {
                     if given(&h, &table) {
                         table.held.retain(|other| other.id != h.id);
-                        table.wait_for(&h.session, &Spot { room: &h.room, branch: &h.branch, tree: &h.tree }, &h.path, Some((peer.id, new.until)));
+                        table.wait_for(
+                            &h.session,
+                            &Spot { room: &h.room, branch: &h.branch, tree: &h.tree },
+                            &h.path,
+                            Some((peer.id, new.until)),
+                        );
                         yielded.push((new.holder.clone(), h));
                         continue;
                     }
@@ -1081,7 +1150,10 @@ impl Node {
                     table.waiting.push(w);
                     continue;
                 }
-                if !table.against(&Spot { room: &w.room, branch: &w.branch, tree: &w.tree }, &w.path, &w.session, None, &peers).is_empty() {
+                if !table
+                    .against(&Spot { room: &w.room, branch: &w.branch, tree: &w.tree }, &w.path, &w.session, None, &peers)
+                    .is_empty()
+                {
                     table.waiting.push(w);
                     continue;
                 }
@@ -1202,9 +1274,8 @@ impl Node {
                 }
             }
         }
-        let gone = self.drop_locks(|h| {
-            h.session == place.session && h.room == place.room && paths.iter().any(|p| covers(p, &h.path))
-        })?;
+        let gone =
+            self.drop_locks(|h| h.session == place.session && h.room == place.room && paths.iter().any(|p| covers(p, &h.path)))?;
         Ok(gone.into_iter().map(|h| h.path).collect())
     }
 
@@ -1214,10 +1285,16 @@ impl Node {
         if view.here {
             let gone = self.drop_locks(|h| h.id == id)?;
             for h in gone {
-                self.tell(&h.session, match issue_of(&h.path) {
-                    Some(key) => format!("Your user took issue {} back from you. Stop working on it and say where your changes are.", issue_name(key)),
-                    None => format!("Your user released your lock on {}.", h.path),
-                });
+                self.tell(
+                    &h.session,
+                    match issue_of(&h.path) {
+                        Some(key) => format!(
+                            "Your user took issue {} back from you. Stop working on it and say where your changes are.",
+                            issue_name(key)
+                        ),
+                        None => format!("Your user released your lock on {}.", h.path),
+                    },
+                );
             }
         } else {
             {
@@ -1334,7 +1411,9 @@ impl Node {
             .map(|clash| {
                 let outranked = match &clash {
                     Clash::Here(h) => levels.get(&h.session).is_some_and(|l| *l < place.level),
-                    Clash::There { peer: id, lock, .. } => peer(*id).is_some_and(|p| self.level_here(p, &lock.agent) < place.level),
+                    Clash::There { peer: id, lock, .. } => {
+                        peer(*id).is_some_and(|p| self.level_here(p, &lock.agent) < place.level)
+                    }
                     Clash::Promised { peer: id, agent, .. } => peer(*id).is_some_and(|p| self.level_here(p, agent) < place.level),
                     Clash::Taking { .. } => false,
                 };
