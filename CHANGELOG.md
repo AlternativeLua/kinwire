@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+### Fixes
+- Going past another computer’s lock no longer says that the lock is gone when you choose it in the very moment it is announced.
+
 ## 0.4.0
 
 ### Features

@@ -1092,10 +1092,12 @@ impl Node {
                 d.until = d.until.min(now() + 10_000);
             }
             for t in &mut fresh {
-                let same =
-                    |old: &&Theirs| old.lock.id == t.lock.id || (old.lock.room == t.lock.room && old.lock.path == t.lock.path);
-                if let Some(old) = before.iter().find(same) {
-                    t.key = old.key.clone();
+                let same = |room: &str, path: &str| room == t.lock.room && path == t.lock.path;
+                // It stays the same lock for whoever is just looking at it, also if it was only known from a refusal until now.
+                let listed = before.iter().find(|old| old.lock.id == t.lock.id || same(&old.lock.room, &old.lock.path));
+                let refused = || table.denied.iter().find(|d| d.peer == peer.id && same(&d.room, &d.path)).map(|d| d.key.clone());
+                if let Some(key) = listed.map(|old| old.key.clone()).or_else(refused) {
+                    t.key = key;
                 }
             }
             for old in &before {
