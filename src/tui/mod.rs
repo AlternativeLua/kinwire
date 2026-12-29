@@ -13,13 +13,15 @@ use crate::node::{Letter, Overview};
 use crate::runs::{self, Plan, Planned, Report};
 use crate::short;
 use crate::store::Forget;
-use crate::wire::{Credit, HUMAN, Invite, Level, now};
+use crate::wire::{Credit, HUMAN, Invite, Level, Page, Piece, now};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event as Input, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use serde_json::Value;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -143,6 +145,12 @@ pub enum Act {
     },
     Forget(Forget),
     Remote(bool),
+    /// A part of a session: before `at` when `back`, and else what came after it.
+    Session {
+        address: String,
+        at: Option<u64>,
+        back: bool,
+    },
     /// Asks GitHub about the projects in these rooms.
     Issues(Vec<(String, PathBuf)>),
     Browse(String),
@@ -183,6 +191,11 @@ pub enum Event {
     Github(Credit),
     Letter(Box<Letter>),
     Issues(Vec<(String, Result<Issues, String>)>),
+    Page {
+        address: String,
+        back: bool,
+        page: Result<Page, String>,
+    },
     /// Whether new Claude Code sessions connect to Remote Control.
     Remote(Result<Option<bool>, String>),
     /// An answer to work the person waits for, with the number it was started under.
@@ -263,6 +276,9 @@ pub enum Form {
 #[derive(Debug, Clone)]
 pub enum Choice {
     Close,
+    /// Shows one room only, or everything.
+    Filter(Option<String>),
+    View(String),
     Write(String),
     Do(Act),
     Open(Box<Layer>),
@@ -276,6 +292,8 @@ pub enum Layer {
         title: String,
         text: String,
     },
+    /// The conversation in `App::session`, on the whole screen.
+    Session,
     /// Everything about one agent. Drawn from the newest data, so it goes on changing while it is open.
     Agent {
         address: String,
@@ -340,8 +358,118 @@ struct Draft {
     sent: Option<u64>,
 }
 
+/// What a click does at some place on the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hit {
+    Tab(Tab),
+    Row(Row),
+    /// A choice in a dialog, or a field of a form.
+    Item(usize),
+    /// The tick under a message.
+    Tick,
+    /// As if this key was pressed.
+    Key(KeyCode),
+    /// Inside a dialog, where nothing happens.
+    Nothing,
+}
+
+/// A session that is being read.
+pub struct Reader {
+    pub address: String,
+    pub pieces: Vec<Piece>,
+    start: u64,
+    end: u64,
+    /// Results in full, and not only how they begin.
+    pub whole: bool,
+    /// Asked for a part that is not here yet.
+    asked: bool,
+    looked: Instant,
+    pub loaded: bool,
+    pub problem: String,
+    /// Lines between the end and what is in sight. What is drawn also sets how far that can go.
+    pub up: Cell<usize>,
+    pub total: Cell<usize>,
+    pub height: Cell<usize>,
+    /// Something came in below while the person reads further up, so the place has to be kept.
+    pub keep: Cell<bool>,
+    /// The lines as they were drawn last, for this width.
+    pub lines: RefCell<Option<(usize, Vec<view::Row2>)>>,
+}
+
+impl Reader {
+    fn new(address: String) -> Self {
+        Self {
+            address,
+            pieces: Vec::new(),
+            start: 0,
+            end: 0,
+            whole: false,
+            asked: true,
+            looked: Instant::now(),
+            loaded: false,
+            problem: String::new(),
+            up: Cell::new(0),
+            total: Cell::new(0),
+            height: Cell::new(0),
+            keep: Cell::new(false),
+            lines: RefCell::new(None),
+        }
+    }
+
+    pub fn from_start(&self) -> bool {
+        self.loaded && self.start == 0
+    }
+
+    fn scroll(&self, by: isize) {
+        let most = self.total.get().saturating_sub(self.height.get());
+        self.up.set(self.up.get().saturating_add_signed(by).min(most));
+    }
+
+    /// What to ask for next: more from before when the top is in sight, and else what is new.
+    fn next(&mut self) -> Option<Act> {
+        if self.asked || !self.loaded {
+            return None;
+        }
+        let top = self.up.get() + self.height.get() >= self.total.get();
+        let back = top && self.start > 0;
+        if !back && self.looked.elapsed() < REFRESH {
+            return None;
+        }
+        self.looked = Instant::now();
+        self.asked = true;
+        Some(Act::Session { address: self.address.clone(), at: Some(if back { self.start } else { self.end }), back })
+    }
+
+    fn add(&mut self, back: bool, page: Page) {
+        self.asked = false;
+        self.problem.clear();
+        if !self.loaded || (!back && page.start != self.end) {
+            // The first part, or the file has begun anew.
+            (self.start, self.end, self.pieces) = (page.start, page.end, page.pieces);
+            self.loaded = true;
+        } else if back {
+            self.start = page.start;
+            self.pieces.splice(0..0, page.pieces);
+        } else {
+            self.end = page.end;
+            if page.pieces.is_empty() {
+                return;
+            }
+            self.keep.set(self.up.get() > 0);
+            self.pieces.extend(page.pieces);
+        }
+        *self.lines.borrow_mut() = None;
+    }
+}
+
 pub struct App {
+    /// What is shown: everything, or what belongs to the chosen room.
     pub data: Option<Overview>,
+    all: Option<Overview>,
+    pub room: Option<String>,
+    pub session: Option<Reader>,
+    /// Where on the screen a click does what, as it was drawn last.
+    pub hits: RefCell<Vec<(ratatui::layout::Rect, Hit)>>,
     pub problem: Option<String>,
     pub tab: Tab,
     pub row: [Option<Row>; 5],
@@ -370,6 +498,10 @@ impl App {
     pub fn new() -> Self {
         Self {
             data: None,
+            all: None,
+            room: None,
+            session: None,
+            hits: RefCell::default(),
             problem: None,
             tab: Tab::Overview,
             row: [const { None }; 5],
@@ -436,13 +568,136 @@ impl App {
         }
     }
 
+    /// The rooms here, or only the chosen one.
+    pub fn rooms_shown(&self) -> Vec<String> {
+        let rooms = self.all.iter().flat_map(|d| &d.rooms).map(|(name, _)| name.clone());
+        rooms.filter(|name| self.room.as_ref().is_none_or(|room| room == name)).collect()
+    }
+
+    /// Every room there is something of, for choosing one.
+    pub fn every_room(&self) -> Vec<String> {
+        let Some(d) = &self.all else { return Vec::new() };
+        let mut rooms: Vec<String> = d.rooms.iter().map(|(name, _)| name.clone()).collect();
+        rooms.extend(d.agents.iter().filter_map(|a| a.agent.room.clone()));
+        rooms.extend(d.runs.iter().map(|v| v.run.room.clone()));
+        rooms.sort();
+        rooms.dedup();
+        rooms
+    }
+
+    fn filter(&mut self) {
+        let Some(mut d) = self.all.clone() else { return };
+        // Settings are about the whole computer.
+        if let Some(room) = self.room.as_ref().filter(|_| self.tab != Tab::Settings) {
+            let here = |r: &Option<String>| r.as_ref() == Some(room);
+            d.agents.retain(|a| here(&a.agent.room));
+            d.locks.retain(|l| l.room == *room);
+            d.claims.retain(|l| l.room == *room);
+            d.runs.retain(|v| v.run.room == *room);
+            d.peers.retain(|p| p.mine || p.rooms.contains(room));
+            let known: Vec<&str> = d.agents.iter().map(|a| a.address.as_str()).collect();
+            // Between a person's own computers, a message names no room.
+            d.letters
+                .retain(|l| here(&l.room) || (l.room.is_none() && [&l.from, &l.to].iter().any(|a| known.contains(&a.as_str()))));
+        }
+        self.data = Some(d);
+        self.settle();
+    }
+
+    fn filter_menu(&self) -> Layer {
+        let rooms = self.every_room();
+        if rooms.is_empty() {
+            return Layer::Note {
+                title: "Show one room".into(),
+                text: "There is no room yet. Link a project folder first, under Settings.".into(),
+            };
+        }
+        let at = self.room.as_ref().and_then(|room| rooms.iter().position(|r| r == room)).map_or(0, |at| at + 1);
+        let mut items = vec![("All rooms".to_string(), Choice::Filter(None))];
+        items.extend(rooms.into_iter().map(|room| (format!("#{room}"), Choice::Filter(Some(room)))));
+        Layer::Menu { title: "Show".into(), text: String::new(), items, at, chosen: Some(at) }
+    }
+
+    fn view_session(&mut self, address: String) -> Vec<Act> {
+        self.layers.clear();
+        self.layers.push(Layer::Session);
+        self.session = Some(Reader::new(address.clone()));
+        vec![Act::Session { address, at: None, back: true }]
+    }
+
+    /// Whether the person can read this session: it is on this computer, or on another one of theirs.
+    pub fn readable(&self, address: &str) -> bool {
+        let Some((d, (_, computer))) = self.all.as_ref().zip(address.split_once('@')) else { return false };
+        computer == d.device || d.peers.iter().any(|p| p.name == computer && p.readable)
+    }
+
+    fn mouse(&mut self, m: MouseEvent) -> Vec<Act> {
+        let press = |app: &mut Self, code: KeyCode| app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        let wheel = match m.kind {
+            MouseEventKind::ScrollUp => Some(KeyCode::Up),
+            MouseEventKind::ScrollDown => Some(KeyCode::Down),
+            MouseEventKind::Down(MouseButton::Left) => None,
+            _ => return Vec::new(),
+        };
+        if let Some(code) = wheel {
+            let times = if matches!(self.layers.last(), Some(Layer::Session | Layer::Reading { .. })) { 3 } else { 1 };
+            // In a form the wheel would go from field to field, which nobody means.
+            if matches!(self.layers.last(), Some(Layer::Ask { .. } | Layer::Write { .. })) {
+                return Vec::new();
+            }
+            return (0..times).flat_map(|_| press(self, code)).collect();
+        }
+        let at = ratatui::layout::Position::new(m.column, m.row);
+        let hit = self.hits.borrow().iter().rev().find(|(area, _)| area.contains(at)).map(|(_, hit)| hit.clone());
+        match hit {
+            // Beside a dialog.
+            None if !self.layers.is_empty() && !matches!(self.layers.last(), Some(Layer::Session)) => press(self, KeyCode::Esc),
+            None | Some(Hit::Nothing) => Vec::new(),
+            Some(Hit::Key(code)) => press(self, code),
+            Some(Hit::Tab(tab)) => {
+                self.go(tab);
+                Vec::new()
+            }
+            // The first click chooses, the next one opens.
+            Some(Hit::Row(row)) if self.selected() == Some(&row) => press(self, KeyCode::Enter),
+            Some(Hit::Row(row)) => {
+                let tab = self.tab as usize;
+                self.row[tab] = Some(row);
+                self.settle();
+                Vec::new()
+            }
+            Some(Hit::Tick) => {
+                if let Some(Layer::Write { on_tick, urgent, sent: None, .. }) = self.layers.last_mut() {
+                    (*on_tick, *urgent) = (true, !*urgent);
+                }
+                Vec::new()
+            }
+            Some(Hit::Item(n)) => match self.layers.last_mut() {
+                Some(Layer::Ask { at, .. }) => {
+                    *at = n;
+                    Vec::new()
+                }
+                Some(Layer::Rooms { items, at, .. }) => {
+                    *at = n;
+                    let code = if n < items.len() { KeyCode::Char(' ') } else { KeyCode::Enter };
+                    press(self, code)
+                }
+                Some(Layer::Menu { at, .. } | Layer::Agent { at, .. }) => {
+                    *at = n;
+                    press(self, KeyCode::Enter)
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+
     /// Room by room: first what someone is on, then what is free.
     pub fn issue_lines(&self) -> Vec<IssueLine> {
         let Some(d) = &self.data else { return Vec::new() };
         let mut lines = Vec::new();
-        for (room, _) in &d.rooms {
-            let list = self.issues.get(room).and_then(|r| r.as_ref().ok()).map(|i| i.list.as_slice()).unwrap_or_default();
-            let mut claims: Vec<&LockView> = d.claims.iter().filter(|c| c.room == *room).collect();
+        for room in self.rooms_shown() {
+            let list = self.issues.get(&room).and_then(|r| r.as_ref().ok()).map(|i| i.list.as_slice()).unwrap_or_default();
+            let mut claims: Vec<&LockView> = d.claims.iter().filter(|c| c.room == room).collect();
             claims.sort_by_key(|c| (c.path.len(), c.path.clone(), c.holder.clone()));
             for (at, claim) in claims.iter().enumerate() {
                 let issue = list.iter().find(|i| i.number.to_string() == claim.path);
@@ -500,7 +755,7 @@ impl App {
 
     /// Whether something waits for the person here.
     pub fn news(&self) -> bool {
-        self.data.iter().flat_map(|d| &d.letters).any(|l| l.to_human && l.read_at == 0)
+        self.all.iter().flat_map(|d| &d.letters).any(|l| l.to_human && l.read_at == 0)
     }
 
     fn write_to(&mut self, to: &str, shown: &str, reply: Option<String>) {
@@ -566,6 +821,10 @@ impl App {
     /// At most one of the acts is one to wait for.
     pub fn on(&mut self, event: Event) -> Vec<Act> {
         let mut acts = self.handle(event);
+        // Only while someone reads it.
+        if matches!(self.layers.last(), Some(Layer::Session)) {
+            acts.extend(self.session.as_mut().and_then(Reader::next));
+        }
         // GitHub is only asked while someone looks at the page.
         if self.tab == Tab::Issues
             && let Some(d) = &self.data
@@ -634,6 +893,7 @@ impl App {
                     field.insert_kept(&text.replace("\r\n", "\n").replace('\r', "\n"), |c| c == '\n' || !c.is_control());
                 }
             }
+            Event::Input(Input::Mouse(m)) => return self.mouse(m),
             Event::Input(_) => {}
             Event::Data(Ok(data)) => {
                 self.problem = None;
@@ -697,6 +957,14 @@ impl App {
                     at: 0,
                 });
             }
+            Event::Page { address, back, page } => {
+                if let Some(reader) = self.session.as_mut().filter(|r| r.address == address) {
+                    match page {
+                        Ok(page) => reader.add(back, page),
+                        Err(problem) => (reader.problem, reader.asked) = (problem, false),
+                    }
+                }
+            }
             Event::Remote(remote) => self.remote = remote,
             Event::Issues(all) => {
                 self.issues = all.into_iter().collect();
@@ -720,8 +988,11 @@ impl App {
             self.welcomed = true;
             self.layers.push(welcome());
         }
-        self.data = Some(data);
-        self.settle();
+        self.all = Some(data);
+        if self.room.as_ref().is_some_and(|room| !self.every_room().contains(room)) {
+            self.room = None;
+        }
+        self.filter();
     }
 
     fn key(&mut self, key: KeyEvent) -> Vec<Act> {
@@ -755,6 +1026,15 @@ impl App {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.leave(),
             KeyCode::Char('?') => self.layers.push(Layer::Help),
+            KeyCode::Char('f') if self.data.is_some() => self.layers.push(self.filter_menu()),
+            KeyCode::Char('v') => {
+                if let Some(Row::Agent(address)) = self.selected().cloned() {
+                    if self.readable(&address) {
+                        return self.view_session(address);
+                    }
+                    self.say(false, "conversations are only shown on their owner’s computers, with Kinwire 0.6 or later on both");
+                }
+            }
             KeyCode::Char('1') => self.go(Tab::Overview),
             KeyCode::Char('2') => self.go(Tab::Issues),
             KeyCode::Char('3') => self.go(Tab::Tests),
@@ -807,6 +1087,7 @@ impl App {
 
     fn go(&mut self, tab: Tab) {
         self.tab = tab;
+        self.filter();
         self.settle();
     }
 
@@ -913,6 +1194,9 @@ impl App {
             Some(Row::Agent(address)) => {
                 let Some(a) = d.agents.iter().find(|a| a.address == *address) else { return Vec::new() };
                 let mut items = vec![("Write to it".to_string(), Choice::Write(address.clone()))];
+                if self.readable(address) {
+                    items.insert(0, ("Read the whole session".into(), Choice::View(address.clone())));
+                }
                 if address.ends_with(&format!("@{}", d.device)) {
                     items.push((
                         "Choose how much say it has".into(),
@@ -1168,6 +1452,30 @@ impl App {
         Vec::new()
     }
 
+    fn reader_key(&mut self, key: KeyEvent) -> Vec<Act> {
+        let Some(reader) = &mut self.session else { return Vec::new() };
+        let page = reader.height.get().saturating_sub(2).max(1) as isize;
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => reader.scroll(1),
+            KeyCode::Down | KeyCode::Char('j') => reader.scroll(-1),
+            KeyCode::PageUp => reader.scroll(page),
+            KeyCode::PageDown | KeyCode::Char(' ') => reader.scroll(-page),
+            KeyCode::Home | KeyCode::Char('g') => reader.scroll(isize::MAX),
+            KeyCode::End | KeyCode::Char('G') => reader.up.set(0),
+            KeyCode::Char('e') => {
+                reader.whole = !reader.whole;
+                *reader.lines.get_mut() = None;
+            }
+            KeyCode::Char('m') => {
+                let address = reader.address.clone();
+                self.write_to(&address, &address, None);
+            }
+            KeyCode::Char('q') => drop(self.layers.pop()),
+            _ => {}
+        }
+        Vec::new()
+    }
+
     fn layer_key(&mut self, key: KeyEvent) -> Vec<Act> {
         if key.code == KeyCode::Esc {
             match self.layers.pop() {
@@ -1184,8 +1492,12 @@ impl App {
             }
             return Vec::new();
         }
+        if matches!(self.layers.last(), Some(Layer::Session)) {
+            return self.reader_key(key);
+        }
         let Some(top) = self.layers.last_mut() else { return Vec::new() };
         match top {
+            Layer::Session => {}
             Layer::Help | Layer::Note { .. } | Layer::Paired { .. } => {
                 if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ' | 'q' | '?')) {
                     self.layers.pop();
@@ -1213,6 +1525,12 @@ impl App {
                 KeyCode::Char('q') => drop(self.layers.pop()),
                 KeyCode::Enter | KeyCode::Char(' ') => match items[*at].1.clone() {
                     Choice::Close => drop(self.layers.pop()),
+                    Choice::Filter(room) => {
+                        self.layers.pop();
+                        self.room = room;
+                        self.filter();
+                    }
+                    Choice::View(address) => return self.view_session(address),
                     Choice::Write(to) => {
                         self.layers.clear();
                         let shown = self.data.as_ref().map_or(to.clone(), |d| view::name_of(d, &to));
@@ -1766,6 +2084,11 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             }
             Ok(Event::Issues(asking.join_all().await))
         }
+        Act::Session { address, at, back } => {
+            let request = Request::Session { address: address.clone(), at, back };
+            let page = ipc::call(home, &request).await.map_err(|error| format!("{error:#}"));
+            Ok(Event::Page { address, back, page })
+        }
         Act::Remote(on) => {
             claude::set_remote(&claude::settings_file()?, on)?;
             done(match on {
@@ -1840,10 +2163,23 @@ fn fetch(home: &Home, tx: &UnboundedSender<Event>) {
 pub async fn open(home: Home) -> Result<()> {
     let (tx, mut rx) = unbounded_channel();
     let mut terminal = ratatui::try_init().context("this needs a real terminal; try: kinwire status")?;
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let keys = tx.clone();
     // Reading keys blocks, so it has a thread of its own, which ends with the program.
-    std::thread::spawn(move || while event::read().is_ok_and(|input| keys.send(Event::Input(input)).is_ok()) {});
+    std::thread::spawn(move || {
+        while let Ok(input) = event::read() {
+            // Only moving the mouse changes nothing, and there is a lot of that.
+            let moved = matches!(&input, Input::Mouse(m) if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)));
+            if !moved && keys.send(Event::Input(input)).is_err() {
+                break;
+            }
+        }
+    });
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+        usual(info);
+    }));
     let mut app = App::new();
     // Quitting must not leave a change half done, such as a restart.
     let mut finishing = tokio::task::JoinSet::new();
@@ -1871,7 +2207,7 @@ pub async fn open(home: Home) -> Result<()> {
             }
         };
         let Some(event) = event else { break Ok(()) };
-        let changed = matches!(event, Event::Answer(..));
+        let changed = matches!(&event, Event::Answer(_, inner) if !matches!(**inner, Event::Page { .. }));
         fetching &= !matches!(event, Event::Data(_));
         for act in app.on(event) {
             let (home, tx, ticket) = (home.clone(), tx.clone(), app.ticket(&act));
@@ -1884,6 +2220,7 @@ pub async fn open(home: Home) -> Result<()> {
                     | Act::Read(_)
                     | Act::Issues(_)
                     | Act::Browse(_)
+                    | Act::Session { .. }
             );
             let work = async move {
                 let event = perform(&home, act).await.unwrap_or_else(|error| Event::Done(Err(error)));
@@ -1899,7 +2236,7 @@ pub async fn open(home: Home) -> Result<()> {
             fetch(&home, &tx);
         }
     };
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     let _ = tokio::time::timeout(Duration::from_secs(15), async { while finishing.join_next().await.is_some() {} }).await;
     result

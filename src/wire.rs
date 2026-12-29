@@ -9,8 +9,9 @@ pub const MAIN: &[u8] = b"kinwire/1";
 pub const PAIR: &[u8] = b"kinwire/pair/1";
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
-/// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs.
-pub const SPEAKS: u32 = 4;
+/// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs, 5 shows
+/// sessions to other computers of the same person.
+pub const SPEAKS: u32 = 5;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
 const CODE_PREFIX: &str = "kinwire-";
@@ -56,6 +57,12 @@ pub enum Frame {
         note: Option<String>,
         commit: Option<String>,
     },
+    /// A part of what was said in a session. Only answered to another computer of the same person, and only from 5 on.
+    Session {
+        agent: String,
+        at: Option<u64>,
+        back: bool,
+    },
     Ping,
 }
 
@@ -80,6 +87,22 @@ pub enum Answer {
     Quiet {
         minutes: u32,
     },
+    Page(Page),
+}
+
+/// A part of a session, from `start` to `end` in its file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Page {
+    pub start: u64,
+    pub end: u64,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Piece {
+    /// `you`, `claude`, `tool`, `result`, `failed`, `other` or `summary`.
+    pub who: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

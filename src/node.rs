@@ -84,6 +84,8 @@ pub(crate) struct Session {
     /// What it says it waits for, and since when.
     pub waits_for: Option<(String, i64)>,
     pub last_file: Option<String>,
+    /// Where Claude Code writes the conversation down.
+    pub transcript: Option<PathBuf>,
     /// As it was last worked out, and since when it has been so.
     pub status: (Status, i64),
     /// Kinwire's own news for this session, such as a file that is free again.
@@ -320,7 +322,7 @@ async fn hear_outcomes(
             }
             Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
             Answer::Refused { reason } => (false, format!("refused: {reason}")),
-            Answer::Held { .. } => (false, "refused".into()),
+            Answer::Held { .. } | Answer::Page(_) => (false, "refused".into()),
             Answer::Quiet { minutes } => (true, held(minutes)),
         };
     }
@@ -523,6 +525,7 @@ impl Node {
                     sign: now(),
                     waits_for: None,
                     last_file: None,
+                    transcript: None,
                     status: (Status::default(), now()),
                     notices: Vec::new(),
                     wake,

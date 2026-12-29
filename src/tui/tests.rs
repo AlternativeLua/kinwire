@@ -12,6 +12,7 @@ fn peer(name: &str, person: &str, mine: bool, online: bool) -> PeerStatus {
         name: name.into(),
         person: person.into(),
         mine,
+        readable: mine && online,
         rooms: if mine { vec![] } else { vec!["game".into()] },
         trust: mine.then_some(Level::Lead),
         paused: false,
@@ -154,7 +155,7 @@ fn write(app: &mut App, text: &str) {
     app.on(Event::Input(Input::Paste(text.into())));
 }
 
-use KeyCode::{BackTab, Char, Down, Enter, Esc, Right, Tab as TabKey};
+use KeyCode::{BackTab, Char, Down, Enter, Esc, Home, Right, Tab as TabKey};
 
 #[test]
 fn the_overview_shows_everything_at_once() {
@@ -1132,7 +1133,7 @@ fn the_chosen_agent_is_shown_live() {
     press(&mut app, &[Enter]);
     for (width, height) in [(130, 40), (80, 34)] {
         let text = screen(&app, width, height);
-        for part in ["Waited for src/net.rs (net@arch)", "9 min", "Host a match (Release 0.4)", "› Write to it"] {
+        for part in ["Waited for src/net.rs (net@arch)", "9 min", "Host a match (Release 0.4)", "› Read the whole session"] {
             assert!(text.contains(part), "{part}\n{text}");
         }
         let at: Vec<_> = ["● At work", "#42 Menu", "Waited for"]
@@ -1150,7 +1151,7 @@ fn the_chosen_agent_is_shown_live() {
     assert!(
         text.contains("● Waiting since just now")
             && text.contains("its user to allow something")
-            && text.contains("› Choose how much say")
+            && text.contains("› Write to it")
     );
     data.agents.remove(0);
     app.on(Event::Data(Ok(Box::new(data))));
@@ -1170,4 +1171,144 @@ fn remote_control_asks_before_it_goes_on() {
     app.on(Event::Remote(Ok(Some(true))));
     assert!(screen(&app, 100, 46).contains("On for new sessions"));
     assert!(matches!(press(&mut app, &[Enter])[..], [Act::Remote(false)]));
+}
+
+fn click(app: &mut App, size: (u16, u16), what: &str) -> Vec<Act> {
+    let text = screen(app, size.0, size.1);
+    let (y, line) = text.lines().enumerate().find(|(_, l)| l.contains(what)).unwrap_or_else(|| panic!("no {what}:\n{text}"));
+    let x = line[..line.find(what).unwrap()].chars().count();
+    mouse(app, MouseEventKind::Down(MouseButton::Left), x as u16, y as u16)
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) -> Vec<Act> {
+    app.on(Event::Input(Input::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE })))
+}
+
+#[test]
+fn everything_can_be_done_with_the_mouse() {
+    let size = (130, 40);
+    let mut app = app(busy_room());
+    click(&mut app, size, "Settings");
+    assert_eq!(app.tab, Tab::Settings);
+    click(&mut app, size, "Overview");
+    click(&mut app, size, "net  ");
+    assert_eq!(app.selected(), Some(&Row::Agent("net@arch".into())));
+    assert!(app.layers.is_empty(), "the first click only chooses");
+    click(&mut app, size, "net  ");
+    assert!(matches!(app.layers.last(), Some(Layer::Agent { .. })));
+    click(&mut app, size, "─ net@arch ─");
+    let depth = app.layers.len();
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 1, 1);
+    assert_eq!((depth, app.layers.len()), (1, 0), "a click beside it closes it, one inside does not");
+
+    // Buttons at the bottom, choices, ticks and fields.
+    click(&mut app, size, "a Add computer");
+    click(&mut app, size, "Someone else");
+    click(&mut app, size, "[ ] #site");
+    assert!(screen(&app, size.0, size.1).contains("[x] #site"));
+    assert!(matches!(&click(&mut app, size, "enter Continue")[..], [Act::Invite { mine: false, rooms }] if rooms == &["site"]));
+    app.layers = vec![welcome()];
+    let text = screen(&app, size.0, size.1);
+    let y = text.lines().position(|l| l.contains("Your name")).unwrap() as u16 + 1;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 60, y);
+    write(&mut app, "Ann");
+    assert!(matches!(app.layers.last(), Some(Layer::Ask { at: 1, .. })));
+    mouse(&mut app, MouseEventKind::ScrollUp, 60, y);
+    assert!(matches!(app.layers.last(), Some(Layer::Ask { at: 1, .. })), "the wheel does not leave a field");
+
+    app.layers.clear();
+    app.go(Tab::Messages);
+    let first = app.selected().cloned();
+    mouse(&mut app, MouseEventKind::ScrollDown, 10, 10);
+    assert_ne!(app.selected().cloned(), first);
+    // A click where nothing is does nothing, and a window without a drawing has nothing to click.
+    assert!(mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 129, 39).is_empty() && app.layers.is_empty());
+}
+
+#[test]
+fn one_room_can_be_shown_alone() {
+    let size = (130, 40);
+    let mut app = app(busy_room());
+    app.on(github());
+    assert!(screen(&app, 130, 40).contains("All rooms"));
+    click(&mut app, size, "All rooms");
+    press(&mut app, &[Down, Down, Enter]);
+    let text = screen(&app, 130, 40);
+    assert!(text.contains("web") && !text.contains("net@arch") && !text.contains("src/net/mod.rs"), "{text}");
+    assert!(!text.contains("arch  "), "a person who does not share the room");
+    app.go(Tab::Tests);
+    assert!(screen(&app, 130, 40).contains("No test runs yet"));
+    app.go(Tab::Issues);
+    assert!(app.issue_lines().is_empty() && !screen(&app, 130, 40).contains("#game"));
+    app.go(Tab::Settings);
+    assert!(screen(&app, 130, 46).contains("#game"), "settings are about everything");
+    press(&mut app, &[Char('f'), KeyCode::Up, Enter]);
+    app.go(Tab::Overview);
+    assert_eq!(app.room.as_deref(), Some("game"));
+    // It stays while new data comes, and goes when the room does.
+    app.on(Event::Data(Ok(Box::new(busy_room()))));
+    assert!(!app.rows().contains(&Row::Agent("web@mac".into())) && app.rows().contains(&Row::Agent("api@mac".into())));
+    let mut other = busy_room();
+    (other.rooms, other.runs) = (vec![("site".into(), "/work/site".into())], vec![]);
+    other.agents.retain(|a| a.agent.room.as_deref() == Some("site"));
+    app.on(Event::Data(Ok(Box::new(other))));
+    assert_eq!(app.room, None);
+}
+
+#[test]
+fn a_whole_session_can_be_read() {
+    let piece = |who: &str, text: &str| Piece { who: who.into(), text: text.into() };
+    let page =
+        |start, end, pieces| Event::Page { address: "api@mac".into(), back: start < 500, page: Ok(Page { start, end, pieces }) };
+    let mut app = app(busy_room());
+    select(&mut app, Row::Agent("net@arch".into()));
+    assert!(press(&mut app, &[Char('v')]).is_empty() && app.layers.is_empty(), "not another person's");
+    select(&mut app, Row::Agent("api@mac".into()));
+    let asked = press(&mut app, &[Enter, Enter]);
+    assert!(matches!(&asked[..], [Act::Session { address, at: None, back: true }] if address == "api@mac"), "{asked:?}");
+    assert!(screen(&app, 100, 30).contains("Opening"));
+    let long: String = (0..40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let more = app.on(Event::Page {
+        address: "api@mac".into(),
+        back: true,
+        page: Ok(Page {
+            start: 300,
+            end: 900,
+            pieces: vec![
+                piece("you", "Fix the menu"),
+                piece("tool", "Bash  cargo test"),
+                piece("result", &long),
+                piece("claude", "Done, it works."),
+            ],
+        }),
+    });
+    let text = screen(&app, 100, 30);
+    for part in ["api@mac", "› Fix the menu", "● Bash  cargo test", "line 3", "… 36 more lines", "Done, it works."] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    assert!(!text.contains("line 5"));
+    // Everything is in sight, so what came before is asked for, but only once.
+    assert!(matches!(&more[..], [Act::Session { at: Some(300), back: true, .. }]), "{more:?}");
+    assert!(press(&mut app, &[Char('e')]).is_empty());
+    app.on(page(0, 300, vec![piece("you", "The very beginning")]));
+    assert!(screen(&app, 100, 30).contains("Done, it works.") && !screen(&app, 100, 30).contains("very beginning"));
+    press(&mut app, &[Home]);
+    let text = screen(&app, 100, 30);
+    assert!(text.contains("The very beginning") && text.contains("Beginning"), "{text}");
+    // New text does not move what is being read.
+    app.on(page(900, 950, vec![piece("claude", "And one more thing.")]));
+    assert!(screen(&app, 100, 30).contains("The very beginning"));
+    press(&mut app, &[KeyCode::End]);
+    assert!(screen(&app, 100, 30).contains("And one more thing.") && screen(&app, 100, 30).contains("Live"));
+    mouse(&mut app, MouseEventKind::ScrollUp, 10, 10);
+    assert!(screen(&app, 100, 30).contains("3 lines further down"));
+    press(&mut app, &[Char('m')]);
+    assert!(screen(&app, 100, 30).contains("To api@mac"));
+    press(&mut app, &[Esc]);
+    assert!(matches!(app.layers.last(), Some(Layer::Session)));
+    for (width, height) in [(1, 1), (20, 6), (60, 12)] {
+        screen(&app, width, height);
+    }
+    click(&mut app, (100, 30), "esc Back");
+    assert!(app.layers.is_empty());
 }

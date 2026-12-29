@@ -82,6 +82,15 @@ pub enum Request {
         caller: Caller,
         turn: Turn,
     },
+    WrittenIn {
+        caller: Caller,
+        path: PathBuf,
+    },
+    Session {
+        address: String,
+        at: Option<u64>,
+        back: bool,
+    },
     Status,
     Configure {
         key: String,
@@ -239,6 +248,8 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Announce { caller, working_on, files, name, waiting_for } => {
             json(node.announce(&caller, working_on, files, name, waiting_for)?)
         }
+        Request::WrittenIn { caller, path } => json(node.written_in(&caller, path)?),
+        Request::Session { address, at, back } => json(node.session_page(&address, at, back).await?),
         Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),
         Request::Status => json(Status {
             version: env!("CARGO_PKG_VERSION").into(),

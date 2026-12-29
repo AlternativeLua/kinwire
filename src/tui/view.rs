@@ -1,13 +1,15 @@
-use super::{App, Field, Layer, Row, Set, Tab};
+use super::{App, Field, Hit, Layer, Reader, Row, Set, Tab};
 use crate::locks::issue_name;
 use crate::node::{Letter, Overview, Seen, Settings, held_until};
 use crate::runs::{self, Standing};
 use crate::wire::{Level, now};
 use ratatui::Frame;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use std::cell::RefCell;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Where all text begins. What marks a line hangs in this margin, so it never moves the text.
@@ -21,11 +23,17 @@ const VALUE: usize = 26;
 
 /// The terminal's own colours, so it fits light and dark themes alike. The accent is for focus only.
 #[derive(Clone, Copy)]
-struct Look {
+struct Look<'a> {
     color: bool,
+    hits: &'a RefCell<Vec<(Rect, Hit)>>,
 }
 
-impl Look {
+impl Look<'_> {
+    /// A click there does this.
+    fn hit(self, area: Rect, hit: Hit) {
+        self.hits.borrow_mut().push((area, hit));
+    }
+
     fn tint(self, color: Color) -> Style {
         if self.color { Style::new().fg(color) } else { Style::new() }
     }
@@ -255,7 +263,8 @@ fn network_name(mode: &str) -> String {
 }
 
 pub fn draw(app: &App, frame: &mut Frame) {
-    let look = Look { color: app.color };
+    let look = Look { color: app.color, hits: &app.hits };
+    app.hits.borrow_mut().clear();
     let full = frame.area();
     let edge = u16::from(full.height >= 24);
     let area = full.inner(Margin::new(EDGE, edge));
@@ -269,8 +278,12 @@ pub fn draw(app: &App, frame: &mut Frame) {
         Constraint::Length(1),
     ])
     .areas(area);
-    header(app, look, frame, head);
-    match &app.data {
+    let reading = app.session.as_ref().filter(|_| app.layers.iter().any(|l| matches!(l, Layer::Session)));
+    match reading {
+        Some(reader) => session(reader, look, frame, head, body),
+        None => header(app, look, frame, head),
+    }
+    match app.data.as_ref().filter(|_| reading.is_none()) {
         Some(data) => match app.tab {
             Tab::Overview => overview(app, data, look, frame, body, part),
             Tab::Issues => issues(app, data, look, frame, body),
@@ -278,7 +291,9 @@ pub fn draw(app: &App, frame: &mut Frame) {
             Tab::Messages => messages(app, data, look, frame, body),
             Tab::Settings => settings(app, data, look, frame, body),
         },
-        None if app.problem.is_none() => frame.render_widget(quiet("Connecting to the background program…"), body),
+        None if app.problem.is_none() && reading.is_none() => {
+            frame.render_widget(quiet("Connecting to the background program…"), body)
+        }
         None => {}
     }
     let status = Rect { y: status.y + status.height.saturating_sub(1), height: status.height.min(1), ..status };
@@ -293,13 +308,126 @@ pub fn draw(app: &App, frame: &mut Frame) {
         hang(mark, frame, status);
         frame.render_widget(plain(fit(&text, status.width as usize)), status);
     }
-    frame.render_widget(keys(hints(app), foot.width as usize), foot);
-    if let Some(layer) = app.layers.last() {
+    if let Some(layer) = app.layers.last().filter(|l| !matches!(l, Layer::Session)) {
+        app.hits.borrow_mut().clear();
         for part in [head, body, status] {
             let part = Rect { x: full.x, width: full.width, ..part };
             frame.buffer_mut().set_style(part, QUIET);
         }
         dialog(layer, app, look, frame);
+    }
+    key_hints(app, look, frame, foot);
+}
+
+/// The keys at the bottom, which can be clicked as well.
+fn key_hints(app: &App, look: Look<'_>, frame: &mut Frame, foot: Rect) {
+    if app.layers.last().is_some_and(|_| foot.height > 0) {
+        let covered = app.hits.borrow().iter().any(|(area, hit)| *hit == Hit::Nothing && area.intersects(foot));
+        if covered {
+            return;
+        }
+    }
+    let mut x = foot.x;
+    let line = keys(hints(app), foot.width as usize);
+    for pair in line.spans.chunks(2) {
+        let wide = pair.iter().map(|s| s.content.width()).sum::<usize>() as u16;
+        let code = match pair[0].content.as_ref() {
+            "enter" => Some(KeyCode::Enter),
+            "esc" => Some(KeyCode::Esc),
+            "tab" => Some(KeyCode::Tab),
+            "space" => Some(KeyCode::Char(' ')),
+            "home" => Some(KeyCode::Home),
+            "end" => Some(KeyCode::End),
+            one if one.chars().count() == 1 => one.chars().next().map(KeyCode::Char),
+            _ => None,
+        };
+        if let Some(code) = code {
+            let words = pair.iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().width() as u16;
+            look.hit(Rect { x, width: words, ..foot }.intersection(foot), Hit::Key(code));
+        }
+        x = x.saturating_add(wide);
+    }
+    frame.render_widget(line, foot);
+}
+
+/// One line of a session: what marks it, and its text.
+pub type Row2 = (Option<Span<'static>>, Line<'static>);
+
+/// A session as Claude Code shows it: what the person wrote stands out, and results show how they begin.
+fn session_lines(r: &Reader, look: Look<'_>, width: usize) -> Vec<Row2> {
+    const BEGIN: usize = 4;
+    let mut out: Vec<Row2> = Vec::new();
+    let mut before = "";
+    for p in &r.pieces {
+        let result = matches!(p.who.as_str(), "result" | "failed");
+        if !out.is_empty() && !result && !(before == "tool" && p.who == "tool") {
+            out.push((None, Line::default()));
+        }
+        before = p.who.as_str();
+        let (mark, style, inset) = match p.who.as_str() {
+            "you" => (Some(Span::styled("›", look.accent())), STRONG, 0),
+            "tool" => (Some(Span::styled("●", look.good())), PLAIN, 0),
+            "failed" => (Some(Span::styled("!", look.bad())), QUIET, 2),
+            "result" | "other" | "summary" => (None, QUIET, if result { 2 } else { 0 }),
+            _ => (None, PLAIN, 0),
+        };
+        let text = p.text.replace('\t', "    ");
+        let mut lines = wrap(&text, width.saturating_sub(inset));
+        let short = match p.who.as_str() {
+            "result" | "failed" | "other" | "summary" => BEGIN,
+            "tool" => 2,
+            _ => usize::MAX,
+        };
+        let more = if r.whole { 0 } else { lines.len().saturating_sub(short) };
+        // One more line is as good as saying that there is one more.
+        if more > 1 {
+            lines.truncate(short);
+            lines.push(format!("… {more} more lines"));
+        }
+        let count = lines.len();
+        for (n, line) in lines.into_iter().enumerate() {
+            let style = if more > 1 && n + 1 == count { QUIET } else { style };
+            out.push((mark.clone().filter(|_| n == 0), Line::from(vec![plain(" ".repeat(inset)), Span::styled(line, style)])));
+        }
+    }
+    out
+}
+
+fn session(r: &Reader, look: Look<'_>, frame: &mut Frame, head: Rect, body: Rect) {
+    let width = (body.width as usize).min(110);
+    let height = body.height as usize;
+    let mut kept = r.lines.borrow_mut();
+    if kept.as_ref().is_none_or(|(known, _)| *known != width) {
+        *kept = Some((width, session_lines(r, look, width)));
+    }
+    let lines = kept.as_ref().map(|(_, lines)| lines.as_slice()).unwrap_or_default();
+    if r.keep.replace(false) {
+        r.up.set(r.up.get() + lines.len().saturating_sub(r.total.get()));
+    }
+    let most = lines.len().saturating_sub(height);
+    r.up.set(r.up.get().min(most));
+    r.total.set(lines.len());
+    r.height.set(height);
+    let place = match (r.problem.is_empty(), r.loaded, r.up.get()) {
+        (false, ..) => r.problem.clone(),
+        (_, false, _) => "Opening…".into(),
+        (_, _, 0) => "Live".into(),
+        (_, _, up) if up >= most && r.from_start() => "Beginning".into(),
+        (_, _, up) if up >= most => "Loading what came before…".into(),
+        (_, _, up) => format!("{up} lines further down"),
+    };
+    let place = fit(&place, (head.width as usize).saturating_sub(r.address.width() + 4));
+    frame.render_widget(strong(fit(&r.address, head.width as usize)), head);
+    frame.render_widget(Line::from(quiet(place)).right_aligned(), head);
+    if r.loaded && lines.is_empty() {
+        frame.render_widget(quiet("Nothing has been said in this session yet"), body);
+    }
+    for (n, (mark, line)) in lines.iter().skip(most - r.up.get()).take(height).enumerate() {
+        let at = Rect { y: body.y + n as u16, height: 1, ..body };
+        if let Some(mark) = mark {
+            hang(mark.clone(), frame, at);
+        }
+        frame.render_widget(line.clone(), at);
     }
 }
 
@@ -310,9 +438,12 @@ fn hang(mark: Span<'static>, frame: &mut Frame, line: Rect) {
     }
 }
 
-fn header(app: &App, look: Look, frame: &mut Frame, area: Rect) {
+fn header(app: &App, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let mut left = vec![strong("Kinwire"), plain("    ")];
+    let mut x = area.x + 11;
     for tab in Tab::ALL {
+        look.hit(Rect { x, width: tab.name().len() as u16, ..area }.intersection(area), Hit::Tab(tab));
+        x += tab.name().len() as u16 + 4;
         left.push(Span::styled(tab.name(), if tab == app.tab { PLAIN } else { QUIET }));
         // Stands in the gap, so nothing moves when news comes.
         match tab == Tab::Messages && app.news() {
@@ -321,11 +452,23 @@ fn header(app: &App, look: Look, frame: &mut Frame, area: Rect) {
         }
     }
     frame.render_widget(Line::from(left), area);
-    if let Some(d) = &app.data {
-        let who = format!("{} · {}", d.device, d.person);
-        if area.width as usize > 64 + who.width() {
-            frame.render_widget(Line::from(quiet(who)).right_aligned(), area);
-        }
+    let Some(d) = &app.data else { return };
+    // Which rooms are shown, wherever there is a choice.
+    let room = match &app.room {
+        Some(room) => format!("#{room}"),
+        None if app.every_room().len() > 1 => "All rooms".into(),
+        None => String::new(),
+    };
+    let who = format!("{} · {}", d.device, d.person);
+    let gap = if room.is_empty() { "" } else { "    " };
+    let free = (area.width as usize).saturating_sub(64);
+    let who = if room.width() + gap.len() + who.width() < free { format!("{gap}{who}") } else { String::new() };
+    if room.width() + who.width() < free {
+        let wide = room.width() as u16;
+        let x = area.right() - wide - who.width() as u16;
+        look.hit(Rect { x, width: wide, ..area }, Hit::Key(KeyCode::Char('f')));
+        let shown = if app.room.is_some() { plain(room) } else { quiet(room) };
+        frame.render_widget(Line::from(vec![shown, quiet(who)]).right_aligned(), area);
     }
 }
 
@@ -349,6 +492,11 @@ fn keys(mut hints: Vec<(&'static str, &'static str)>, width: usize) -> Line<'sta
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     if let Some(top) = app.layers.last() {
         return match top {
+            Layer::Session => {
+                let whole = app.session.as_ref().is_some_and(|r| r.whole);
+                let results = if whole { "Shorten results" } else { "Results in full" };
+                vec![("↑↓", "Scroll"), ("home", "Older"), ("end", "Newest"), ("e", results), ("m", "Write"), ("esc", "Back")]
+            }
             Layer::Help | Layer::Note { .. } | Layer::Paired { .. } => vec![("enter", "Close")],
             Layer::Reading { .. } => vec![("↑↓", "Scroll"), ("r", "Reply"), ("d", "Delete"), ("esc", "Close")],
             Layer::Write { .. } => vec![("enter", "Send"), ("alt enter", "New line"), ("tab", "Urgent"), ("esc", "Back")],
@@ -379,13 +527,17 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         Some(Row::Set(_)) => vec![("↑↓", "Move"), ("enter", "Change"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")],
         row => {
             let open = if row == Some(&Row::Here) { "Settings" } else { "Open" };
-            vec![("enter", open), ("m", "Write"), ("a", "Add computer"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]
+            let mut hints = vec![("enter", open), ("m", "Write")];
+            hints.extend(matches!(row, Some(Row::Agent(address)) if app.readable(address)).then_some(("v", "Read session")));
+            hints.extend((app.every_room().len() > 1).then_some(("f", "Rooms")));
+            hints.extend([("a", "Add computer"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]);
+            hints
         }
     }
 }
 
 /// Draws a list so that the chosen row is always in sight.
-fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, area: Rect) {
+fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let height = area.height as usize;
     let at = items.iter().position(|i| i.row.is_some() && i.row.as_ref() == chosen).unwrap_or(0);
     let skip = if items.len() <= height { 0 } else { at.saturating_sub(height * 2 / 3).min(items.len() - height) };
@@ -397,6 +549,9 @@ fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, a
             let style = if here { span.style.remove_modifier(Modifier::DIM) } else { span.style };
             Span::styled(span.content, style)
         };
+        if let Some(row) = &item.row {
+            look.hit(Rect { x: line.x.saturating_sub(EDGE), width: line.width + EDGE, ..line }, Hit::Row(row.clone()));
+        }
         if here {
             hang(Span::styled("›", look.accent()), frame, line);
         }
@@ -407,7 +562,7 @@ fn list(items: Vec<Item>, chosen: Option<&Row>, look: Look, frame: &mut Frame, a
     }
 }
 
-fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, part: u16) {
+fn overview(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect, part: u16) {
     let (top, bottom) = if area.height >= 17 && !(d.letters.is_empty() && d.agents.is_empty()) {
         let [top, _, bottom] =
             Layout::vertical([Constraint::Min(8), Constraint::Length(part), Constraint::Length((area.height / 3).min(10))])
@@ -437,7 +592,7 @@ fn overview(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect, 
 }
 
 /// What an agent is busy with right now, and then what it did before that, newest first.
-fn about_agent(d: &Overview, a: &Seen, look: Look, width: usize) -> Vec<Line<'static>> {
+fn about_agent(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line<'static>> {
     const VALUES: usize = 12;
     let s = &a.agent.status;
     let row = |label: &str, value: String| Line::from(cells(width, vec![(0, quiet(label)), (VALUES, plain(value))]));
@@ -500,7 +655,7 @@ fn about_agent(d: &Overview, a: &Seen, look: Look, width: usize) -> Vec<Line<'st
     lines
 }
 
-fn state_mark(state: &str, look: Look) -> (&'static str, Style, &'static str) {
+fn state_mark(state: &str, look: Look<'_>) -> (&'static str, Style, &'static str) {
     match state {
         "works" => ("●", look.good(), "At work"),
         "waits" => ("●", look.warn(), "Waiting"),
@@ -510,7 +665,7 @@ fn state_mark(state: &str, look: Look) -> (&'static str, Style, &'static str) {
 }
 
 /// One line for an agent: what it does, what it waits for, and since when.
-fn agent_item(d: &Overview, a: &Seen, look: Look, width: usize) -> Item {
+fn agent_item(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Item {
     let s = &a.agent.status;
     let level = match a.agent.level {
         Level::Lead => plain("lead"),
@@ -563,7 +718,7 @@ fn speed(path: &str) -> String {
     if kind == "direct" { time } else { format!("relayed, {time}") }
 }
 
-fn overview_items(d: &Overview, look: Look, width: usize, part: u16) -> Vec<Item> {
+fn overview_items(d: &Overview, look: Look<'_>, width: usize, part: u16) -> Vec<Item> {
     let agents = |at: &str| {
         let end = format!("@{at}");
         d.agents.iter().filter(|a| a.address.ends_with(&end)).map(|a| agent_item(d, a, look, width)).collect::<Vec<Item>>()
@@ -633,7 +788,8 @@ fn on_issue(d: &Overview, address: &str) -> Option<String> {
     Some(format!("Issue {}{title}", issue_name(&claim.path)))
 }
 
-fn issues(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+fn issues(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
+    let rooms = app.rooms_shown();
     if d.rooms.is_empty() {
         frame.render_widget(quiet("Issues belong to a project. Link its folder first, under Settings"), area);
         return;
@@ -643,7 +799,11 @@ fn issues(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     let number = lines.iter().map(|l| issue_name(&l.key).width()).max().unwrap_or(0).max(3) + 2;
     let at = (width * 3 / 5).max(number + 12);
     let mut items: Vec<Item> = Vec::new();
-    for (room, _) in &d.rooms {
+    if rooms.is_empty() {
+        frame.render_widget(quiet("This room has no folder here, so its issues are not known"), area);
+        return;
+    }
+    for room in &rooms {
         if !items.is_empty() {
             items.push(Item::gap());
         }
@@ -673,7 +833,7 @@ fn issues(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     list(items, app.selected(), look, frame, area);
 }
 
-fn tests(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+fn tests(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
     if d.runs.is_empty() {
         let text = "No test runs yet. Ask a session to plan one, or press n to start one from a checklist";
         frame.render_widget(quiet(fit(text, area.width as usize)), area);
@@ -717,7 +877,7 @@ fn tests(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     list(items, app.selected(), look, frame, area);
 }
 
-fn state_of(l: &Letter, look: Look) -> Option<Vec<Span<'static>>> {
+fn state_of(l: &Letter, look: Look<'_>) -> Option<Vec<Span<'static>>> {
     if l.to_human && l.read_at == 0 {
         return Some(state("●", look.accent(), if l.urgent { "new, urgent" } else { "new" }));
     }
@@ -734,7 +894,7 @@ fn state_of(l: &Letter, look: Look) -> Option<Vec<Span<'static>>> {
     }
 }
 
-fn recent(d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+fn recent(d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let width = area.width as usize;
     frame.render_widget(strong("Messages"), area);
     let count = (area.height as usize / 3).max(1);
@@ -762,7 +922,7 @@ fn recent(d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
     }
 }
 
-fn messages(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+fn messages(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
     if d.letters.is_empty() {
         frame.render_widget(quiet("No messages yet. Ask a session “Who is on kinwire?”"), area);
         return;
@@ -790,7 +950,7 @@ fn messages(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) 
     list(items, app.selected(), look, frame, area);
 }
 
-fn settings(app: &App, d: &Overview, look: Look, frame: &mut Frame, area: Rect) {
+fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let [top, _, about] = Layout::vertical([Constraint::Min(4), Constraint::Length(1), Constraint::Length(2)]).areas(area);
     let s = &d.settings;
     let chosen = app.selected();
@@ -902,15 +1062,16 @@ struct Said {
     mark: Option<Span<'static>>,
     line: Line<'static>,
     right: Option<Span<'static>>,
+    hit: Option<Hit>,
 }
 
 impl From<Line<'static>> for Said {
     fn from(line: Line<'static>) -> Self {
-        Self { mark: None, line, right: None }
+        Self { mark: None, line, right: None, hit: None }
     }
 }
 
-fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
+fn dialog(layer: &Layer, app: &App, look: Look<'_>, frame: &mut Frame) {
     let full = frame.area();
     let mut width = full.width.saturating_sub(4).min(if matches!(layer, Layer::Reading { .. }) { 104 } else { 76 });
     // The same space at both sides, to the cell.
@@ -935,11 +1096,15 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     };
     let scroll = cursor.map_or(scroll, |(_, y): (u16, u16)| y.saturating_sub(body.height.saturating_sub(1))).min(furthest);
     frame.render_widget(Clear, area);
+    look.hit(area, Hit::Nothing);
     let title = Span::styled(format!(" {title} "), STRONG.remove_modifier(Modifier::DIM));
     let title = Line::from(vec![Span::styled("──", QUIET), title]);
     frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(QUIET).title(title), area);
     for (n, said) in lines.into_iter().skip(scroll as usize).take(body.height as usize).enumerate() {
         let line = Rect { y: body.y + n as u16, height: 1, ..body };
+        if let Some(hit) = said.hit {
+            look.hit(Rect { x: line.x.saturating_sub(EDGE), width: line.width + EDGE, ..line }, hit);
+        }
         if let Some(mark) = said.mark {
             hang(mark, frame, line);
         }
@@ -956,15 +1121,17 @@ fn dialog(layer: &Layer, app: &App, look: Look, frame: &mut Frame) {
     }
 }
 
-fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Option<(u16, u16)>) -> (String, Vec<Said>, u16) {
+fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut Option<(u16, u16)>) -> (String, Vec<Said>, u16) {
     let text = |text: &str| wrap(text, width).into_iter().map(|l| Line::from(l).into()).collect::<Vec<Said>>();
     let blank = || Said::from(Line::default());
     let option = |label: &str, here: bool, chosen: bool| Said {
         mark: here.then(|| Span::styled("›", look.accent())),
         line: Line::from(Span::styled(fit(label, width.saturating_sub(3)), if here { PLAIN } else { QUIET })),
         right: chosen.then(|| plain("✓")),
+        hit: None,
     };
     match layer {
+        Layer::Session => (String::new(), Vec::new(), 0),
         Layer::Help => {
             let rows = [
                 ("↑ ↓", "Move through the list"),
@@ -976,9 +1143,13 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 ("d", "Delete a message"),
                 ("a", "Add a computer"),
                 ("n", "Start a test run, on the page Tests"),
+                ("f", "Show one room only"),
+                ("v", "Read the whole session of an agent"),
                 ("esc", "Go back, or quit"),
                 ("q", "Quit"),
                 ("", "Kinwire keeps running after you quit"),
+                ("mouse", "Click to choose, click again to open"),
+                ("", "To mark text, hold option or shift"),
             ];
             let lines = rows
                 .iter()
@@ -993,8 +1164,10 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
             } else {
                 format!("{name} belongs to {person}.")
             };
-            let mut lines =
-                vec![Said { mark: Some(Span::styled("✓", look.good())), line: Line::from(whose), right: None }, blank()];
+            let mut lines = vec![
+                Said { mark: Some(Span::styled("✓", look.good())), line: Line::from(whose), right: None, hit: None },
+                blank(),
+            ];
             lines.extend(text(
                 "Open new Claude Code sessions in the project on both computers. Then ask one of them “Who is on kinwire?”",
             ));
@@ -1021,7 +1194,12 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 }
             }
             lines.push(blank());
-            lines.extend(items.iter().enumerate().map(|(n, (label, _))| option(label, n == *at, false)));
+            lines.extend(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (label, _))| Said { hit: Some(Hit::Item(n)), ..option(label, n == *at, false) }),
+            );
             (fit(address, width), lines, 0)
         }
         Layer::Menu { title, text: body, items, at, chosen } => {
@@ -1030,7 +1208,12 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 lines.extend(text(body));
                 lines.push(blank());
             }
-            lines.extend(items.iter().enumerate().map(|(n, (label, _))| option(label, n == *at, *chosen == Some(n))));
+            lines.extend(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (label, _))| Said { hit: Some(Hit::Item(n)), ..option(label, n == *at, *chosen == Some(n)) }),
+            );
             (fit(title, width), lines, 0)
         }
         Layer::Rooms { items, at, peer } => {
@@ -1039,15 +1222,14 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 None => "Which rooms may they reach? They see nothing else on this computer.",
             });
             lines.push(blank());
-            lines.extend(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(n, (name, on))| option(&format!("[{}] #{name}", if *on { "x" } else { " " }), n == *at, false)),
-            );
+            lines.extend(items.iter().enumerate().map(|(n, (name, on))| Said {
+                hit: Some(Hit::Item(n)),
+                ..option(&format!("[{}] #{name}", if *on { "x" } else { " " }), n == *at, false)
+            }));
             if peer.is_none() {
                 lines.push(blank());
-                lines.push(option("Link another folder", *at == items.len(), false));
+                lines
+                    .push(Said { hit: Some(Hit::Item(items.len())), ..option("Link another folder", *at == items.len(), false) });
             }
             (peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}")), lines, 0)
         }
@@ -1082,7 +1264,7 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                 _ => (None, format!("Works once, for {left} more min. Waiting for the other computer…")),
             };
             for (n, l) in wrap(&words, width).into_iter().enumerate() {
-                lines.push(Said { mark: mark.clone().filter(|_| n == 0), line: Line::from(quiet(l)), right: None });
+                lines.push(Said { mark: mark.clone().filter(|_| n == 0), line: Line::from(quiet(l)), right: None, hit: None });
             }
             ("Pair a computer".into(), lines, 0)
         }
@@ -1097,9 +1279,8 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                     *cursor = Some((x as u16, lines.len() as u16));
                 }
                 let rest = width.saturating_sub(shown.width());
-                lines.push(
-                    Line::from(Span::styled(shown + &" ".repeat(rest), Style::new().add_modifier(Modifier::UNDERLINED))).into(),
-                );
+                let line = Line::from(Span::styled(shown + &" ".repeat(rest), Style::new().add_modifier(Modifier::UNDERLINED)));
+                lines.push(Said { hit: Some(Hit::Item(n)), ..line.into() });
             }
             lines.push(blank());
             match (problem.is_empty(), app.busy()) {
@@ -1107,6 +1288,7 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
                     mark: (n == 0).then(|| Span::styled("!", look.bad())),
                     line: Line::from(l),
                     right: None,
+                    hit: None,
                 })),
                 (_, Some(busy)) => lines.push(Line::from(quiet(format!("{busy}…"))).into()),
                 _ => lines.push(blank()),
@@ -1134,13 +1316,14 @@ fn content(layer: &Layer, app: &App, look: Look, width: usize, cursor: &mut Opti
             if *on_tick {
                 *cursor = Some((1, lines.len() as u16));
             }
-            lines.push(option(&tick, *on_tick, false));
+            lines.push(Said { hit: Some(Hit::Tick), ..option(&tick, *on_tick, false) });
             lines.push(blank());
             match (problem.is_empty(), app.busy()) {
                 (false, _) => lines.extend(wrap(problem, width).into_iter().enumerate().map(|(n, l)| Said {
                     mark: (n == 0).then(|| Span::styled("!", look.bad())),
                     line: Line::from(l),
                     right: None,
+                    hit: None,
                 })),
                 (_, Some(busy)) => lines.push(Line::from(quiet(format!("{busy}…"))).into()),
                 _ => lines.push(blank()),

@@ -145,6 +145,7 @@ struct ReportInput {
     /// `start` before you do it, then `pass`, `fail` or `skip`; `free` gives it back.
     result: String,
     /// What you saw. Needed for `fail`.
+    #[serde(alias = "detail", alias = "details", alias = "message")]
     note: Option<String>,
     /// The id of the test run. Only needed when there are several.
     run: Option<String>,

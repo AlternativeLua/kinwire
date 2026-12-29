@@ -350,3 +350,36 @@ async fn changing_one_computer_while_another_is_met_freezes_nothing() {
     };
     tokio::time::timeout(Duration::from_secs(60), work).await.expect("it hangs");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_is_only_shown_to_its_owner() {
+    let written = |c: &Computer, w: &Window, text: &str| {
+        let path = c.dir.path().join(format!("{}.jsonl", w.caller.session));
+        std::fs::write(&path, format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{text}\"}}}}\n")).unwrap();
+        c.node.written_in(&w.caller, path).unwrap();
+    };
+    // Another person, with kinwire's own program and with one of their own.
+    let (a, b, ann, _ben) = pair().await;
+    written(&a, &ann, "private words");
+    assert_eq!(a.node.session_page("game@mac", None, true).await.unwrap().pieces[0].text, "private words");
+    assert!(b.node.session_page("game@mac", None, true).await.unwrap_err().to_string().contains("belongs to Ann"));
+    let (_e, conn, _) = eve(&a, None).await;
+    let answer = tell(&conn, &Frame::Session { agent: "game".into(), at: None, back: true }).await;
+    assert!(matches!(&answer, Answer::Refused { .. }) && !format!("{answer:?}").contains("private words"), "{answer:?}");
+
+    // The same person's other computer.
+    let (a, b) = tokio::join!(Computer::new("mac", "Ann"), Computer::new("desk", "Ann"));
+    let code = a.node.invite(true, vec![], 5).await.unwrap().encode().unwrap();
+    b.node.join(&code).await.unwrap();
+    let ann = a.open("home");
+    until("readable", || b.node.peers().unwrap().iter().any(|p| p.readable) && b.node.overview().unwrap().agents.len() == 1)
+        .await;
+    assert!(b.node.session_page("home@mac", None, true).await.unwrap_err().to_string().contains("no conversation yet"));
+    written(&a, &ann, &"long ".repeat(9000));
+    let page = b.node.session_page("home@mac", None, true).await.unwrap();
+    assert!(page.start == 0 && page.pieces[0].text.len() > 19_000);
+    assert!(b.node.session_page("home@mac", Some(page.end), false).await.unwrap().pieces.is_empty());
+    assert!(b.node.session_page("nobody@mac", None, true).await.is_err());
+    b.node.change_peer("mac", PeerChange::Pause).unwrap();
+    assert!(b.node.session_page("home@mac", None, true).await.is_err());
+}

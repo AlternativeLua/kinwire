@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+### Features
+- Use the overview with the mouse: click pages, lines, choices, fields and the keys at the bottom, and scroll with the wheel.
+- Read a whole session, back to its beginning and live, on this and your other computers. Other people cannot open yours.
+- Show one room only, on every page.
+
 ## 0.5.0
 
 ### Features

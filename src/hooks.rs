@@ -90,6 +90,10 @@ async fn seen(home: &Home) -> Result<()> {
     if ipc::running(home).await {
         let turn = if input.prompt.is_some() { Turn::Works } else { Turn::Idle };
         ipc::call::<()>(home, &Request::Turn { caller: caller.clone(), turn }).await?;
+        if let Some(path) = input.transcript_path.clone() {
+            // Only so that the person can read it in the overview.
+            let _ = ipc::call::<()>(home, &Request::WrittenIn { caller: caller.clone(), path }).await;
+        }
     }
     if input.prompt.as_ref().is_some_and(|p| typed(p)) && ipc::running(home).await {
         let request = Request::PersonWrote { caller: caller.clone() };

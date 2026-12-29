@@ -169,6 +169,9 @@ pub struct PeerStatus {
     pub trust: Option<Level>,
     pub paused: bool,
     pub online: bool,
+    /// Whether its sessions can be read from here.
+    #[serde(default)]
+    pub readable: bool,
     pub agents: usize,
     pub fingerprint: String,
     pub path: Option<String>,
@@ -194,11 +197,16 @@ pub enum PeerChange {
 }
 
 pub(crate) async fn ask(conn: &Connection, frame: &Frame) -> Result<Answer> {
+    ask_for(conn, frame, 16 * 1024).await
+}
+
+/// With an answer that may be this long.
+pub(crate) async fn ask_for(conn: &Connection, frame: &Frame, most: usize) -> Result<Answer> {
     timeout(ANSWER_WAIT, async {
         let (mut send, mut recv) = conn.open_bi().await?;
         send.write_all(&serde_json::to_vec(frame)?).await?;
         send.finish()?;
-        Ok(serde_json::from_slice(&recv.read_to_end(16 * 1024).await?)?)
+        Ok(serde_json::from_slice(&recv.read_to_end(most).await?)?)
     })
     .await
     .context("no answer in time")?
@@ -409,7 +417,9 @@ impl Node {
                 };
                 let answer = match answer {
                     Answer::Refused { reason } => Answer::Refused { reason: guard::one_line(&reason, 200) },
-                    Answer::Held { .. } => Answer::Refused { reason: "it gave an answer that makes no sense".into() },
+                    Answer::Held { .. } | Answer::Page(_) => {
+                        Answer::Refused { reason: "it gave an answer that makes no sense".into() }
+                    }
                     other => other,
                 };
                 match &answer {
@@ -538,6 +548,16 @@ impl Node {
                     }
                 }
                 Answer::Ok
+            }
+            Ok(Frame::Session { agent, at, back }) => {
+                if !peer.mine {
+                    return refuse("conversations are only shown on their owner’s computers");
+                }
+                let limit = Limit { key: format!("session:{}", peer.id), cost: 1, per_minute: 300, per_hour: 12_000 };
+                if !lock(&self.0.rates).allow(&[limit]) {
+                    return Answer::Later { seconds: 10 };
+                }
+                self.page_here(&agent, at, back).map_or_else(|error| refuse(&format!("{error:#}")), Answer::Page)
             }
             Ok(Frame::Run(run)) => self.heard_run(&peer, run),
             Ok(Frame::Runs { ids }) => {
@@ -797,6 +817,7 @@ impl Node {
                 let conn = link.as_ref().and_then(|l| l.live());
                 PeerStatus {
                     online: conn.is_some() && !p.paused,
+                    readable: p.mine && !p.paused && conn.is_some() && link.as_ref().is_some_and(|l| l.speaks() >= 5),
                     agents: link.as_ref().and_then(|l| l.agents()).map_or(0, |a| a.len()),
                     path: link
                         .as_ref()
