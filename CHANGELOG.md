@@ -1,0 +1,58 @@
+# Changelog
+
+## 0.3.3
+
+### Fixes
+- An agent can no longer switch file locks off by running `kinwire stop`. Only a person can stop Kinwire.
+- When Kinwire ends unexpectedly, the next edit starts it again instead of going through without a check.
+- Edits right after a restart wait up to three seconds for the locks of the other computers.
+- Notices such as “stop changing this file” are sent again when a session could not take them. Before, they were lost.
+- The limit of 40 messages without a person counts every message between two agents, not only replies. It starts again when a person writes to one of them.
+- A pairing code made by hand can no longer put control characters on your terminal before you agree.
+
+### Improvements
+- More secrets are stopped before they leave: Stripe, npm, Hugging Face, PyPI, crates.io, SendGrid, Azure, Supabase and AWS keys, bot tokens, addresses with a password in them, and Kinwire’s own short codes.
+- The docs no longer suggest letting agents send messages without asking you.
+- Downloads are published only after all tests have passed, by a step that runs no other code.
+
+## 0.3.2
+
+### Features
+- Esc quits from the main screen. A message you have typed but not sent is not thrown away without asking.
+
+### Improvements
+- The way out is always shown at the bottom, even in a narrow window.
+
+## 0.3.1
+
+### Features
+- Pair with a short code that is easy to type, such as `k7f2-9qxm-4wtr`. The long code is still there for older versions.
+
+## 0.3.0
+
+### Features
+- People can write to agents and to each other, and read and answer in the overview.
+- Quiet mode holds messages for a while. Urgent ones from people and leads get through.
+- Read receipts.
+- Lock settings for single rooms, and locks that count per git branch.
+- Choose how long messages are kept, and delete them for good.
+
+### Improvements
+- A shorter README, and a page for the docs.
+
+## 0.2.0
+
+### Features
+- File locks across computers. Editing a file locks it for the others.
+- Name the people who helped as co-authors in commits.
+- Levels for agents: lead, member and helper.
+- An overview of all computers, agents, locks and messages, with guided pairing and settings.
+
+### Improvements
+- Kinwire keeps connecting while agents are busy.
+
+## 0.1.1
+
+### Features
+- Agents on different computers and Claude accounts can message each other, encrypted and without a server in between.
+- Pair computers with a one-time code, and share single project folders as rooms with other people.

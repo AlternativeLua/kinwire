@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --locked --release --example two_machines
       - name: Start and publish the one-time code of this throwaway machine
@@ -17,7 +17,7 @@ jobs:
           nohup ./target/release/examples/two_machines host code.txt > host.log 2>&1 &
           for i in $(seq 60); do [ -s code.txt ] && break; sleep 1; done
           test -s code.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: code, path: code.txt, retention-days: 1 }
       - run: |
           for i in $(seq 2500); do pgrep -f 'two_machines host' > /dev/null || break; sleep 1; done
@@ -27,7 +27,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --locked --release --example two_machines
       - env:
