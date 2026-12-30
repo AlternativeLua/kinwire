@@ -90,6 +90,9 @@ pub enum Request {
         line: Box<crate::usage::Line>,
     },
     Usage,
+    AccountFor {
+        folder: PathBuf,
+    },
     Session {
         address: String,
         at: Option<u64>,
@@ -253,6 +256,7 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         }
         Request::WrittenIn { caller, path } => json(node.written_in(&caller, path)?),
         Request::StatusLine { caller, login, line } => json(node.status_line(&caller, &login, &line)?),
+        Request::AccountFor { folder } => json(node.account_for(&folder)?),
         Request::Usage => json(node.usage().await?),
         Request::Session { address, at, back } => json(node.session_page(&address, at, back).await?),
         Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),

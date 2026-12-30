@@ -221,3 +221,37 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
     assert!(kinwire(home.path(), &["start"], "").status.success() && ipc::running(&home).await);
     ipc::stop(&home).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_with_another_account_than_chosen_is_pointed_out() {
+    let dir = tempfile::Builder::new().prefix("kw").tempdir_in("/tmp").unwrap();
+    let home = Home::at(dir.path().join("home")).unwrap();
+    let project = dir.path().join("game");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let store = Store::open(&home.database()).unwrap();
+    store.set("network", "direct").unwrap();
+    store.save_room("game", &project.canonicalize().unwrap()).unwrap();
+    drop(store);
+    let start = |login: Option<&str>, source: &str| {
+        let input = serde_json::json!({ "session_id": "s-1", "cwd": project.join("src"), "source": source }).to_string();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kinwire"));
+        command.args(["hook", "start"]).env("KINWIRE_HOME", home.path()).env_remove("CLAUDE_CONFIG_DIR");
+        command.envs(login.map(|l| ("CLAUDE_CONFIG_DIR", dir.path().join(l))));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(start(None, "startup").starts_with("Kinwire: this session is"));
+    let set = ipc::Request::ConfigureRoom { room: "game".into(), key: "account".into(), value: Some("work".into()) };
+    ipc::call::<()>(&home, &set).await.unwrap();
+    let said: serde_json::Value = serde_json::from_str(&start(None, "startup")).unwrap();
+    assert!(said["systemMessage"].as_str().unwrap().contains("“work”"), "{said}");
+    let context = said["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(context.starts_with("Kinwire: this session is") && !context.contains("account"), "{context}");
+    assert!(start(None, "compact").starts_with("Kinwire: this"), "said once");
+    assert!(start(Some(".claude-work"), "startup").starts_with("Kinwire: this"));
+    assert!(start(Some(".claude-home"), "startup").contains("systemMessage"));
+    let bad = ipc::Request::ConfigureRoom { room: "game".into(), key: "account".into(), value: Some("../x".into()) };
+    assert!(ipc::call::<()>(&home, &bad).await.is_err());
+    ipc::stop(&home).await.unwrap();
+}

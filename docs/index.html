@@ -79,6 +79,12 @@
 <p>The Usage page shows the tokens of every open session on your own computers: how full its context is, and what it has read and written.</p>
 <p>It can also show how much of your Claude plan is used and when that starts anew. Press <kbd>l</kbd> on that page to turn it on. Kinwire then becomes the status line of Claude Code, because only that is told the limits. A status line you have already goes on being shown. Nobody else can see your usage.</p>
 
+<h2>Use another Claude account for a project</h2>
+<p>If you have an account for work and one of your own, each project can have the right one. Run <code>kinwire</code>, choose the room under Settings, then “Claude account”. From then on, open Claude Code in that folder with:</p>
+<div class="run"><pre><code>kinwire claude</code></pre><button type="button">Copy</button></div>
+<p>The first time, Claude Code asks you to log in to that account. It keeps each account in a folder of its own, such as <code>~/.claude-work</code>, with its own settings, plugins and sessions. If you open such a project with <code>claude</code> alone, you are reminded.</p>
+<p>A project keeps its account until you change it. Kinwire never changes accounts by itself, also not when a limit is reached, and it never sees your login.</p>
+
 <h2>Words you will meet</h2>
 <dl>
 <dt>Session</dt><dd>One open Claude Code window.</dd>

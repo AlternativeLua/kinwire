@@ -1,5 +1,6 @@
 //! Claude Code's own settings on this computer. Only what a person switches in Kinwire is ever written.
 
+use crate::home::Home;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
 use std::fs;
@@ -20,6 +21,42 @@ pub const LIMITS_MEAN: &str = "Only the status line of Claude Code is told how m
 pub const REMOTE_MEANS: &str = "Every new Claude Code session on this computer then connects to Remote Control, also outside of Kinwire. \
     You can follow and steer it from claude.ai/code and the Claude app, and so can anyone signed in to your Claude account. \
     Sessions that are open already stay as they are; type /remote-control there.";
+
+/// The name of a login, from the folder it is kept in: `~/.claude-work` is `work`. The usual one has none.
+pub fn account_of(folder: Option<&Path>) -> String {
+    let Some(name) = folder.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()) else { return String::new() };
+    if name == ".claude" {
+        return String::new();
+    }
+    name.strip_prefix(".claude-").map(String::from).unwrap_or(name)
+}
+
+/// The account that this program was started with, as Claude Code passes it on to what it runs.
+pub fn account_here() -> String {
+    account_of(std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).as_deref().map(Path::new))
+}
+
+/// Claude Code keeps every login in a folder of its own, by the name its documentation proposes.
+pub fn account_folder(name: &str) -> Result<PathBuf> {
+    ensure!(crate::guard::is_slug(name), "an account name can use a-z, 0-9, - and _, up to 32 characters");
+    Ok(std::env::home_dir().context("no home directory")?.join(format!(".claude-{name}")))
+}
+
+/// The accounts there are folders for.
+pub fn accounts() -> Vec<String> {
+    let Some(home) = std::env::home_dir() else { return Vec::new() };
+    let folders = fs::read_dir(home).into_iter().flatten().flatten().filter(|e| e.path().is_dir());
+    let names = folders.filter_map(|e| e.file_name().to_str()?.strip_prefix(".claude-").map(String::from));
+    let mut names: Vec<String> = names.filter(|n| crate::guard::is_slug(n)).collect();
+    names.sort();
+    names
+}
+
+/// Whether Kinwire's plugin is installed for the login in this folder.
+pub fn has_plugin(folder: &Path) -> bool {
+    let list = read(&folder.join("plugins/installed_plugins.json")).unwrap_or_default();
+    list.get("plugins").and_then(Value::as_object).is_some_and(|p| p.keys().any(|k| k.starts_with("kinwire@")))
+}
 
 pub fn settings_file() -> Result<PathBuf> {
     let folder = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
@@ -116,6 +153,18 @@ pub fn set_limits(file: &Path, before: &Path, on: bool) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// For all accounts at once. One that has never been opened follows when it is.
+pub fn set_limits_everywhere(home: &Home, on: bool) -> Result<()> {
+    set_limits(&settings_file()?, &home.status_line(&account_here()), on)?;
+    for account in accounts() {
+        let file = account_folder(&account)?.join("settings.json");
+        if !on || file.exists() {
+            set_limits(&file, &home.status_line(&account), on)?;
+        }
+    }
+    Ok(())
 }
 
 /// The command of the status line from before.

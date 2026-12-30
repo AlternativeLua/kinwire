@@ -115,6 +115,11 @@ enum Cmd {
         #[arg(long)]
         room: Option<String>,
     },
+    /// Open Claude Code with the account chosen for this project: `kinwire set account work --room game`
+    Claude {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Link project folders to rooms
     #[command(subcommand)]
     Room(RoomCmd),
@@ -397,6 +402,7 @@ async fn run(command: Cmd) -> Result<()> {
             commands::set_in_room(&home, room, name, value).await
         }
         Cmd::Set { name: Some(name), value: Some(value), room: None } => commands::set(&home, name, value).await,
+        Cmd::Claude { args } => commands::open_claude(&home, args).await,
         Cmd::Room(command) => commands::room(&home, command).await,
         Cmd::Invite { mine, room, minutes, long } => commands::invite(&home, mine, room, minutes, long).await,
         Cmd::Join { code } => commands::join(&home, code.join(" ")).await,

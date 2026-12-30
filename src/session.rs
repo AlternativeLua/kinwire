@@ -1,5 +1,6 @@
 //! Reads what was said and done in a Claude Code session, for the person it belongs to. Other people's computers never get any of it.
 
+use crate::claude;
 use crate::guard;
 use crate::net::ask_for;
 use crate::node::{Caller, Node, lock};
@@ -182,9 +183,11 @@ fn valid_session(id: &str) -> bool {
 
 /// Where Claude Code keeps a session, when no hook has said so yet.
 fn look_for(id: &str) -> Option<PathBuf> {
-    let projects = std::env::home_dir()?.join(".claude/projects");
+    let accounts = claude::accounts().into_iter().filter_map(|a| claude::account_folder(&a).ok());
+    let folders = std::iter::once(std::env::home_dir()?.join(".claude")).chain(accounts);
+    let projects = folders.filter_map(|f| std::fs::read_dir(f.join("projects")).ok()).flatten().flatten();
     let name = format!("{id}.jsonl");
-    std::fs::read_dir(projects).ok()?.flatten().map(|d| d.path().join(&name)).find(|p| p.is_file())
+    projects.map(|d| d.path().join(&name)).find(|p| p.is_file())
 }
 
 /// The file of a session. After /clear, the one known from before belongs to the conversation before.

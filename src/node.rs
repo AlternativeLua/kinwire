@@ -1729,20 +1729,28 @@ impl Node {
     /// A setting for one room only. `None` goes back to what counts everywhere.
     pub fn configure_room(&self, room: &str, key: &str, value: Option<&str>) -> Result<()> {
         ensure!(
-            matches!(key, "locks" | "lock-minutes" | "lock-scope"),
-            "{key} is not a setting of single rooms; locks, lock-minutes and lock-scope are"
+            matches!(key, "locks" | "lock-minutes" | "lock-scope" | "account"),
+            "{key} is not a setting of single rooms; locks, lock-minutes, lock-scope and account are"
         );
         ensure!(self.rooms()?.iter().any(|(n, _)| n == room), "there is no room called {room} here");
         if let Some(value) = value {
             let fine = match key {
                 "locks" => matches!(value, "auto" | "manual" | "off"),
                 "lock-scope" => matches!(value, "project" | "branch"),
+                "account" => guard::is_slug(value),
                 _ => value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)),
             };
             ensure!(fine, "{key} cannot be {value}");
         }
         lock(&self.0.store).set_room(room, key, value)?;
         self.apply_lock_settings()
+    }
+
+    /// The room of a folder, and the account that its sessions are to use, where the person chose one.
+    pub fn account_for(&self, folder: &Path) -> Result<Option<(String, String)>> {
+        let Some(room) = self.room_for(folder)? else { return Ok(None) };
+        let account = lock(&self.0.store).room_setting(&room, "account")?;
+        Ok(account.map(|account| (room, account)))
     }
 
     pub fn settings(&self) -> Result<Settings> {

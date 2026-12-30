@@ -273,6 +273,7 @@ pub enum Form {
     FolderFor(String),
     Join,
     Rename(String),
+    Account(String),
     Github,
     Relay,
     NewRun,
@@ -582,7 +583,10 @@ impl App {
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
                 rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
-                rows.extend((d.settings.locks != "off" || !d.room_settings.is_empty()).then_some(Set::LockScope));
+                rows.extend(
+                    (d.settings.locks != "off" || d.room_settings.iter().any(|(_, key, _)| key != "account"))
+                        .then_some(Set::LockScope),
+                );
                 rows.extend([Set::Quiet, Set::Receipts, Set::KeepDays, Set::Forget]);
                 rows.push(Set::Coauthor);
                 rows.extend((d.settings.coauthor == "helped").then_some(Set::CoauthorHours));
@@ -1729,6 +1733,7 @@ impl App {
                     format!("It is now called {new}"),
                 )
             }),
+            Form::Account(room) => slug(&values[0]).map(|name| use_account(&room, Some(name))),
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
             Form::Relay => Ok(Act::Network(values[0].clone())),
             Form::NewRun => Ok(Act::StartRun { room: values[0].trim_start_matches('#').into(), file: values[1].clone() }),
@@ -1955,6 +1960,30 @@ fn quiet_menu(address: &str, session: String) -> Layer {
 }
 
 /// What counts in this room, where it differs from everywhere else.
+fn use_account(room: &str, name: Option<String>) -> Act {
+    let done = match &name {
+        Some(name) => format!("#{room} uses the account {name}. Open it there with: kinwire claude"),
+        None => format!("#{room} uses the usual account"),
+    };
+    Act::Call(Request::ConfigureRoom { room: room.into(), key: "account".into(), value: name }, done)
+}
+
+fn account_menu(d: &Overview, room: &str) -> Layer {
+    let chosen = d.room_settings.iter().filter(|(_, key, _)| key == "account");
+    let mut names: Vec<String> = chosen.clone().map(|(.., name)| name.clone()).chain(claude::accounts()).collect();
+    names.sort();
+    names.dedup();
+    let own = chosen.clone().find(|(r, ..)| r == room).map(|(.., name)| name);
+    let at = own.and_then(|own| names.iter().position(|n| n == own)).map_or(0, |at| at + 1);
+    let mut items = vec![("The usual one".to_string(), Choice::Do(use_account(room, None)))];
+    items.extend(names.into_iter().map(|name| (name.clone(), Choice::Do(use_account(room, Some(name))))));
+    let hint = "For example work. Claude Code asks you to log in when you open the project for the first time.";
+    let new = ask(Form::Account(room.into()), "Another Claude account", hint, vec![Field::new("Name", "")]);
+    items.push(("Another account".into(), Choice::Open(Box::new(new))));
+    let text = "Counts for sessions that you open with “kinwire claude” in the folder. It stays this way until you change it.";
+    Layer::Menu { title: format!("Claude account of #{room}"), text: text.into(), items, at, chosen: Some(at) }
+}
+
 fn room_menu(d: &Overview, room: &str) -> Layer {
     let own = |key: &str| d.room_settings.iter().find(|(r, k, _)| r == room && k == key).map(|(.., v)| v.clone());
     let choose = |title: &str, key: &str, options: Vec<(String, String)>| {
@@ -1978,6 +2007,10 @@ fn room_menu(d: &Overview, room: &str) -> Layer {
         choose("File locks", "locks", named(&["auto", "manual", "off"], view::locks_name)),
         choose("Locks count", "lock-scope", named(&["project", "branch"], view::scope_name)),
         choose("Locked after an edit", "lock-minutes", LOCK_MINUTES.iter().map(|m| (m.to_string(), view::span(*m))).collect()),
+        (
+            format!("Claude account: {}", own("account").unwrap_or_else(|| "the usual one".into())),
+            Choice::Open(Box::new(account_menu(d, room))),
+        ),
         ("Unlink the folder".into(), Choice::Do(Act::RemoveRoom(room.into()))),
     ];
     Layer::Menu { title: format!("#{room}"), text: folder, items, at: 0, chosen: None }
@@ -2177,7 +2210,7 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             })
         }
         Act::Limits(on) => {
-            claude::set_limits(&claude::settings_file()?, &home.status_line(), on)?;
+            claude::set_limits_everywhere(home, on)?;
             done(match on {
                 true => "On. The limits come with the next answer of a session".into(),
                 false => "Claude Code has its own status line again".to_string(),

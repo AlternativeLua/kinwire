@@ -1359,7 +1359,7 @@ fn used() -> Vec<(String, Usage)> {
                 plans: vec![plan("", window(42.0, 80), window(96.0, 4400), 0)],
             },
         ),
-        ("desk".into(), Usage { sessions: vec![], plans: vec![plan("claude-work", window(80.0, -5), None, 300)] }),
+        ("desk".into(), Usage { sessions: vec![], plans: vec![plan("work", window(80.0, -5), None, 300)] }),
     ]
 }
 
@@ -1381,7 +1381,7 @@ fn usage_shows_tokens_and_what_is_left_of_the_plan() {
     app.on(Event::Usage(used()));
     let text = screen(&app, 130, 40);
     let parts = ["42%", "resets in 1 h 20 min", "96%", "resets in 3 days", "84k of 200k", "1.2M", "33.0M", "34k", "950"];
-    for part in parts.into_iter().chain(["Login in claude-work", "started anew", "No tokens used"]) {
+    for part in parts.into_iter().chain(["Account work", "started anew", "No tokens used"]) {
         assert!(text.contains(part), "{part}\n{text}");
     }
     assert!(!text.contains("Show plan limits") && !text.contains("80%"), "{text}");
@@ -1400,4 +1400,30 @@ fn usage_shows_tokens_and_what_is_left_of_the_plan() {
     select(&mut app, Row::Set(Set::Limits));
     assert!(screen(&app, 130, 50).contains("Shown on the Usage page"));
     assert!(matches!(&press(&mut app, &[Enter])[..], [Act::Limits(false)]));
+}
+
+#[test]
+fn a_room_can_have_an_account_of_its_own() {
+    let mut app = app(busy_room());
+    app.go(Tab::Settings);
+    select(&mut app, Row::Set(Set::Room("game".into())));
+    click(&mut app, (130, 50), "enter Change");
+    click(&mut app, (130, 50), "Claude account: the usual one");
+    click(&mut app, (130, 50), "Another account");
+    write(&mut app, "work");
+    let act = press(&mut app, &[Enter]);
+    assert!(
+        matches!(&act[..], [Act::Call(Request::ConfigureRoom { room, key, value: Some(name) }, _)] if room == "game" && key == "account" && name == "work"),
+        "{act:?}"
+    );
+    let mut data = busy_room();
+    data.room_settings = vec![("game".into(), "account".into(), "work".into())];
+    let mut app = self::app(data);
+    app.go(Tab::Settings);
+    let text = screen(&app, 130, 50);
+    assert!(text.contains(", account work") && !text.contains("own lock settings"), "{text}");
+    select(&mut app, Row::Set(Set::Room("site".into())));
+    press(&mut app, &[Enter]);
+    click(&mut app, (130, 50), "Claude account: the usual one");
+    assert!(screen(&app, 130, 50).contains("  work"), "one that another room uses is offered");
 }

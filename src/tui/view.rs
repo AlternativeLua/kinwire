@@ -1046,7 +1046,7 @@ fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
             if !plan.login.is_empty() {
                 items.push(Item {
                     row: None,
-                    left: cells(width, vec![(INDENT, quiet(format!("Login in {}", plan.login)))]),
+                    left: cells(width, vec![(INDENT, quiet(format!("Account {}", plan.login)))]),
                     right: None,
                 });
             }
@@ -1118,7 +1118,13 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
             Set::Room(name) => {
                 let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
                 let first = d.rooms.first().is_some_and(|(n, _)| n == name);
-                let own = if d.room_settings.iter().any(|(r, ..)| r == name) { ", own lock settings" } else { "" };
+                let mut own = String::new();
+                for (_, _, account) in d.room_settings.iter().filter(|(r, key, _)| r == name && key == "account") {
+                    own = format!(", account {account}");
+                }
+                if d.room_settings.iter().any(|(r, key, _)| r == name && key != "account") {
+                    own.push_str(", own lock settings");
+                }
                 let path = middle(&path, width.saturating_sub(VALUE + own.width() + 2));
                 (first.then_some("Rooms"), format!("#{name}"), format!("{path}{own}"), false)
             }

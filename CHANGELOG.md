@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+### Features
+- Choose which Claude account a project uses, such as work or your own, and open it with `kinwire claude`. The account only changes when you change it.
+- A session that is open with another account than the one you chose reminds you.
+
 ## 0.7.0
 
 ### Features

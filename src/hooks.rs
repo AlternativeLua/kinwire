@@ -161,7 +161,7 @@ pub async fn status_line(home: &Home) -> Result<()> {
     std::io::stdin().take(1024 * 1024).read_to_end(&mut text)?;
     let line: Line = serde_json::from_slice(&text).unwrap_or_default();
     let shown = async {
-        let Some(command) = claude::line_before(&home.status_line()) else {
+        let Some(command) = claude::line_before(&home.status_line(&claude::account_here())) else {
             println!("{}", line.text());
             return anyhow::Ok(());
         };
@@ -180,8 +180,7 @@ pub async fn status_line(home: &Home) -> Result<()> {
     let told = async {
         if !line.session_id.is_empty() && ipc::running(home).await {
             let caller = Caller { session: line.session_id.clone(), pid: None, cwd: PathBuf::new(), socket: None };
-            let login = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
-            let login = std::path::Path::new(&login).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let login = claude::account_here();
             let request = Request::StatusLine { caller, login, line: Box::new(line.clone()) };
             let _ = tokio::time::timeout(Duration::from_secs(1), ipc::call::<()>(home, &request)).await;
         }
@@ -222,6 +221,8 @@ struct HookInput {
     cwd: PathBuf,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    source: String,
 }
 
 /// Never fails loudly: a problem here must not get in the way of starting a session.
@@ -253,14 +254,21 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         cwd: input.cwd,
         socket: std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(PathBuf::from),
     };
+    let folder = caller.cwd.clone();
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
+    let wanted: Option<(String, String)> = ipc::call(home, &Request::AccountFor { folder }).await.unwrap_or_default();
+    let new = !matches!(input.source.as_str(), "clear" | "compact");
+    let warning = wanted.filter(|(_, account)| new && *account != claude::account_here()).map(|(room, account)| {
+        format!("#{room} is set to use the Claude account “{account}”, but this session uses another one. To change that, close it and run: kinwire claude")
+    });
+    let mut text = String::new();
     if let Some(room) = me.room {
         let locks = match me.locks.as_str() {
             "auto" => " A file you edit is locked for the others for a while, and their locks stop your edits.",
             "manual" => " Files another agent locked cannot be edited; use `lock` before a larger change.",
             _ => "",
         };
-        println!(
+        text = format!(
             "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
              Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them. \
              Before you work on an issue, `claim` it.{}{locks}",
@@ -268,6 +276,15 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
             me.device,
             mcp::standing(me.level)
         );
+    }
+    match warning {
+        // Only the person sees the warning.
+        Some(warning) => println!(
+            "{}",
+            json!({ "systemMessage": warning, "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": text } })
+        ),
+        None if !text.is_empty() => println!("{text}"),
+        None => {}
     }
     Ok(())
 }

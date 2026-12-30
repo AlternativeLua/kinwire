@@ -1,5 +1,5 @@
 use super::{CoauthorCmd, IssuesCmd, PeerCmd, RoomCmd, TestsCmd, confirm};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use kinwire::claude;
 use kinwire::credit::{self, CreditView};
 use kinwire::home::Home;
@@ -208,6 +208,45 @@ fn remote_control(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Opens Claude Code with the account of this project. Only what the person chose for the room counts, never how much is used.
+pub async fn open_claude(home: &Home, args: Vec<std::ffi::OsString>) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    ensure!(
+        ipc::running(home).await || !home.stopped().exists(),
+        "kinwire is stopped, so it cannot tell which account this project uses. Start it with: kinwire start"
+    );
+    ipc::ensure_running(home).await?;
+    let folder = std::env::current_dir()?;
+    let chosen: Option<(String, String)> = ipc::call(home, &Request::AccountFor { folder }).await?;
+    let mut claude = std::process::Command::new("claude");
+    if let Some((room, account)) = chosen {
+        let login = claude::account_folder(&account)?;
+        println!("#{room} uses the Claude account “{account}”.");
+        for key in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+            if std::env::var_os(key).is_some_and(|v| !v.is_empty()) {
+                println!("Note: {key} is set here, and Claude Code prefers it to the account.");
+            }
+        }
+        if !claude::has_plugin(&login)
+            && confirm(
+                "Each account has settings and plugins of its own, and this one does not have Kinwire yet. Install it there?",
+            )?
+        {
+            for args in [["marketplace", "add", "AlternativeLua/kinwire"], ["install", "kinwire@kinwire", "--scope=user"]] {
+                let done =
+                    std::process::Command::new("claude").arg("plugin").args(args).env("CLAUDE_CONFIG_DIR", &login).status();
+                ensure!(done.context("cannot start claude")?.success(), "the plugin was not installed");
+            }
+        }
+        // Whoever shows the limits of the plan does so for every account.
+        if claude::limits(&claude::settings_file()?).unwrap_or(false) {
+            claude::set_limits(&login.join("settings.json"), &home.status_line(&account), true)?;
+        }
+        claude.env("CLAUDE_CONFIG_DIR", login);
+    }
+    Err(claude.args(args).exec()).context("cannot start claude")
+}
+
 fn plan_limits(home: &Home, value: &str) -> Result<()> {
     let on = match value {
         "on" => true,
@@ -222,7 +261,7 @@ fn plan_limits(home: &Home, value: &str) -> Result<()> {
             return Ok(());
         }
     }
-    claude::set_limits(&file, &home.status_line(), on)?;
+    claude::set_limits_everywhere(home, on)?;
     println!("plan-limits is now {value}. The setting is in {}.", file.display());
     Ok(())
 }

@@ -52,8 +52,8 @@ impl Home {
     }
 
     /// The status line that Claude Code had before Kinwire took its place.
-    pub fn status_line(&self) -> PathBuf {
-        self.0.join("statusline.json")
+    pub fn status_line(&self, account: &str) -> PathBuf {
+        self.0.join(if account.is_empty() { "statusline.json".into() } else { format!("statusline-{account}.json") })
     }
 
     pub fn log(&self) -> PathBuf {
