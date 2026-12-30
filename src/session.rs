@@ -205,11 +205,12 @@ impl Node {
 
     /// A part of a session here. Which file that is, only this computer decides.
     pub(crate) fn page_here(&self, agent: &str, at: Option<u64>, back: bool) -> Result<Page> {
-        let (id, known) = lock(&self.0.sessions)
+        let (id, known, hooked) = lock(&self.0.sessions)
             .iter()
             .find(|s| s.name == agent)
-            .map(|s| (s.id.clone(), s.transcript.clone()))
+            .map(|s| (s.id.clone(), s.transcript.clone(), s.hooked()))
             .context("that session is not open any more")?;
+        ensure!(!hooked, "only sessions of Claude Code can be read here so far");
         let path = written(&id, known).context("this session has no conversation yet")?;
         match at.filter(|_| !back) {
             Some(at) => newer(&path, at),

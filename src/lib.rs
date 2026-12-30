@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod connect;
 pub mod credit;
 pub mod deliver;
 pub mod guard;
@@ -9,6 +10,7 @@ pub mod locks;
 pub mod mcp;
 pub mod net;
 pub mod node;
+pub mod providers;
 pub mod runs;
 pub mod session;
 pub mod short;
@@ -16,5 +18,4 @@ pub mod store;
 pub mod switch;
 pub mod tui;
 pub mod usage;
-
 pub mod wire;

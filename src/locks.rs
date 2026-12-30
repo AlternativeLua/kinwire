@@ -548,9 +548,8 @@ impl Node {
 
     /// Where this session's paths start, or `None` outside of any room.
     fn lock_place(&self, caller: &Caller) -> Result<Option<Place>> {
-        let (session, name, cwd, room, wakes, level) = self.with_session(caller, |s| {
-            (s.id.clone(), s.name.clone(), s.cwd.clone(), s.room.clone(), s.socket.is_some(), s.level)
-        })?;
+        let (session, name, cwd, room, wakes, level) =
+            self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.cwd.clone(), s.room.clone(), s.hears(), s.level))?;
         let Some(room) = room else { return Ok(None) };
         let base = self.rooms()?.into_iter().find(|(n, _)| *n == room).map(|(_, p)| p).context("the room is gone")?;
         Ok(Some(Place { session, name, cwd, room, base, wakes, level, branch: None, tree: None }))

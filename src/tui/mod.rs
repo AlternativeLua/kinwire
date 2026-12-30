@@ -1,6 +1,7 @@
 mod view;
 
 use crate::claude;
+use crate::connect;
 use crate::credit;
 use crate::guard;
 use crate::home::Home;
@@ -10,6 +11,7 @@ use crate::locks::{LockView, issue_name};
 use crate::mcp;
 use crate::net::{Paired, PeerChange};
 use crate::node::{Letter, Overview};
+use crate::providers::{self, Kind, Login, Provider};
 use crate::runs::{self, Plan, Planned, Report};
 use crate::short;
 use crate::store::Forget;
@@ -275,7 +277,11 @@ pub enum Form {
     FolderFor(String),
     Join,
     Rename(String),
-    Account(String),
+    /// A new account of this agent, for a room.
+    Account {
+        room: String,
+        agent: &'static str,
+    },
     /// Custom percentage, for the whole computer or one room.
     SwitchAmount(Option<String>),
     Spares,
@@ -695,7 +701,9 @@ impl App {
     /// Whether the person can read this session: it is on this computer, or on another one of theirs.
     pub fn readable(&self, address: &str) -> bool {
         let Some((d, (_, computer))) = self.all.as_ref().zip(address.split_once('@')) else { return false };
-        computer == d.device || d.peers.iter().any(|p| p.name == computer && p.readable)
+        let other = |a: &crate::node::Seen| providers::find(&a.agent.program).is_some_and(|p| p.hooked());
+        let known = !d.agents.iter().any(|a| a.address == address && other(a));
+        known && (computer == d.device || d.peers.iter().any(|p| p.name == computer && p.readable))
     }
 
     fn mouse(&mut self, m: MouseEvent) -> Vec<Act> {
@@ -1498,8 +1506,8 @@ impl App {
             Set::AccountSwitch => switch_menu(&s.account_switch, None),
             Set::AccountSpares => ask(
                 Form::Spares,
-                "Spare Claude accounts",
-                "Names separated by spaces, such as usual work. Leave empty to use every other account on this computer.",
+                "Spare accounts",
+                "Names separated by spaces, such as usual work codex. Leave empty to use every other Claude account on this computer.",
                 vec![Field::new("Accounts", &s.account_spares)],
             ),
             Set::Remote => {
@@ -1755,7 +1763,10 @@ impl App {
                     format!("It is now called {new}"),
                 )
             }),
-            Form::Account(room) => slug(&values[0]).map(|name| use_account(&room, Some(name))),
+            Form::Account { room, agent } => slug(&values[0]).and_then(|name| {
+                let login = providers::parse(&format!("{agent}/{name}")).map_err(|e| format!("{e:#}"))?;
+                Ok(use_account(&room, &login))
+            }),
             Form::SwitchAmount(room) => switch_amount(room, &values[0]),
             Form::Spares => spare_list(&values[0]),
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
@@ -1983,29 +1994,69 @@ fn quiet_menu(address: &str, session: String) -> Layer {
     }
 }
 
-/// What counts in this room, where it differs from everywhere else.
-fn use_account(room: &str, name: Option<String>) -> Act {
-    let done = match &name {
-        Some(name) => format!("#{room} uses the account {name}. Open it there with: kinwire claude"),
-        None => format!("#{room} uses the usual account"),
-    };
-    Act::Call(Request::ConfigureRoom { room: room.into(), key: "account".into(), value: name }, done)
+fn use_account(room: &str, login: &Login) -> Act {
+    let done = format!("#{room} uses {}. Open it there with: kinwire open", login.said());
+    let value = Some(login.key()).filter(|k| !k.is_empty());
+    Act::Call(Request::ConfigureRoom { room: room.into(), key: "account".into(), value }, done)
 }
 
+/// Every agent, account and model there is on this computer, and what other rooms use.
 fn account_menu(d: &Overview, room: &str) -> Layer {
-    let chosen = d.room_settings.iter().filter(|(_, key, _)| key == "account");
-    let mut names: Vec<String> = chosen.clone().map(|(.., name)| name.clone()).chain(claude::accounts()).collect();
-    names.sort();
-    names.dedup();
-    let own = chosen.clone().find(|(r, ..)| r == room).map(|(.., name)| name);
-    let at = own.and_then(|own| names.iter().position(|n| n == own)).map_or(0, |at| at + 1);
-    let mut items = vec![("The usual one".to_string(), Choice::Do(use_account(room, None)))];
-    items.extend(names.into_iter().map(|name| (name.clone(), Choice::Do(use_account(room, Some(name))))));
-    let hint = "For example work. Claude Code asks you to log in when you open the project for the first time.";
-    let new = ask(Form::Account(room.into()), "Another Claude account", hint, vec![Field::new("Name", "")]);
-    items.push(("Another account".into(), Choice::Open(Box::new(new))));
-    let text = "Counts for sessions that you open with “kinwire claude” in the folder. It stays this way until you change it.";
-    Layer::Menu { title: format!("Claude account of #{room}"), text: text.into(), items, at, chosen: Some(at) }
+    let chosen: Vec<(&str, Login)> = (d.room_settings.iter())
+        .filter(|(_, key, _)| key == "account")
+        .filter_map(|(r, _, value)| Some((r.as_str(), providers::parse(value).ok()?)))
+        .collect();
+    let own = chosen.iter().find(|(r, _)| *r == room).map(|(_, l)| l.clone());
+    let own = own.or_else(|| providers::parse("").ok());
+    let (mut items, mut missing, mut at) = (Vec::new(), Vec::new(), None);
+    for provider in &providers::ALL {
+        let mut logins: Vec<Login> = match provider.path() {
+            Some(_) => provider.logins(),
+            None if provider.is_claude() => provider.logins(),
+            None => Vec::new(),
+        };
+        if logins.is_empty() {
+            let text = match &provider.kind {
+                Kind::Local { start, .. } => {
+                    format!("{} does not answer, or has no models. Start it, for example with: {start}", provider.name)
+                }
+                _ => connect::missing(provider),
+            };
+            let state = if provider.is_local() { "not running" } else { "not installed" };
+            let note = Layer::Note { title: provider.name.into(), text };
+            missing.push((format!("{} {} ({state})", provider.icon, provider.name), Choice::Open(Box::new(note))));
+        }
+        for (_, login) in chosen.iter().filter(|(_, l)| l.provider == provider) {
+            if !logins.contains(login) {
+                logins.push(login.clone());
+            }
+        }
+        for login in logins {
+            if own.as_ref() == Some(&login) {
+                at = Some(items.len());
+            }
+            items.push((login.label(), Choice::Do(use_account(room, &login))));
+        }
+    }
+    let more = |p: &'static Provider| {
+        let hint = format!("For example work. {} asks you to log in when you open the project for the first time.", p.name);
+        let form = Form::Account { room: room.into(), agent: p.id };
+        (
+            format!("{} {}", p.icon, p.name),
+            Choice::Open(Box::new(ask(form, "Another account", &hint, vec![Field::new("Name", "")]))),
+        )
+    };
+    let another = Layer::Menu {
+        title: "Another account".into(),
+        text: "Each account has a folder of its own, with its own login and settings.".into(),
+        items: providers::ALL.iter().filter(|p| p.has_accounts()).map(more).collect(),
+        at: 0,
+        chosen: None,
+    };
+    items.push(("+ Another account".into(), Choice::Open(Box::new(another))));
+    items.extend(missing);
+    let text = "Counts for sessions that you open with “kinwire open” in the folder. It stays this way until you change it.";
+    Layer::Menu { title: format!("Agent and account of #{room}"), text: text.into(), items, at: at.unwrap_or(0), chosen: at }
 }
 
 fn switch_amount(room: Option<String>, text: &str) -> Result<Act, String> {
@@ -2027,8 +2078,11 @@ fn switch_amount(room: Option<String>, text: &str) -> Result<Act, String> {
 
 fn spare_list(text: &str) -> Result<Act, String> {
     let names = crate::switch::parse_spares(text).map_err(|e| format!("{e:#}"))?;
-    let done =
-        if names.is_empty() { "Every other account may be used when switching".into() } else { format!("Spares: {names}") };
+    let done = if names.is_empty() {
+        "Every other Claude account may be used when switching".into()
+    } else {
+        format!("Spares: {names}")
+    };
     Ok(Act::Call(Request::Configure { key: "account-spares".into(), value: names }, done))
 }
 
@@ -2072,7 +2126,7 @@ fn switch_menu(current: &str, room: Option<&str>) -> Layer {
     };
     let title = match room {
         Some(room) => format!("Account switch in #{room}"),
-        None => "Switch Claude accounts".into(),
+        None => "Switch accounts".into(),
     };
     let text = "Off until you turn it on. Plan limits need to be shown, or Kinwire cannot see how much is used. A running session keeps its account.";
     Layer::Menu { title, text: text.into(), items, at, chosen: Some(at) }
@@ -2088,6 +2142,7 @@ fn switch_in_room(d: &Overview, room: &str) -> (String, Choice) {
     (format!("Account switch: {}", shown.to_lowercase()), Choice::Open(Box::new(switch_menu(current, Some(room)))))
 }
 
+/// What counts in this room, where it differs from everywhere else.
 fn room_menu(d: &Overview, room: &str) -> Layer {
     let own = |key: &str| d.room_settings.iter().find(|(r, k, _)| r == room && k == key).map(|(.., v)| v.clone());
     let choose = |title: &str, key: &str, options: Vec<(String, String)>| {
@@ -2112,7 +2167,7 @@ fn room_menu(d: &Overview, room: &str) -> Layer {
         choose("Locks count", "lock-scope", named(&["project", "branch"], view::scope_name)),
         choose("Locked after an edit", "lock-minutes", LOCK_MINUTES.iter().map(|m| (m.to_string(), view::span(*m))).collect()),
         (
-            format!("Claude account: {}", own("account").unwrap_or_else(|| "the usual one".into())),
+            format!("Opens with: {}", providers::label(&own("account").unwrap_or_default())),
             Choice::Open(Box::new(account_menu(d, room))),
         ),
         switch_in_room(d, room),

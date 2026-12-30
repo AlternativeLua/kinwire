@@ -64,7 +64,7 @@ impl Computer {
                 let _ = tx.send(value["message"]["content"].as_str().unwrap().to_string());
             }
         });
-        let caller = Caller { session: id, pid: None, cwd: self.folder(folder), socket: Some(socket) };
+        let caller = Caller { session: id, pid: None, cwd: self.folder(folder), socket: Some(socket), program: String::new() };
         self.node.register(caller.clone()).unwrap();
         Window { caller, inbox }
     }

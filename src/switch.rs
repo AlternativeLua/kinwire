@@ -1,7 +1,7 @@
-//! Opening Claude Code with another local account when a plan limit is reached. Off until the person turns it on.
+//! Opening another account when a plan limit is reached. Off until the person turns it on.
 
 use crate::claude;
-use crate::guard;
+use crate::providers;
 use crate::wire::{Plan, Window, now};
 use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::HashMap;
@@ -33,13 +33,14 @@ pub fn parse_mode(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
-/// Spare names as stored: `usual` for the empty login, otherwise slugs.
+/// Spare names as stored: `usual` for the usual Claude account, otherwise as `providers` writes them.
 pub fn parse_spares(value: &str) -> Result<String> {
     let mut names = Vec::new();
     for name in value.split_whitespace() {
-        ensure!(name == "usual" || guard::is_slug(name), "an account name can use a-z, 0-9, - and _, up to 32 characters");
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
+        let key = if name == "usual" { String::new() } else { providers::parse(name)?.key() };
+        let name = if key.is_empty() { "usual".to_string() } else { key };
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     Ok(names.join(" "))
@@ -68,7 +69,7 @@ fn over(plan: Option<&Plan>, at: f64, now_ms: i64) -> Option<bool> {
     plan.and_then(|plan| plan_used(plan, now_ms)).map(|used| used >= at)
 }
 
-/// Which login `kinwire claude` opens, and why.
+/// Which login `kinwire open` opens, and why.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Pick {
     pub login: String,
@@ -89,7 +90,9 @@ fn why_of(mode: &str) -> String {
 
 fn candidates(preferred: &str, spares: &str, local: &[String]) -> Vec<String> {
     let listed: Vec<String> = if spares.split_whitespace().next().is_none() {
-        local.iter().filter(|login| *login != preferred).cloned().collect()
+        // Another agent only takes over when the person named it.
+        let same = |login: &String| providers::parse(login).is_ok_and(|l| l.provider.is_claude());
+        local.iter().filter(|login| *login != preferred && same(login)).cloned().collect()
     } else {
         spares.split_whitespace().map(spare_login).filter(|login| login != preferred).collect()
     };
@@ -135,7 +138,12 @@ pub fn pick(preferred: &str, mode: &str, spares: &str, plans: &HashMap<String, P
 
 /// The same choice, from the folders and plans on this computer.
 pub fn pick_here(preferred: &str, mode: &str, spares: &str, plans: &HashMap<String, Plan>) -> Pick {
-    pick(preferred, mode, spares, plans, &claude::logins(), now())
+    let other = |key: &str| providers::parse(key).ok().filter(|l| !l.provider.is_claude());
+    let mut local = claude::logins();
+    // Whether the chosen agent can be opened is found out, and said, when it is.
+    local.extend(other(preferred).map(|l| l.key()));
+    local.extend(spares.split_whitespace().filter_map(other).filter(|l| l.ready()).map(|l| l.key()));
+    pick(preferred, mode, spares, plans, &local, now())
 }
 
 /// What `kinwire set` and the overview show for a switch mode.
@@ -220,6 +228,21 @@ mod tests {
         let either =
             plans(vec![plan("work", Some(window(10.0, 0)), Some(window(100.0, 0))), plan("", Some(window(1.0, 0)), None)]);
         assert_eq!(pick("work", "hit", "usual", &either, &local(), 0).login, "");
+    }
+
+    #[test]
+    fn another_agent_takes_over_only_when_it_is_named() {
+        let mut local = local();
+        local.push("codex".into());
+        let full = plans(vec![
+            plan("work", Some(window(100.0, 0)), None),
+            plan("", Some(window(100.0, 0)), None),
+            plan("home", Some(window(100.0, 0)), None),
+        ]);
+        assert!(pick("work", "hit", "", &full, &local, 0).blocked);
+        assert_eq!(pick("work", "hit", "home codex", &full, &local, 0).login, "codex");
+        assert_eq!(pick("codex", "hit", "", &full, &local, 0), Pick { login: "codex".into(), ..Pick::default() });
+        assert_eq!(parse_spares("usual claude codex/usual ollama/qwen3:8b").unwrap(), "usual codex ollama/qwen3:8b");
     }
 
     #[test]

@@ -281,6 +281,7 @@ fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
     let agents = (0..files)
         .map(|n| Agent {
             status: Default::default(),
+            program: String::new(),
             name: format!("a{n}"),
             level: Default::default(),
             quiet: false,

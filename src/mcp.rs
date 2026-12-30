@@ -3,6 +3,7 @@ use crate::ipc::{self, Request};
 use crate::issues::{self, Around};
 use crate::locks::{Block, LockView, Taken, issue_key, issue_name, thing};
 use crate::node::{Caller, Letter, held_until};
+use crate::providers;
 use crate::runs::{self, Plan, Planned, Report, RunView};
 use crate::wire::{Agent, Level, now, system_name};
 use anyhow::Result;
@@ -350,6 +351,8 @@ impl Server {
         out.push_str(standing(who.me.level));
         if !who.me.wakes {
             out.push_str(" Messages cannot wake this session; read them with `inbox`.");
+        } else if providers::find(&self.caller.program).is_some_and(|p| p.hooked()) {
+            out.push_str(" Messages reach this session when a turn of it begins or ends.");
         }
         if who.me.quiet_until > now() {
             write!(
@@ -677,13 +680,22 @@ impl ServerHandler for Server {
 }
 
 pub async fn serve(home: Home) -> Result<()> {
-    let pid = rustix::process::getppid().map(|p| p.as_raw_nonzero().get());
-    let cwd = match std::env::var_os("CLAUDE_PROJECT_DIR") {
+    // An agent of another kind may itself have been started from Claude Code, whose variables it then still has.
+    let other = providers::started_by().filter(|(p, _)| p.hooked());
+    let parent = rustix::process::getppid().map(|p| p.as_raw_nonzero().get());
+    let pid = other.map(|(_, pid)| pid).or(parent);
+    let cwd = match std::env::var_os("CLAUDE_PROJECT_DIR").filter(|_| other.is_none()) {
         Some(dir) => dir.into(),
         None => std::env::current_dir()?,
     };
-    let session = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_else(|_| format!("pid-{}", pid.unwrap_or(0)));
-    let server = Server { home, caller: Caller { session, pid, cwd, socket: None } };
+    let claude = std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|_| other.is_none());
+    let program = match (other, &claude) {
+        (Some((provider, _)), _) => provider.id.into(),
+        (_, Some(_)) => providers::program_of(&providers::login_here(&providers::ALL[0])),
+        _ => String::new(),
+    };
+    let session = claude.unwrap_or_else(|| format!("pid-{}", pid.unwrap_or(0)));
+    let server = Server { home, caller: Caller { session, pid, cwd, socket: None, program } };
     server.serve(rmcp::transport::stdio()).await?.waiting().await?;
     Ok(())
 }

@@ -4,6 +4,7 @@ use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
 use kinwire::mcp;
 use kinwire::node::Node;
+use kinwire::providers;
 use kinwire::store::Forget;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ macro_rules! println {
 
 mod commands;
 mod hooks;
+mod others;
 
 /// A private, encrypted line between coding agents on different computers and accounts.
 ///
@@ -115,7 +117,23 @@ enum Cmd {
         #[arg(long)]
         room: Option<String>,
     },
-    /// Open Claude Code with the account chosen for this project: `kinwire set account work --room game`
+    /// Open the agent and account chosen for this project: `kinwire set account codex/work --room game`
+    Open {
+        /// Another one just for now, such as work, codex, grok/work, antigravity or ollama/qwen3:8b
+        #[arg(long)]
+        with: Option<String>,
+        /// Passed on to the agent
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+    /// Show the agents Kinwire works with, or add it to one: `kinwire connect codex/work`
+    Connect {
+        agent: Option<String>,
+        /// Take Kinwire out of it again
+        #[arg(long, requires = "agent")]
+        remove: bool,
+    },
+    /// Open Claude Code with the account chosen for this project
     Claude {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
@@ -172,7 +190,13 @@ enum Cmd {
     #[command(hide = true)]
     Statusline,
     #[command(hide = true)]
-    Hook { event: String, file: Option<PathBuf> },
+    Hook {
+        event: String,
+        file: Option<PathBuf>,
+        /// The agent that calls it, where it is not Claude Code
+        #[arg(long)]
+        from: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -295,7 +319,8 @@ enum PeerCmd {
 
 /// Pairing and sharing are the user's decisions, so an agent may not make them on its own.
 fn person_only() -> Result<()> {
-    if std::env::var_os("CLAUDECODE").is_some() || !std::io::stdin().is_terminal() {
+    let agent = || providers::started_by().is_some_and(|(p, _)| p.hooked());
+    if std::env::var_os("CLAUDECODE").is_some() || !std::io::stdin().is_terminal() || agent() {
         bail!("only a person can do this. Ask your user to run it in their own terminal");
     }
     Ok(())
@@ -338,6 +363,7 @@ fn only_looks(command: &Cmd) -> bool {
             | Cmd::Issues { command: None }
             | Cmd::Tests { command: None }
             | Cmd::Set { name: None, .. }
+            | Cmd::Connect { agent: None, .. }
             | Cmd::Quiet { time: None, .. }
             | Cmd::Level { level: None, .. }
             | Cmd::Coauthor(CoauthorCmd::List)
@@ -357,7 +383,8 @@ async fn run(command: Cmd) -> Result<()> {
         }
         Cmd::Mcp => return mcp::serve(home).await,
         Cmd::Statusline => return hooks::status_line(&home).await,
-        Cmd::Hook { event, file } => return hooks::run(&home, &event, file).await,
+        Cmd::Hook { event, from: Some(from), .. } => return others::run(&home, &event, &from).await,
+        Cmd::Hook { event, file, .. } => return hooks::run(&home, &event, file).await,
         _ if !only_looks(&command) => person_only()?,
         // An agent does not put back on what the person switched off.
         _ if home.stopped().exists() && !ipc::running(&home).await && person_only().is_err() => {
@@ -402,7 +429,10 @@ async fn run(command: Cmd) -> Result<()> {
             commands::set_in_room(&home, room, name, value).await
         }
         Cmd::Set { name: Some(name), value: Some(value), room: None } => commands::set(&home, name, value).await,
+        Cmd::Open { with, args } => commands::open(&home, with, args).await,
         Cmd::Claude { args } => commands::open_claude(&home, args).await,
+        Cmd::Connect { agent: None, .. } => commands::agents(),
+        Cmd::Connect { agent: Some(agent), remove } => commands::connect(&agent, remove),
         Cmd::Room(command) => commands::room(&home, command).await,
         Cmd::Invite { mine, room, minutes, long } => commands::invite(&home, mine, room, minutes, long).await,
         Cmd::Join { code } => commands::join(&home, code.join(" ")).await,

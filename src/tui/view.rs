@@ -1,6 +1,7 @@
 use super::{App, Field, Hit, Layer, Reader, Row, Set, Tab};
 use crate::locks::issue_name;
 use crate::node::{Letter, Overview, Seen, Settings, held_until};
+use crate::providers;
 use crate::runs::{self, Standing};
 use crate::wire::{Level, Spent, Window, now};
 use ratatui::Frame;
@@ -668,6 +669,8 @@ fn about_agent(app: &App, d: &Overview, a: &Seen, look: Look<'_>, width: usize) 
         left.push(quiet(format!("{}{time}", " ".repeat(width.saturating_sub(used + time.width())))));
         lines.push(Line::from(left));
     }
+    // Last, so that it takes no room from what goes on where there is little; the icon in the list says it as well.
+    lines.extend(providers::find(&a.agent.program).map(|p| row("Runs in", format!("{} {}", p.icon, p.name))));
     lines
 }
 
@@ -692,7 +695,8 @@ fn agent_item(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Item {
     let doing =
         a.agent.working_on.clone().filter(|_| s.doing.is_none()).or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
     let waits = s.waits_for.as_ref().map(|w| format!("waits for {w}")).or_else(|| (s.state == "idle").then(|| "idle".into()));
-    let mut texts = vec![(INDENT, plain(a.agent.name.clone()))];
+    // The icon hangs before the name, so names stay on the same line as everything else.
+    let mut texts = vec![(0, quiet(providers::icon(&a.agent.program))), (INDENT, plain(a.agent.name.clone()))];
     let at = if width >= 72 { FOURTH } else { SECOND };
     if at == FOURTH {
         texts.extend([(SECOND, quiet(a.agent.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default())), (THIRD, level)]);
@@ -1043,10 +1047,10 @@ fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
             right: None,
         });
         for plan in plans {
-            if !plan.login.is_empty() {
+            if !plan.login.is_empty() || plans.len() > 1 {
                 items.push(Item {
                     row: None,
-                    left: cells(width, vec![(INDENT, quiet(format!("Account {}", plan.login)))]),
+                    left: cells(width, vec![(INDENT, quiet(providers::label(&plan.login)))]),
                     right: None,
                 });
             }
@@ -1077,8 +1081,12 @@ fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
         });
         for (address, s) in sessions {
             let room = s.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default();
+            let icon = d.agents.iter().find(|a| a.address == address).map_or("", |a| providers::icon(&a.agent.program));
             items.push(Item {
-                left: cells(context_at.saturating_sub(17), vec![(INDENT, plain(s.agent.clone())), (room_at, quiet(room))]),
+                left: cells(
+                    context_at.saturating_sub(17),
+                    vec![(0, quiet(icon)), (INDENT, plain(s.agent.clone())), (room_at, quiet(room))],
+                ),
                 row: Some(Row::Agent(address)),
                 right: Some(numbers(context_of(s), short(s.input), short(s.cached), short(s.output), PLAIN)),
             });
@@ -1117,7 +1125,8 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
             }
             Set::AccountSwitch => (None, "Account switch".into(), crate::switch::mode_name(&s.account_switch), false),
             Set::AccountSpares => {
-                let value = if s.account_spares.is_empty() { "Every other account".into() } else { s.account_spares.clone() };
+                let value =
+                    if s.account_spares.is_empty() { "Every other Claude account".into() } else { s.account_spares.clone() };
                 (None, "Spare accounts".into(), value, false)
             }
             Set::Room(name) => {
@@ -1125,7 +1134,7 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
                 let first = d.rooms.first().is_some_and(|(n, _)| n == name);
                 let mut own = String::new();
                 for (_, _, account) in d.room_settings.iter().filter(|(r, key, _)| r == name && key == "account") {
-                    own = format!(", account {account}");
+                    own = format!(", {}", providers::label(account));
                 }
                 if d.room_settings.iter().any(|(r, key, _)| r == name && key == "account-switch") {
                     own.push_str(", own account switch");
@@ -1190,9 +1199,11 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
             }
             Set::Limits => "How much of your Claude plan is used. Kinwire gets it as the status line of Claude Code.",
             Set::AccountSwitch => {
-                "Off until you turn it on. Then kinwire claude can open another account when a limit is hit, near, or at a custom amount."
+                "Off until you turn it on. Then kinwire open can use another account when a limit is hit, near, or at a custom amount."
             }
-            Set::AccountSpares => "Accounts that may be used instead. Empty means every other Claude account on this computer.",
+            Set::AccountSpares => {
+                "Accounts that may be used instead, also of other agents. Empty means every other Claude account here."
+            }
             Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
             Set::AddRoom => "A room is one project folder that you can share with other people.",
             Set::Level => {

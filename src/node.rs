@@ -4,6 +4,7 @@ use crate::guard::{self, Limit, Rates};
 use crate::home::Home;
 use crate::locks::{LockView, Table};
 use crate::net::{Link, Network, PeerStatus};
+use crate::providers;
 use crate::runs::{RunView, Runs};
 use crate::store::{Forget, LOCAL, Mail, NewMail, Peer, SavedSession, Store};
 use crate::wire::{Agent, Answer, Credit, Envelope, HUMAN, Invite, Level, MAX_TEXT, Status, Turn, new_id, now, system, valid_id};
@@ -77,6 +78,8 @@ pub(crate) struct Session {
     pub cwd: PathBuf,
     pub socket: Option<PathBuf>,
     pub pid: Option<i32>,
+    /// Which coding agent it is, as `providers` names it. Empty where nothing said so.
+    pub program: String,
     pub working_on: Option<String>,
     pub files: Vec<String>,
     pub level: Level,
@@ -103,6 +106,16 @@ impl Session {
         self.files.clear();
     }
 
+    /// Runs in an agent that has hooks of its own instead of an inbox, so messages come when a turn begins or ends.
+    pub(crate) fn hooked(&self) -> bool {
+        self.pid.is_some() && providers::find(&self.program).is_some_and(|p| p.hooked())
+    }
+
+    /// Whether anything told to it arrives without it asking.
+    pub(crate) fn hears(&self) -> bool {
+        self.socket.is_some() || self.hooked()
+    }
+
     fn answers_to(&self, name: &str) -> bool {
         self.name == name || self.earlier_names.iter().any(|n| n == name)
     }
@@ -114,6 +127,7 @@ impl Session {
             cwd: self.cwd.clone(),
             socket: self.socket.clone(),
             pid: self.pid,
+            program: self.program.clone(),
         }
     }
 
@@ -126,6 +140,7 @@ impl Session {
             level: self.level,
             quiet,
             status: Status { age_seconds: ((now() - self.status.1).max(0) / 1000) as u64, ..self.status.0.clone() },
+            program: self.program.clone(),
         }
     }
 }
@@ -146,6 +161,8 @@ pub struct Caller {
     pub pid: Option<i32>,
     pub cwd: PathBuf,
     pub socket: Option<PathBuf>,
+    #[serde(default)]
+    pub program: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,7 +273,7 @@ pub struct Settings {
     pub account_spares: String,
 }
 
-/// Which Claude account `kinwire claude` opens for a folder.
+/// Which agent and account `kinwire open` opens for a folder, as `providers` writes them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Opening {
     #[serde(default)]
@@ -406,9 +423,10 @@ impl Node {
             outcomes: broadcast::channel(256).0,
         }));
         for s in saved {
-            let open = s.pid.is_some_and(alive) && s.socket.as_ref().is_some_and(|p| p.exists());
+            let hooked = s.socket.is_none() && providers::find(&s.program).is_some_and(|p| p.hooked());
+            let open = s.pid.is_some_and(alive) && (hooked || s.socket.as_ref().is_some_and(|p| p.exists()));
             if open {
-                node.register(Caller { session: s.id, pid: s.pid, cwd: s.cwd, socket: s.socket })?;
+                node.register(Caller { session: s.id, pid: s.pid, cwd: s.cwd, socket: s.socket, program: s.program })?;
             } else {
                 lock(&node.0.store).end_session(&s.id)?;
             }
@@ -525,6 +543,9 @@ impl Node {
                 }
                 let s = &mut sessions[index];
                 s.pid = caller.pid.or(s.pid);
+                if !caller.program.is_empty() {
+                    s.program = caller.program;
+                }
                 if caller.socket.is_some() && caller.socket != s.socket {
                     let first = s.socket.is_none();
                     s.socket = caller.socket;
@@ -555,6 +576,7 @@ impl Node {
                     cwd: caller.cwd,
                     socket: caller.socket,
                     pid: caller.pid,
+                    program: caller.program,
                     working_on: None,
                     files: Vec::new(),
                     level,
@@ -588,7 +610,7 @@ impl Node {
             name: s.name.clone(),
             device: self.device()?,
             room: s.room.clone(),
-            wakes: s.socket.is_some(),
+            wakes: s.hears(),
             level: s.level,
             quiet_until,
             locks,
@@ -724,7 +746,7 @@ impl Node {
     }
 
     pub(crate) fn tell(&self, session: &str, text: String) {
-        if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == session && s.socket.is_some())
+        if let Some(s) = lock(&self.0.sessions).iter_mut().find(|s| s.id == session && s.hears())
             && s.notices.len() < MAX_NOTICES
             && !s.notices.contains(&text)
         {
@@ -887,7 +909,7 @@ impl Node {
 
     pub fn who(&self, caller: &Caller) -> Result<Who> {
         let (id, name, room, wakes, level) =
-            self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.socket.is_some(), s.level))?;
+            self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.hears(), s.level))?;
         let (working_on, files) = self.with_session(caller, |s| (s.working_on.clone(), s.files.clone()))?;
         let device = self.device()?;
         let mut agents: Vec<Seen> = lock(&self.0.sessions)
@@ -1682,6 +1704,29 @@ impl Node {
         mail.into_iter().map(|m| self.letter(m)).collect()
     }
 
+    /// What a session without an inbox of its own is told by its hooks: news of Kinwire, then what others wrote.
+    pub fn collect(&self, caller: &Caller) -> Result<Vec<String>> {
+        let (session, room, level, notices) = self.with_session(caller, |s| {
+            let notices = if self.is_quiet(&s.id) { Vec::new() } else { std::mem::take(&mut s.notices) };
+            (s.saved(), s.room.clone(), s.level, notices)
+        })?;
+        self.keep_issues(&session.id)?;
+        let here = self.device()?;
+        let mail = self.claim(&session.id, &session.cwd, room.as_deref())?;
+        let mut parts = Vec::new();
+        if !notices.is_empty() {
+            parts.push(format!("[kinwire notice] {}", notices.join("\n")));
+        }
+        for m in &mail {
+            parts.extend(self.sender_of(m, level)?.map(|sender| deliver::render(m, &sender, &here)));
+        }
+        let seqs: Vec<i64> = mail.iter().map(|m| m.seq).collect();
+        lock(&self.0.store).hand_over(&seqs, &session.id, &session.name)?;
+        let ids: Vec<String> = mail.into_iter().map(|m| m.id).collect();
+        self.were_read(&session.id, &session.name, &ids)?;
+        Ok(parts)
+    }
+
     pub fn log(&self, limit: u32) -> Result<Vec<Letter>> {
         let mail = lock(&self.0.store).log(limit.clamp(1, 1000))?;
         mail.into_iter().map(|m| self.letter(m)).collect()
@@ -1774,7 +1819,12 @@ impl Node {
             let fine = match key {
                 "locks" => matches!(value, "auto" | "manual" | "off"),
                 "lock-scope" => matches!(value, "project" | "branch"),
-                "account" => guard::is_slug(value),
+                "account" => {
+                    let login = providers::parse(value)?;
+                    // The usual Claude account is what a room without a choice has.
+                    let key = Some(login.key()).filter(|k| !k.is_empty());
+                    return lock(&self.0.store).set_room(room, "account", key.as_deref());
+                }
                 "account-switch" => crate::switch::parse_mode(value).is_ok(),
                 _ => value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)),
             };
@@ -1784,7 +1834,7 @@ impl Node {
         self.apply_lock_settings()
     }
 
-    /// The account `kinwire claude` opens for this folder. Switching never rewrites the room's preferred account.
+    /// The account `kinwire open` opens for this folder. Switching never rewrites the room's preferred account.
     pub fn account_for(&self, folder: &Path) -> Result<Opening> {
         let room = self.room_for(folder)?;
         let store = lock(&self.0.store);

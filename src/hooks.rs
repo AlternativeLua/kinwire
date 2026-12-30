@@ -8,6 +8,7 @@ use kinwire::ipc::{self, Request};
 use kinwire::locks::Taken;
 use kinwire::mcp;
 use kinwire::node::{Caller, Opening};
+use kinwire::providers;
 use kinwire::usage::Line;
 use kinwire::wire::{Credit, Turn, now};
 use serde::Deserialize;
@@ -36,11 +37,13 @@ pub async fn run(home: &Home, event: &str, file: Option<PathBuf>) -> Result<()> 
 
 /// The session a command was started from, if there is one.
 fn from_session() -> Option<Caller> {
+    if let Some((_, pid)) = providers::started_by().filter(|(p, _)| p.hooked()) {
+        return Some(Caller { session: format!("pid-{pid}"), pid: Some(pid), ..Caller::default() });
+    }
     Some(Caller {
         session: std::env::var("CLAUDE_CODE_SESSION_ID").ok()?,
         pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
-        cwd: PathBuf::new(),
-        socket: None,
+        ..Caller::default()
     })
 }
 
@@ -87,7 +90,7 @@ async fn seen(home: &Home) -> Result<()> {
         session: input.session_id,
         pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
         cwd: input.cwd,
-        socket: None,
+        ..Caller::default()
     };
     if ipc::running(home).await {
         let turn = if input.prompt.is_some() { Turn::Works } else { Turn::Idle };
@@ -145,7 +148,7 @@ async fn turned(home: &Home, event: &str) -> Result<()> {
         session: input.session_id,
         pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
         cwd: input.cwd,
-        socket: None,
+        ..Caller::default()
     };
     let turn = match event {
         "asks" => Turn::Asks { question: input.tool_name == "AskUserQuestion" },
@@ -179,7 +182,7 @@ pub async fn status_line(home: &Home) -> Result<()> {
     };
     let told = async {
         if !line.session_id.is_empty() && ipc::running(home).await {
-            let caller = Caller { session: line.session_id.clone(), pid: None, cwd: PathBuf::new(), socket: None };
+            let caller = Caller { session: line.session_id.clone(), ..Caller::default() };
             let login = claude::account_here();
             let request = Request::StatusLine { caller, login, line: Box::new(line.clone()) };
             let _ = tokio::time::timeout(Duration::from_secs(1), ipc::call::<()>(home, &request)).await;
@@ -200,7 +203,7 @@ async fn before_edit(home: &Home) -> Result<()> {
         session: input.session_id,
         pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
         cwd: input.cwd,
-        socket: None,
+        ..Caller::default()
     };
     let request = Request::BeforeEdit { caller, file: input.tool_input.file_path };
     let taken: Taken = tokio::time::timeout(Duration::from_secs(5), ipc::call(home, &request)).await??;
@@ -241,41 +244,21 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         println!("Kinwire: your user has stopped it, so its tools do not work in this session until they run `kinwire start`.");
         return Ok(());
     }
-    if ipc::running(home).await {
-        let status: ipc::Status = ipc::call(home, &Request::Status).await?;
-        if status.version != env!("CARGO_PKG_VERSION") {
-            ipc::stop(home).await?;
-        }
-    }
-    ipc::ensure_running(home).await?;
+    up_to_date(home).await?;
+    let here = providers::login_here(&providers::ALL[0]);
     let caller = Caller {
         session: input.session_id,
         pid: std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok()),
         cwd: input.cwd,
         socket: std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(PathBuf::from),
+        program: providers::program_of(&here),
     };
     let folder = caller.cwd.clone();
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
     let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await.unwrap_or_default();
     let new = !matches!(input.source.as_str(), "clear" | "compact");
-    let here = claude::account_here();
     let warning = new.then(|| account_warning(&open, &here)).flatten();
-    let mut text = String::new();
-    if let Some(room) = me.room {
-        let locks = match me.locks.as_str() {
-            "auto" => " A file you edit is locked for the others for a while, and their locks stop your edits.",
-            "manual" => " Files another agent locked cannot be edited; use `lock` before a larger change.",
-            _ => "",
-        };
-        text = format!(
-            "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
-             Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them. \
-             Before you work on an issue, `claim` it.{}{locks}",
-            me.name,
-            me.device,
-            mcp::standing(me.level)
-        );
-    }
+    let text = welcome(&me);
     match warning {
         // Only the person sees the warning.
         Some(warning) => println!(
@@ -288,27 +271,53 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     Ok(())
 }
 
-/// Only the person sees this. A session already on the account `kinwire claude` would open now is left alone.
-fn account_warning(open: &Opening, here: &str) -> Option<String> {
+/// Starts the background program, or puts this version in the place of another one.
+pub async fn up_to_date(home: &Home) -> Result<()> {
+    if ipc::running(home).await {
+        let status: ipc::Status = ipc::call(home, &Request::Status).await?;
+        if status.version != env!("CARGO_PKG_VERSION") {
+            ipc::stop(home).await?;
+        }
+    }
+    ipc::ensure_running(home).await
+}
+
+/// What a session is told about itself when it starts. Nothing where it is in no room.
+pub fn welcome(me: &ipc::Registered) -> String {
+    let Some(room) = &me.room else { return String::new() };
+    let locks = match me.locks.as_str() {
+        "auto" => " A file you edit is locked for the others for a while, and their locks stop your edits.",
+        "manual" => " Files another agent locked cannot be edited; use `lock` before a larger change.",
+        _ => "",
+    };
+    format!(
+        "Kinwire: this session is {}@{} in room #{room}, shared with agents on other computers. \
+         Use the kinwire tools `who`, `send`, `lock` and `unlock` when working with them. \
+         Before you work on an issue, `claim` it.{}{locks}",
+        me.name,
+        me.device,
+        mcp::standing(me.level)
+    )
+}
+
+/// Only the person sees this. A session already on the account `kinwire open` would open now is left alone.
+pub fn account_warning(open: &Opening, here: &str) -> Option<String> {
     if here == open.login {
         return None;
     }
     let place = open.room.as_deref().map(|room| format!("#{room}: ")).unwrap_or_default();
     if open.over && here == open.preferred {
-        let account = if open.preferred.is_empty() {
-            "The usual Claude account".into()
-        } else {
-            format!("The Claude account “{}”", open.preferred)
-        };
+        let account = providers::said(&open.preferred);
         return Some(format!(
-            "{place}{account} is at its limit, and this session still uses it. To change that, close it and run: kinwire claude"
+            "{place}{account} is at its limit, and this session still uses it. To change that, close it and run: kinwire open"
         ));
     }
     if open.named && here != open.preferred {
         let room = open.room.as_deref()?;
-        let account = &open.preferred;
+        let account = providers::said(&open.preferred);
         return Some(format!(
-            "#{room} is set to use the Claude account “{account}”, but this session uses another one. To change that, close it and run: kinwire claude"
+            "#{room} is set to use {account}, but this session uses {}. To change that, close it and run: kinwire open",
+            providers::said(here)
         ));
     }
     None

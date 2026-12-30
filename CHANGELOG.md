@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0
+
+### Features
+- Codex, Grok Build and Antigravity can take part: messages, file locks, issues and live status. `kinwire connect` shows which agents there are and adds Kinwire to one.
+- Use models on this computer with Ollama, LM Studio or llama.cpp. Claude Code is the agent, and nothing goes to your Claude account.
+- Choose the agent, account or model of each project, such as `codex/work` or `ollama/qwen3:8b`, and open it with `kinwire open`. `kinwire claude` still works for projects that use Claude Code.
+- Each agent has an icon that shows what it runs in.
+- An account of another agent can be a spare one for when a Claude limit is reached, if you name it.
+
 ## 0.9.0
 
 ### Features

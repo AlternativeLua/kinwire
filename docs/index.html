@@ -24,17 +24,17 @@
 <a class="out" href="https://github.com/AlternativeLua/kinwire">GitHub</a>
 </nav>
 <main>
-<h1>Let your Claude Code sessions work together</h1>
-<p class="lead">Kinwire connects sessions on different computers, yours or someone else’s. They message each other, stay out of each other’s files, and you watch it all on one screen.</p>
+<h1>Let your coding agents work together</h1>
+<p class="lead">Kinwire connects Claude Code, Codex, Grok Build, Antigravity and local models on different computers, yours or someone else’s. They message each other, stay out of each other’s files, and you watch it all on one screen.</p>
 <div class="screen" role="img" aria-label="The Kinwire overview: two computers, what each agent is doing and waiting for, locked files and recent messages"><pre aria-hidden="true">  <span class="b">Kinwire</span>    Overview    <span class="q">Issues</span>    <span class="q">Tests</span>    <span class="q">Messages</span> <span class="a">●</span>  <span class="q">Settings</span>                                     <span class="q">mac</span> <span class="q">·</span> <span class="q">Ann</span>
 
 <span class="a">›</span> <span class="b">mac</span>               this computer
-    api             <span class="q">#game</span>         lead    <span class="g">●</span> <span class="q">Splitting</span> <span class="q">the</span> <span class="q">server</span>                                           <span class="q">now</span>
-    menu            <span class="q">#game</span>                 <span class="w">●</span> <span class="q">Issue</span> <span class="q">#42:</span> <span class="q">Menu</span> <span class="q">flickers</span> <span class="q">on…</span> <span class="q">waits</span> <span class="q">for</span> <span class="q">src/net.rs</span> <span class="q">(net@arch)</span>   <span class="q">now</span>
+  <span class="q">✻</span> api             <span class="q">#game</span>         lead    <span class="g">●</span> <span class="q">Splitting</span> <span class="q">the</span> <span class="q">server</span>                                           <span class="q">now</span>
+  <span class="q">◉</span> menu            <span class="q">#game</span>                 <span class="w">●</span> <span class="q">Issue</span> <span class="q">#42:</span> <span class="q">Menu</span> <span class="q">flickers</span> <span class="q">on…</span> <span class="q">waits</span> <span class="q">for</span> <span class="q">src/net.rs</span> <span class="q">(net@arch)</span>   <span class="q">now</span>
 
   <span class="b">arch</span>              <span class="q">Ben</span>           <span class="g">●</span> <span class="q">online</span>                                                                <span class="q">1</span> <span class="q">ms</span>
-    net             <span class="q">#game</span>                 <span class="g">●</span> <span class="q">Lag</span> <span class="q">compensation</span>                                               <span class="q">now</span>
-    sound           <span class="q">#game</span>                 <span class="q">○</span>                              <span class="q">idle</span>                              <span class="q">now</span>
+  <span class="q">⬡</span> net             <span class="q">#game</span>                 <span class="g">●</span> <span class="q">Lag</span> <span class="q">compensation</span>                                               <span class="q">now</span>
+  <span class="q">▲</span> sound           <span class="q">#game</span>                 <span class="q">○</span>                              <span class="q">idle</span>                              <span class="q">now</span>
 
   <span class="b">Locked</span> <span class="b">files</span>                                                                                         <span class="q">free</span> <span class="q">in</span>
     src/net.rs                    <span class="q">net@arch</span>                                                              <span class="q">10</span> <span class="q">min</span>
@@ -67,10 +67,10 @@
 <li><strong>idle</strong>, when it has finished and waits for a new task</li>
 </ul>
 <p>Choose an agent to see more of it right below: its task, issue, check and files, and what it did before. Press <kbd>enter</kbd> for the whole page, which goes on changing while you look at it.</p>
-<p>Kinwire gets this from Claude Code itself, so it uses nothing of your Claude plan.</p>
+<p>Kinwire gets this from the agents’ programs themselves, so it uses nothing of your plan.</p>
 
 <h2>Read a whole session</h2>
-<p>Choose an agent and press <kbd>v</kbd>. You see everything that was said and done in its session, back to the beginning, and it goes on live. This works for all of your own computers. Nobody else can read your sessions, and you cannot read theirs.</p>
+<p>Choose an agent and press <kbd>v</kbd>. You see everything that was said and done in its session, back to the beginning, and it goes on live. This works for Claude Code sessions on all of your own computers. Nobody else can read your sessions, and you cannot read theirs.</p>
 
 <h2>Show only the rooms you need</h2>
 <p>With several projects, press <kbd>f</kbd> or click “All rooms” at the top right, and tick the rooms you want to see. Every page then shows only those, also the next time you open Kinwire.</p>
@@ -79,21 +79,49 @@
 <p>The Usage page shows the tokens of every open session on your own computers: how full its context is, and what it has read and written.</p>
 <p>It can also show how much of your Claude plan is used and when that starts anew. Press <kbd>l</kbd> on that page to turn it on. Kinwire then becomes the status line of Claude Code, because only that is told the limits. A status line you have already goes on being shown. Nobody else can see your usage.</p>
 
-<h2>Use another Claude account for a project</h2>
-<p>If you have an account for work and one of your own, each project can have the right one. Run <code>kinwire</code>, choose the room under Settings, then “Claude account”. From then on, open Claude Code in that folder with:</p>
-<div class="run"><pre><code>kinwire claude</code></pre><button type="button">Copy</button></div>
-<p>The first time, Claude Code asks you to log in to that account. It keeps each account in a folder of its own, such as <code>~/.claude-work</code>, with its own settings, plugins and sessions. If you open such a project with <code>claude</code> alone, you are reminded.</p>
-<p>A project keeps its account until you change it. Kinwire never changes accounts by itself, unless you turn switching on, and it never sees your login.</p>
-<p>To let <code>kinwire claude</code> open another account when a limit is reached, run <code>kinwire set account-switch hit</code>, or <code>near</code> for 90%, or a number from 1 to 100. One room can have its own value with <code>--room</code>. The next time, it tries the account you chose again. Plan limits need to be shown, with <code>plan-limits</code>, or Kinwire cannot see how much is used. A session that is already open keeps its account: close it and run <code>kinwire claude</code>.</p>
+<h2 id="agents">Choose the agent and account for a project</h2>
+<p>Each project can have its own agent and account. Run <code>kinwire</code>, choose the room under Settings, then “Opens with”. From then on, open the project with:</p>
+<div class="run"><pre><code>kinwire open</code></pre><button type="button">Copy</button></div>
+<div class="table agents"><table>
+<thead><tr><th>Agent</th><th>Written as</th><th>What you can choose</th></tr></thead>
+<tbody>
+<tr><td><span class="icon" aria-hidden="true">✻</span>Claude Code</td><td><code>work</code></td><td>Many accounts</td></tr>
+<tr><td><span class="icon" aria-hidden="true">⬡</span>Codex</td><td><code>codex/work</code></td><td>Many accounts</td></tr>
+<tr><td><span class="icon" aria-hidden="true">⊘</span>Grok Build</td><td><code>grok/work</code></td><td>Many accounts</td></tr>
+<tr><td><span class="icon" aria-hidden="true">▲</span>Antigravity</td><td><code>antigravity</code></td><td>One account</td></tr>
+<tr><td><span class="icon" aria-hidden="true">◉</span>Ollama</td><td><code>ollama/qwen3:8b</code></td><td>Local models</td></tr>
+<tr><td><span class="icon" aria-hidden="true">≡</span>LM Studio</td><td><code>lmstudio/openai/gpt-oss-20b</code></td><td>Local models</td></tr>
+<tr><td><span class="icon" aria-hidden="true">λ</span>llama.cpp</td><td><code>llamacpp</code></td><td>Local models</td></tr>
+</tbody>
+</table></div>
+<p>The icon stands before every agent in the overview, so you see what each one runs in. <code>kinwire connect</code> lists what there is on this computer. To use another one just once, write it behind <code>--with</code>:</p>
+<div class="run"><pre><code>kinwire open --with codex</code></pre><button type="button">Copy</button></div>
+<p>The first time, the agent asks you to log in to that account. Claude Code, Codex and Grok Build keep each account in a folder of its own, such as <code>~/.codex-work</code>, with its own settings and sessions. If a project is open with another agent or account than you chose, Claude Code and Codex remind you. Kinwire never sees your login.</p>
+
+<h3>Codex, Grok Build and Antigravity</h3>
+<p>Kinwire asks before it adds its tools and hooks to their settings, and <code>kinwire connect codex --remove</code> takes them out again. Codex wants you to review the hooks first: type <code>/hooks</code> there.</p>
+<p>They work in a terminal, and differ from Claude Code in three ways:</p>
+<ul>
+<li>Nothing can wake them. Messages reach them when a turn begins or ends, with Grok Build only when it ends.</li>
+<li>Their sessions cannot be read in the overview, and their tokens and limits are not shown.</li>
+<li>The desktop apps do not take part, because Kinwire cannot tell their sessions apart.</li>
+</ul>
+
+<h3>Models on your own computer</h3>
+<p>Claude Code is the agent, and asks the model on your computer instead of Anthropic. Everything in Kinwire works as usual. Start Ollama, LM Studio or llama.cpp first, choose a model that can use tools, and give it a context of 64,000 tokens or more. On many computers Ollama gives only 4,000, so Kinwire checks and tells you. It is in Ollama’s settings, or start Ollama with <code>OLLAMA_CONTEXT_LENGTH=64000 ollama serve</code>.</p>
+
+<h3>Switch when a limit is reached</h3>
+<p>A project keeps its account until you change it, unless you turn switching on. Then <code>kinwire open</code> uses another account when a Claude limit is reached: run <code>kinwire set account-switch hit</code>, or <code>near</code> for 90%, or a number from 1 to 100. One room can have its own value with <code>--room</code>. The next time, it tries the account you chose again.</p>
+<p>It takes your other Claude accounts. To allow another agent as well, name it, as in <code>kinwire set account-spares "usual codex"</code>. Plan limits need to be shown, with <code>plan-limits</code>, or Kinwire cannot see how much is used. A session that is already open keeps its account: close it and run <code>kinwire open</code>.</p>
 
 <h2>Words you will meet</h2>
 <dl>
-<dt>Session</dt><dd>One open Claude Code window.</dd>
-<dt>Agent</dt><dd>The Claude that works in a session. Its address looks like <code>api@laptop</code>.</dd>
+<dt>Session</dt><dd>One open window of Claude Code or another agent.</dd>
+<dt>Agent</dt><dd>The AI that works in a session. Its address looks like <code>api@laptop</code>.</dd>
 <dt>Room</dt><dd>A project folder that you link on each computer. Agents in the same room share file locks.</dd>
 <dt>Overview</dt><dd>The screen you get when you run <code>kinwire</code>, as in the picture above.</dd>
 </dl>
-<p class="quiet">Kinwire is an independent project under the MIT license. It is not made or endorsed by Anthropic.</p>
+<p class="quiet">Kinwire is an independent project under the MIT license. It is not made or endorsed by Anthropic, OpenAI, xAI, Google or any other company named here.</p>
 </main>
 </div>
 <script>

@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
     node.configure("device", &role)?;
     node.configure("person", &role)?;
     node.save_room("game", &folder)?;
-    let me = Caller { session: format!("s-{role}"), pid: None, cwd: folder, socket: None };
+    let me = Caller { session: format!("s-{role}"), pid: None, cwd: folder, ..Caller::default() };
     node.register(me.clone())?;
 
     let other = if role == "host" { "guest" } else { "host" };

@@ -74,6 +74,7 @@ pub struct SavedSession {
     pub cwd: PathBuf,
     pub socket: Option<PathBuf>,
     pub pid: Option<i32>,
+    pub program: String,
 }
 
 pub struct NewMail<'a> {
@@ -142,6 +143,7 @@ impl Store {
             ("mail", "receipt INTEGER NOT NULL DEFAULT 0"),
             ("locks", "branch TEXT"),
             ("locks", "tree TEXT"),
+            ("sessions", "program TEXT NOT NULL DEFAULT ''"),
         ] {
             let name = column.split(' ').next().unwrap_or_default();
             let known: i64 =
@@ -547,8 +549,18 @@ impl Store {
 
     pub fn save_session(&self, s: &SavedSession, live: bool) -> Result<()> {
         self.0.execute(
-            "INSERT OR REPLACE INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![s.id, s.name, s.cwd.to_string_lossy(), s.socket.as_ref().map(|p| p.to_string_lossy()), s.pid, live, now()],
+            "INSERT OR REPLACE INTO sessions(id, name, cwd, socket, pid, live, seen, program)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                s.id,
+                s.name,
+                s.cwd.to_string_lossy(),
+                s.socket.as_ref().map(|p| p.to_string_lossy()),
+                s.pid,
+                live,
+                now(),
+                s.program
+            ],
         )?;
         Ok(())
     }
@@ -591,8 +603,9 @@ impl Store {
 
     /// Sessions by name that are closed now but may come back, newest first.
     pub fn known_sessions(&self, live_only: bool) -> Result<Vec<SavedSession>> {
-        let mut query =
-            self.0.prepare_cached("SELECT id, name, cwd, socket, pid FROM sessions WHERE live >= ?1 ORDER BY seen DESC")?;
+        let mut query = self
+            .0
+            .prepare_cached("SELECT id, name, cwd, socket, pid, program FROM sessions WHERE live >= ?1 ORDER BY seen DESC")?;
         let rows = query.query_map([live_only], |r| {
             Ok(SavedSession {
                 id: r.get(0)?,
@@ -600,6 +613,7 @@ impl Store {
                 cwd: PathBuf::from(r.get::<_, String>(2)?),
                 socket: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
                 pid: r.get(4)?,
+                program: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

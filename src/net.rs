@@ -598,6 +598,7 @@ impl Node {
                             file: a.status.file.map(|f| guard::file_name(&f)),
                             age_seconds: a.status.age_seconds.min(366 * 24 * 3600),
                         },
+                        program: if crate::providers::find(&a.program).is_some() { a.program } else { String::new() },
                         ..a
                     })
                     .collect::<Vec<Agent>>();

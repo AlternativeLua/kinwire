@@ -290,7 +290,7 @@ async fn switching_opens_a_spare_and_the_hook_does_not_false_warn() {
     .await
     .unwrap();
     let told = |login: &str, used: f64, resets_at: i64| {
-        let caller = Caller { session: "s-1".into(), pid: None, cwd: folder.clone(), socket: None };
+        let caller = Caller { session: "s-1".into(), pid: None, cwd: folder.clone(), ..Caller::default() };
         let line = Line {
             session_id: "s-1".into(),
             rate_limits: Some(Limits {
@@ -312,7 +312,7 @@ async fn switching_opens_a_spare_and_the_hook_does_not_false_warn() {
     assert!(on_spare.starts_with("Kinwire: this session is"), "{on_spare}");
     assert!(!on_spare.contains("systemMessage"), "{on_spare}");
     let still_full: serde_json::Value = serde_json::from_str(&start(Some(".claude-work"))).unwrap();
-    assert!(still_full["systemMessage"].as_str().unwrap().contains("kinwire claude"), "{still_full}");
+    assert!(still_full["systemMessage"].as_str().unwrap().contains("kinwire open"), "{still_full}");
     let context = still_full["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert!(context.starts_with("Kinwire: this session is") && !context.contains("account"), "{context}");
 

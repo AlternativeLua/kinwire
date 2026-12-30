@@ -73,7 +73,8 @@ pub fn logins() -> Vec<String> {
     if login_here("") {
         names.push(String::new());
     }
-    names.extend(accounts());
+    // The name of another agent means that agent, not an account of Claude.
+    names.extend(accounts().into_iter().filter(|n| crate::providers::find(n).is_none()));
     names
 }
 
@@ -91,7 +92,7 @@ pub fn settings_file() -> Result<PathBuf> {
     Ok(folder.join("settings.json"))
 }
 
-fn read(file: &Path) -> Result<Map<String, Value>> {
+pub(crate) fn read(file: &Path) -> Result<Map<String, Value>> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
@@ -129,7 +130,7 @@ fn change(file: &Path, key: &str, value: Option<Value>) -> Result<()> {
     Ok(())
 }
 
-fn write(file: &Path, all: &Map<String, Value>) -> Result<()> {
+pub(crate) fn write(file: &Path, all: &Map<String, Value>) -> Result<()> {
     let folder = file.parent().context("that file is in no folder")?;
     fs::create_dir_all(folder)?;
     let mode = fs::metadata(file).map_or(0o600, |m| m.permissions().mode() & 0o777);

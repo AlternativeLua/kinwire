@@ -303,6 +303,9 @@ pub struct Agent {
     pub quiet: bool,
     #[serde(default)]
     pub status: Status,
+    /// Which coding agent it is, such as `codex`. Empty from a computer that does not say.
+    #[serde(default)]
+    pub program: String,
 }
 
 /// What an agent is busy with, as far as its computer can tell without asking it.
