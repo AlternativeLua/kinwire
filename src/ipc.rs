@@ -55,9 +55,6 @@ pub enum Request {
     Unread {
         caller: Caller,
     },
-    PersonWrote {
-        caller: Caller,
-    },
     Quiet {
         session: Option<String>,
         minutes: Option<u64>,
@@ -241,7 +238,6 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Inbox { caller, limit, sent } => json(node.inbox(&caller, limit, sent)?),
         Request::MarkRead { caller, ids } => json(node.mark_read(&caller, &ids)?),
         Request::Unread { caller } => json(node.unread(&caller)?),
-        Request::PersonWrote { caller } => json(node.person_wrote(&caller)?),
         Request::Quiet { session, minutes } => json(node.set_quiet(session.as_deref(), minutes)?),
         Request::Forget { what } => json(node.forget(&what)?),
         Request::ConfigureRoom { room, key, value } => json(node.configure_room(&room, &key, value.as_deref())?),

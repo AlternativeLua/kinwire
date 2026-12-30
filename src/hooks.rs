@@ -95,10 +95,6 @@ async fn seen(home: &Home) -> Result<()> {
             let _ = ipc::call::<()>(home, &Request::WrittenIn { caller: caller.clone(), path }).await;
         }
     }
-    if input.prompt.as_ref().is_some_and(|p| typed(p)) && ipc::running(home).await {
-        let request = Request::PersonWrote { caller: caller.clone() };
-        tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &request)).await??;
-    }
     let ids: Vec<String> = match input.prompt {
         Some(prompt) => prompt
             .split(mark)
@@ -127,22 +123,6 @@ async fn seen(home: &Home) -> Result<()> {
     Ok(())
 }
 
-/// Whether a person wrote this. What other sessions and Claude Code itself put in begins with one of their tags.
-fn typed(prompt: &str) -> bool {
-    const TAGS: [&str; 8] = [
-        "<cross-session-message",
-        "<agent-message",
-        "<teammate-message",
-        "<task-notification",
-        "<system-reminder",
-        "<local-command",
-        "<channel",
-        "[kinwire notice]",
-    ];
-    let start = prompt.trim_start();
-    !TAGS.iter().any(|tag| start.starts_with(tag))
-}
-
 #[derive(Deserialize)]
 struct TurnInput {
     session_id: String,
@@ -165,10 +145,6 @@ async fn turned(home: &Home, event: &str) -> Result<()> {
         cwd: input.cwd,
         socket: None,
     };
-    if event == "tool" && input.tool_name == "AskUserQuestion" {
-        // Whoever answered that is a person.
-        ipc::call::<()>(home, &Request::PersonWrote { caller: caller.clone() }).await?;
-    }
     let turn = match event {
         "asks" => Turn::Asks { question: input.tool_name == "AskUserQuestion" },
         "tool" => Turn::Went { began: now() - input.duration_ms.unwrap_or(0) },

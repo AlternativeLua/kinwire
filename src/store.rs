@@ -123,7 +123,7 @@ impl Store {
                  since INTEGER NOT NULL, until INTEGER NOT NULL, lease INTEGER NOT NULL, auto INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS levels(session TEXT PRIMARY KEY, level INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS quiets(session TEXT PRIMARY KEY, until INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS person_wrote(session TEXT PRIMARY KEY, at INTEGER NOT NULL);
+             DROP TABLE IF EXISTS person_wrote;
              CREATE TABLE IF NOT EXISTS room_settings(room TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(room, key));
              CREATE TABLE IF NOT EXISTS trust(peer TEXT PRIMARY KEY, level INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS credits(
@@ -175,7 +175,6 @@ impl Store {
         self.0.execute("DELETE FROM quiets WHERE until < ?1", [now()])?;
         self.0.execute("DELETE FROM reports WHERE at < ?1", [now() - days * DAY_MS])?;
         self.0.execute("DELETE FROM levels WHERE session NOT IN (SELECT id FROM sessions)", [])?;
-        self.0.execute("DELETE FROM person_wrote WHERE at < ?1", [now() - days * DAY_MS])?;
         Ok(())
     }
 
@@ -564,7 +563,6 @@ impl Store {
         self.0.execute("UPDATE OR IGNORE mail SET session = ?2 WHERE session = ?1", [from, to])?;
         self.0.execute("UPDATE mail SET note = ?2 WHERE note = ?1 AND peer = 'local'", [from, to])?;
         self.0.execute("UPDATE OR REPLACE quiets SET session = ?2 WHERE session = ?1", [from, to])?;
-        self.0.execute("UPDATE OR REPLACE person_wrote SET session = ?2 WHERE session = ?1", [from, to])?;
         Ok(())
     }
 
@@ -674,32 +672,6 @@ impl Store {
     }
 
     /// Whether a message came before, and then the sessions that do not have it yet.
-    pub fn person_wrote(&self, session: &str) -> Result<()> {
-        self.0.execute("INSERT OR REPLACE INTO person_wrote VALUES (?1, ?2)", params![session, now()])?;
-        Ok(())
-    }
-
-    /// How many steps from a person the furthest message is that this session heard from any agent. A message that is itself fresh
-    /// from a person starts the count again, and so does the user writing to the session.
-    pub fn last_heard(&self, session: &str) -> Result<Option<u32>> {
-        let mut query = self.0.prepare_cached(
-            "WITH heard AS (SELECT seq, hop FROM mail WHERE session = ?1 AND incoming = 1 AND human = 0
-                 AND sent_at > COALESCE((SELECT at FROM person_wrote WHERE session = ?1), 0))
-             SELECT MAX(hop) FROM heard WHERE seq >= COALESCE((SELECT MAX(seq) FROM heard WHERE hop = 0), 0)",
-        )?;
-        Ok(query.query_row([session], |r| r.get(0))?)
-    }
-
-    /// The same for what the session sent: to one computer, or without one to anybody.
-    pub fn last_sent(&self, session: &str, peer: &str) -> Result<Option<u32>> {
-        let mut query = self.0.prepare_cached(
-            "SELECT MAX(hop) FROM mail WHERE ((session = ?1 AND incoming = 0) OR (peer = 'local' AND note = ?1))
-             AND (?2 = '' OR peer = ?2) AND human = 0
-             AND sent_at > COALESCE((SELECT at FROM person_wrote WHERE session = ?1), 0)",
-        )?;
-        Ok(query.query_row([session, peer], |r| r.get(0))?)
-    }
-
     pub fn already_received(&self, peer: &str, id: &str) -> Result<Option<Vec<String>>> {
         let mut query = self.0.prepare_cached(
             "SELECT session, state IN ('waiting', 'handing') FROM mail WHERE wire_id = ?1 AND peer = ?2 AND incoming = 1",

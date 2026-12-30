@@ -3,8 +3,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-pub const MAX_HOPS: u32 = 40;
-
 /// Names travel into message headers, so they are limited to characters that cannot break out of one.
 pub fn slug(text: &str) -> String {
     let mut out = String::new();

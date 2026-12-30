@@ -62,44 +62,24 @@ fn count(computer: &Computer) -> rusqlite::Connection {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn messages_count_whether_or_not_they_are_replies() {
+async fn agents_can_go_on_for_as_long_as_they_like() {
     let (a, b, mut ann, mut ben) = connected().await;
-    let hop =
-        |c: &Computer| -> u32 { count(c).query_row("SELECT hop FROM mail ORDER BY seq DESC LIMIT 1", [], |r| r.get(0)).unwrap() };
+    // As left behind by a version that stopped after 40 messages.
     for round in 0..3 {
         a.say(&ann, "game@arch", "ping").await.unwrap();
         ben.next().await;
-        assert_eq!((hop(&a), hop(&b)), (round * 2, round * 2));
         b.say(&ben, "game@mac", "pong").await.unwrap();
         ann.next().await;
-        assert_eq!((hop(&a), hop(&b)), (round * 2 + 1, round * 2 + 1));
+        for c in [&a, &b] {
+            count(c).execute("UPDATE mail SET hop = ?1", [40 + round]).unwrap();
+        }
     }
-    // Going through the room in between does not start it over.
     b.say(&ben, "#game", "all").await.unwrap();
     ann.next().await;
-    a.say(&ann, "#game", "all again").await.unwrap();
-    ben.next().await;
-    assert_eq!(hop(&b), 6);
-    // Near the end, nothing goes on without a person.
-    count(&a).execute("UPDATE mail SET hop = 40 WHERE hop > 0", []).unwrap();
-    count(&b).execute("UPDATE mail SET hop = 40 WHERE hop > 0", []).unwrap();
-    let error = a.say(&ann, "game@arch", "on and on").await.unwrap_err();
-    assert!(error.contains("without a person"), "{error}");
-    assert!(b.say(&ben, "game@mac", "on and on").await.is_err());
-
-    // Their user steps in on one side, and that is enough for both.
-    a.node.person_wrote(&ann.caller).unwrap();
-    assert!(a.say(&ann, "game@arch", "on we go").await.unwrap()[0].0);
-    let body = ben.next().await;
-    assert_eq!((hop(&a), hop(&b)), (0, 0));
-    let receipts = b.node.send(&ben.caller, None, "fine".into(), Some(message_id(&body)), false).await.unwrap();
-    assert!(receipts[0].ok);
-    ann.next().await;
-    assert_eq!((hop(&a), hop(&b)), (1, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_older_computer_that_does_not_count_is_counted_here() {
+async fn an_older_computer_is_never_told_to_stop() {
     let a = Computer::new("mac", "Ann").await;
     a.room("game");
     let mut ann = a.open("game");
@@ -120,7 +100,7 @@ async fn an_older_computer_that_does_not_count_is_counted_here() {
             id: new_id("m"),
             thread: new_id("t"),
             reply_to: None,
-            hop: 0,
+            hop: 39 + round,
             from: "eve".into(),
             to: Some("game".into()),
             room: Some("game".into()),
@@ -135,7 +115,7 @@ async fn an_older_computer_that_does_not_count_is_counted_here() {
         ann.next().await;
         a.say(&ann, "eve@eve", "once more").await.unwrap();
         let hop: u32 = count(&a).query_row("SELECT hop FROM mail ORDER BY seq DESC LIMIT 1", [], |r| r.get(0)).unwrap();
-        assert_eq!(hop, round * 2 + 1);
+        assert_eq!(hop, 0);
     }
 }
 
@@ -190,22 +170,6 @@ async fn locks_hold_when_the_program_is_gone_unless_the_person_stopped_it() {
     let stop = kinwire(home.path(), &["stop"], "");
     assert!(!stop.status.success() && String::from_utf8_lossy(&stop.stderr).contains("only a person can do this"));
     assert!(ipc::running(&home).await);
-
-    // Only what the person types starts the count of messages anew.
-    let typed = || -> u32 {
-        let db = rusqlite::Connection::open(home.database()).unwrap();
-        db.query_row("SELECT COUNT(*) FROM person_wrote", [], |r| r.get(0)).unwrap()
-    };
-    for (prompt, count) in [
-        ("<cross-session-message>hi</cross-session-message>", 0),
-        ("\n<task-notification>x</task-notification>", 0),
-        ("<div> does not line up", 1),
-        ("what is [kinwire message m-1]?", 1),
-    ] {
-        let input = serde_json::json!({ "session_id": "s-1", "cwd": project, "prompt": prompt }).to_string();
-        assert!(kinwire(home.path(), &["hook", "prompt"], &input).status.success());
-        assert_eq!(typed(), count, "{prompt}");
-    }
 
     // What Claude Code's hooks say becomes the status, and nothing of what the tool was about gets into it.
     for (event, more, state, waits_for) in [

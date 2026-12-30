@@ -276,7 +276,7 @@ pub enum Form {
 #[derive(Debug, Clone)]
 pub enum Choice {
     Close,
-    /// Shows one room only, or everything.
+    /// Shows this room or no longer, or everything.
     Filter(Option<String>),
     View(String),
     Write(String),
@@ -466,7 +466,8 @@ pub struct App {
     /// What is shown: everything, or what belongs to the chosen room.
     pub data: Option<Overview>,
     all: Option<Overview>,
-    pub room: Option<String>,
+    /// Those chosen, also ones there is nothing of right now. Empty until the first data came.
+    pub chosen: Option<Vec<String>>,
     pub session: Option<Reader>,
     /// Where on the screen a click does what, as it was drawn last.
     pub hits: RefCell<Vec<(ratatui::layout::Rect, Hit)>>,
@@ -499,7 +500,7 @@ impl App {
         Self {
             data: None,
             all: None,
-            room: None,
+            chosen: None,
             session: None,
             hits: RefCell::default(),
             problem: None,
@@ -571,7 +572,14 @@ impl App {
     /// The rooms here, or only the chosen one.
     pub fn rooms_shown(&self) -> Vec<String> {
         let rooms = self.all.iter().flat_map(|d| &d.rooms).map(|(name, _)| name.clone());
-        rooms.filter(|name| self.room.as_ref().is_none_or(|room| room == name)).collect()
+        let only = self.only();
+        rooms.filter(|name| only.is_empty() || only.contains(name)).collect()
+    }
+
+    /// The chosen rooms that there are. None of them means everything.
+    pub fn only(&self) -> Vec<String> {
+        let chosen = self.chosen.as_deref().unwrap_or_default();
+        self.every_room().into_iter().filter(|room| chosen.contains(room)).collect()
     }
 
     /// Every room there is something of, for choosing one.
@@ -588,13 +596,14 @@ impl App {
     fn filter(&mut self) {
         let Some(mut d) = self.all.clone() else { return };
         // Settings are about the whole computer.
-        if let Some(room) = self.room.as_ref().filter(|_| self.tab != Tab::Settings) {
-            let here = |r: &Option<String>| r.as_ref() == Some(room);
+        let only = self.only();
+        if !only.is_empty() && self.tab != Tab::Settings {
+            let here = |r: &Option<String>| r.as_ref().is_some_and(|r| only.contains(r));
             d.agents.retain(|a| here(&a.agent.room));
-            d.locks.retain(|l| l.room == *room);
-            d.claims.retain(|l| l.room == *room);
-            d.runs.retain(|v| v.run.room == *room);
-            d.peers.retain(|p| p.mine || p.rooms.contains(room));
+            d.locks.retain(|l| only.contains(&l.room));
+            d.claims.retain(|l| only.contains(&l.room));
+            d.runs.retain(|v| only.contains(&v.run.room));
+            d.peers.retain(|p| p.mine || p.rooms.iter().any(|r| only.contains(r)));
             let known: Vec<&str> = d.agents.iter().map(|a| a.address.as_str()).collect();
             // Between a person's own computers, a message names no room.
             d.letters
@@ -604,18 +613,22 @@ impl App {
         self.settle();
     }
 
-    fn filter_menu(&self) -> Layer {
+    fn filter_menu(&self, at: usize) -> Layer {
         let rooms = self.every_room();
         if rooms.is_empty() {
             return Layer::Note {
-                title: "Show one room".into(),
+                title: "Show rooms".into(),
                 text: "There is no room yet. Link a project folder first, under Settings.".into(),
             };
         }
-        let at = self.room.as_ref().and_then(|room| rooms.iter().position(|r| r == room)).map_or(0, |at| at + 1);
+        let only = self.only();
         let mut items = vec![("All rooms".to_string(), Choice::Filter(None))];
-        items.extend(rooms.into_iter().map(|room| (format!("#{room}"), Choice::Filter(Some(room)))));
-        Layer::Menu { title: "Show".into(), text: String::new(), items, at, chosen: Some(at) }
+        items.extend(rooms.into_iter().map(|room| {
+            let tick = if only.contains(&room) { "x" } else { " " };
+            (format!("[{tick}] #{room}"), Choice::Filter(Some(room)))
+        }));
+        let chosen = only.is_empty().then_some(0);
+        Layer::Menu { title: "Show rooms".into(), text: String::new(), at: at.min(items.len() - 1), items, chosen }
     }
 
     fn view_session(&mut self, address: String) -> Vec<Act> {
@@ -906,6 +919,7 @@ impl App {
                 let (title, text) = text.split_once('\n').unwrap_or_default();
                 self.layers.insert(0, Layer::Note { title: title.into(), text: text.into() });
             }
+            Event::Done(Ok(text)) if text.is_empty() => {}
             Event::Done(Ok(text)) => self.say(true, text),
             Event::Done(Err(error)) => self.say(false, format!("{error:#}")),
             Event::Invited { code, mine, rooms } => {
@@ -989,8 +1003,8 @@ impl App {
             self.layers.push(welcome());
         }
         self.all = Some(data);
-        if self.room.as_ref().is_some_and(|room| !self.every_room().contains(room)) {
-            self.room = None;
+        if self.chosen.is_none() {
+            self.chosen = self.all.as_ref().map(|d| d.settings.show_rooms.clone());
         }
         self.filter();
     }
@@ -1026,7 +1040,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.leave(),
             KeyCode::Char('?') => self.layers.push(Layer::Help),
-            KeyCode::Char('f') if self.data.is_some() => self.layers.push(self.filter_menu()),
+            KeyCode::Char('f') if self.data.is_some() => self.layers.push(self.filter_menu(0)),
             KeyCode::Char('v') => {
                 if let Some(Row::Agent(address)) = self.selected().cloned() {
                     if self.readable(&address) {
@@ -1526,9 +1540,20 @@ impl App {
                 KeyCode::Enter | KeyCode::Char(' ') => match items[*at].1.clone() {
                     Choice::Close => drop(self.layers.pop()),
                     Choice::Filter(room) => {
-                        self.layers.pop();
-                        self.room = room;
+                        // It stays open, so that several can be ticked.
+                        let at = *at;
+                        let mut chosen = self.chosen.take().unwrap_or_default();
+                        match room {
+                            None => chosen.clear(),
+                            Some(room) if chosen.contains(&room) => chosen.retain(|r| *r != room),
+                            Some(room) => chosen.push(room),
+                        }
+                        let value = chosen.join(" ");
+                        self.chosen = Some(chosen);
                         self.filter();
+                        self.layers.pop();
+                        self.layers.push(self.filter_menu(at));
+                        return vec![Act::Call(Request::Configure { key: "show-rooms".into(), value }, String::new())];
                     }
                     Choice::View(address) => return self.view_session(address),
                     Choice::Write(to) => {

@@ -229,7 +229,6 @@ async fn a_hostile_guest_is_contained() {
         Envelope { room: Some("game".into()), to: Some("secret".into()), ..letter("b") },
         Envelope { room: None, ..letter("c") },
         Envelope { from: "a\"><x".into(), ..letter("d") },
-        Envelope { hop: 5000, ..letter("e") },
         letter(&"x".repeat(70_000)),
     ];
     for e in &tries {

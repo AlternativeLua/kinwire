@@ -110,6 +110,7 @@ fn full() -> Overview {
             receipts: true,
             keep_days: 30,
             quiet_until: 0,
+            show_rooms: vec![],
         },
         room_settings: vec![],
         last_paired: None,
@@ -1226,13 +1227,16 @@ fn everything_can_be_done_with_the_mouse() {
 }
 
 #[test]
-fn one_room_can_be_shown_alone() {
+fn only_the_chosen_rooms_are_shown() {
     let size = (130, 40);
     let mut app = app(busy_room());
     app.on(github());
     assert!(screen(&app, 130, 40).contains("All rooms"));
     click(&mut app, size, "All rooms");
-    press(&mut app, &[Down, Down, Enter]);
+    let kept = press(&mut app, &[Down, Down, Enter]);
+    assert!(matches!(&kept[..], [Act::Call(Request::Configure { key, value }, _)] if key == "show-rooms" && value == "site"));
+    assert!(screen(&app, 130, 40).contains("[x] #site"), "it stays open for more");
+    press(&mut app, &[Esc]);
     let text = screen(&app, 130, 40);
     assert!(text.contains("web") && !text.contains("net@arch") && !text.contains("src/net/mod.rs"), "{text}");
     assert!(!text.contains("arch  "), "a person who does not share the room");
@@ -1242,17 +1246,29 @@ fn one_room_can_be_shown_alone() {
     assert!(app.issue_lines().is_empty() && !screen(&app, 130, 40).contains("#game"));
     app.go(Tab::Settings);
     assert!(screen(&app, 130, 46).contains("#game"), "settings are about everything");
-    press(&mut app, &[Char('f'), KeyCode::Up, Enter]);
+    press(&mut app, &[Char('f'), Down, Enter, Esc]);
     app.go(Tab::Overview);
-    assert_eq!(app.room.as_deref(), Some("game"));
-    // It stays while new data comes, and goes when the room does.
+    assert!(app.rows().contains(&Row::Agent("web@mac".into())) && app.rows().contains(&Row::Agent("api@mac".into())));
+    press(&mut app, &[Char('f'), Down, Down, Enter, Esc]);
+    assert_eq!(app.only(), ["game"]);
+    // It stays while new data comes. When none of the rooms is there any more, everything is shown, until one is back.
     app.on(Event::Data(Ok(Box::new(busy_room()))));
     assert!(!app.rows().contains(&Row::Agent("web@mac".into())) && app.rows().contains(&Row::Agent("api@mac".into())));
     let mut other = busy_room();
     (other.rooms, other.runs) = (vec![("site".into(), "/work/site".into())], vec![]);
     other.agents.retain(|a| a.agent.room.as_deref() == Some("site"));
     app.on(Event::Data(Ok(Box::new(other))));
-    assert_eq!(app.room, None);
+    assert!(app.only().is_empty() && app.rows().contains(&Row::Agent("web@mac".into())));
+    app.on(Event::Data(Ok(Box::new(busy_room()))));
+    assert_eq!(app.only(), ["game"]);
+    press(&mut app, &[Char('f'), Enter, Esc]);
+    assert!(screen(&app, 130, 40).contains("All rooms"));
+
+    // Opened again, it is as it was left, and a room that came since is counted.
+    let mut kept = busy_room();
+    kept.rooms.push(("tools".into(), "/work/tools".into()));
+    kept.settings.show_rooms = vec!["game".into(), "site".into()];
+    assert!(screen(&self::app(kept), 130, 40).contains("2 of 3 rooms"));
 }
 
 #[test]

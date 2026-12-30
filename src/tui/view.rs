@@ -454,10 +454,12 @@ fn header(app: &App, look: Look<'_>, frame: &mut Frame, area: Rect) {
     frame.render_widget(Line::from(left), area);
     let Some(d) = &app.data else { return };
     // Which rooms are shown, wherever there is a choice.
-    let room = match &app.room {
-        Some(room) => format!("#{room}"),
-        None if app.every_room().len() > 1 => "All rooms".into(),
-        None => String::new(),
+    let (only, all) = (app.only(), app.every_room().len());
+    let room = match &only[..] {
+        [room] => format!("#{room}"),
+        [] if all > 1 => "All rooms".into(),
+        [] => String::new(),
+        some => format!("{} of {all} rooms", some.len()),
     };
     let who = format!("{} · {}", d.device, d.person);
     let gap = if room.is_empty() { "" } else { "    " };
@@ -467,7 +469,7 @@ fn header(app: &App, look: Look<'_>, frame: &mut Frame, area: Rect) {
         let wide = room.width() as u16;
         let x = area.right() - wide - who.width() as u16;
         look.hit(Rect { x, width: wide, ..area }, Hit::Key(KeyCode::Char('f')));
-        let shown = if app.room.is_some() { plain(room) } else { quiet(room) };
+        let shown = if only.is_empty() { quiet(room) } else { plain(room) };
         frame.render_widget(Line::from(vec![shown, quiet(who)]).right_aligned(), area);
     }
 }
@@ -1143,7 +1145,7 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
                 ("d", "Delete a message"),
                 ("a", "Add a computer"),
                 ("n", "Start a test run, on the page Tests"),
-                ("f", "Show one room only"),
+                ("f", "Choose which rooms are shown"),
                 ("v", "Read the whole session of an agent"),
                 ("esc", "Go back, or quit"),
                 ("q", "Quit"),

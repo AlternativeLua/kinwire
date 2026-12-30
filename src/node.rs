@@ -1,6 +1,6 @@
 use crate::credit::CreditView;
 use crate::deliver::{self, Sender};
-use crate::guard::{self, Limit, MAX_HOPS, Rates};
+use crate::guard::{self, Limit, Rates};
 use crate::home::Home;
 use crate::locks::{LockView, Table};
 use crate::net::{Link, Network, PeerStatus};
@@ -243,6 +243,9 @@ pub struct Settings {
     pub keep_days: u64,
     /// For the whole computer, or 0.
     pub quiet_until: i64,
+    /// What the overview is narrowed to. Nothing is everything.
+    #[serde(default)]
+    pub show_rooms: Vec<String>,
 }
 
 /// Everything one screen needs to show what is going on.
@@ -1010,7 +1013,8 @@ impl Node {
             sent_at: now(),
             human: author.caller.is_none(),
             urgent,
-            fresh: false,
+            // Up to 0.6, exchanges were counted and stopped after 40 messages. This keeps the count there at the start.
+            fresh: true,
         };
         let parent = match reply_to {
             Some(id) => {
@@ -1033,9 +1037,6 @@ impl Node {
         };
         if let Some(peer) = whom.remote.iter().find(|p| p.paused) {
             bail!("{} is paused; your user can resume it", peer.name);
-        }
-        if !envelope.human {
-            self.count_on(&author.session, &mut envelope)?;
         }
         let limit = Limit { key: format!("out:{}", author.session), cost: 1, per_minute: 20, per_hour: 200 };
         ensure!(
@@ -1126,20 +1127,6 @@ impl Node {
         Ok(Whom { local: Vec::new(), remote: vec![peer] })
     }
 
-    /// Counts how far an exchange has gone without a person: one more than the furthest message this session heard. It makes no
-    /// difference who that was from, so it also grows when agents write to each other in a circle.
-    fn count_on(&self, session: &str, envelope: &mut Envelope) -> Result<()> {
-        let last = lock(&self.0.store).last_heard(session)?;
-        envelope.hop = last.map_or(0, |hop| hop + 1);
-        envelope.fresh = last.is_none();
-        ensure!(
-            envelope.hop <= MAX_HOPS,
-            "not sent: messages have gone back and forth {MAX_HOPS} times without a person. Tell your user where it stands and ask \
-             how to go on; once they have written to you, you can send again"
-        );
-        Ok(())
-    }
-
     /// Puts a message in front of a session here, or keeps it for the next one in the same folder.
     fn hand_out(&self, from: &str, mut id: String, name: String, envelope: &Envelope) -> Result<Receipt> {
         let e = Envelope { to: Some(name.clone()), ..envelope.clone() };
@@ -1156,9 +1143,6 @@ impl Node {
             None => store.known_sessions(false)?.into_iter().find(|s| s.id == id).map(|s| s.cwd).unwrap_or_default(),
         };
         let quiet = store.quiet(&id)?.filter(|_| !e.urgent && live.is_some());
-        if e.human && id != HUMAN {
-            store.person_wrote(&id)?;
-        }
         store.add_mail(&NewMail {
             id: &new_id("m"),
             peer: LOCAL,
@@ -1287,20 +1271,11 @@ impl Node {
         };
         match ours {
             Some(ours) => {
-                // Unless their user stepped in, which starts the count again.
-                if !e.fresh {
-                    e.hop = e.hop.max(ours.envelope.hop + 1);
-                }
                 e.thread = ours.envelope.thread;
             }
             None => e.reply_to = None,
         }
-        if e.human {
-            (e.hop, e.fresh) = (0, true);
-        }
-        if e.hop > MAX_HOPS {
-            return refuse("this exchange has gone on too long without a person");
-        }
+        (e.hop, e.fresh) = (0, true);
         e.urgent = e.urgent && self.may_interrupt(peer, &e)?;
 
         // A message may only land in the room it names, unless it comes from the user's own computer.
@@ -1370,12 +1345,7 @@ impl Node {
         }
         e.sent_at = now();
         let id = new_id("m");
-        let claimed = e.hop;
         for (session, name, cwd, wake) in targets {
-            if e.human && session != HUMAN && !session.is_empty() {
-                lock(&self.0.store).person_wrote(&session)?;
-            }
-            e.hop = self.counted(&session, peer, &e, claimed)?;
             e.to = Some(name).filter(|n| !n.is_empty());
             lock(&self.0.store).add_mail(&NewMail {
                 id: &id,
@@ -1400,20 +1370,6 @@ impl Node {
     }
 
     /// Only people and leads get through quiet mode, and another person's leads only where the user here accepted them as such.
-    /// How far a message is from a person, for the session that gets it.
-    fn counted(&self, session: &str, peer: &Peer, e: &Envelope, claimed: u32) -> Result<u32> {
-        if e.fresh || session.is_empty() {
-            return Ok(claimed);
-        }
-        let store = lock(&self.0.store);
-        // Before 0.3.3, only answers were counted by those who write them, so it is counted here as well.
-        let own = store.last_sent(session, &peer.id.to_string())?.map_or(0, |hop| hop + 1);
-        // Nobody can end an exchange here by claiming that it has gone on for long. A few steps more than were sent from
-        // here can be true, when agents write to each other in a circle.
-        let most = if peer.mine { u32::MAX } else { store.last_sent(session, "")?.unwrap_or(0) + 3 };
-        Ok(claimed.min(most).max(own))
-    }
-
     fn may_interrupt(&self, peer: &Peer, e: &Envelope) -> Result<bool> {
         let trust = lock(&self.0.store).trust(peer)?.unwrap_or_default();
         let given = self.link(peer.id).and_then(|l| l.agents()).unwrap_or_default();
@@ -1475,12 +1431,6 @@ impl Node {
             }
         }
         Ok(())
-    }
-
-    /// The person typed something into this session, so its exchanges with other agents start counting anew.
-    pub fn person_wrote(&self, caller: &Caller) -> Result<()> {
-        let session = self.with_session(caller, |s| s.id.clone())?;
-        lock(&self.0.store).person_wrote(&session)
     }
 
     /// Handed to this session, but not seen in it yet.
@@ -1732,6 +1682,7 @@ impl Node {
                 ensure!(guard::person(value) == value, "a name can use letters, digits, spaces and - ' ., up to 32 characters")
             }
             "network" => drop(Network::parse(value)?),
+            "show-rooms" => ensure!(value.split_whitespace().all(guard::is_slug), "show-rooms is a list of room names"),
             "locks" => ensure!(matches!(value, "auto" | "manual" | "off"), "locks can be auto, manual or off"),
             "lock-scope" => ensure!(matches!(value, "project" | "branch"), "lock-scope can be project or branch"),
             "receipts" => ensure!(matches!(value, "on" | "off"), "receipts can be on or off"),
@@ -1806,6 +1757,7 @@ impl Node {
             receipts: text("receipts", "on")? != "off",
             keep_days: text("keep-days", "30")?.parse().unwrap_or(30),
             quiet_until: store.quiet("")?.unwrap_or(0),
+            show_rooms: text("show-rooms", "")?.split_whitespace().map(String::from).collect(),
             credit,
         })
     }

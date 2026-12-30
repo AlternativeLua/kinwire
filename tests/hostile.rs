@@ -272,27 +272,7 @@ async fn a_waiting_result_respects_what_was_taken_away_and_never_comes_late() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_circle_of_agents_is_counted_and_nobody_can_shut_a_room() {
-    let a = Computer::new("mac", "Ann").await;
-    a.room("game");
-    let mut agents = [a.open("game"), a.open("game"), a.open("game")];
-    let names = ["game", "game-2", "game-3"];
-    let mut said = 0;
-    'round: for _ in 0..20 {
-        for n in 0..3 {
-            let to = format!("{}@mac", names[(n + 1) % 3]);
-            match a.say(&agents[n], &to, "your turn").await {
-                Ok(_) => said += 1,
-                Err(error) => {
-                    assert!(error.contains("without a person"), "{error}");
-                    break 'round;
-                }
-            }
-            agents[(n + 1) % 3].next().await;
-        }
-    }
-    assert_eq!(said, 41);
-
+async fn nobody_can_shut_a_room() {
     let (a, _b, ann, _ben) = pair().await;
     let (_e, conn, _) = eve(&a, None).await;
     let letter = kinwire::wire::Envelope {
