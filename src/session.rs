@@ -187,6 +187,12 @@ fn look_for(id: &str) -> Option<PathBuf> {
     std::fs::read_dir(projects).ok()?.flatten().map(|d| d.path().join(&name)).find(|p| p.is_file())
 }
 
+/// The file of a session. After /clear, the one known from before belongs to the conversation before.
+pub(crate) fn written(id: &str, known: Option<PathBuf>) -> Option<PathBuf> {
+    let known = known.filter(|p| p.file_stem().is_some_and(|name| name == id) && p.is_file());
+    known.or_else(|| look_for(id).filter(|_| valid_session(id)))
+}
+
 impl Node {
     /// A hook says where the session is written down.
     pub fn written_in(&self, caller: &Caller, path: PathBuf) -> Result<()> {
@@ -201,10 +207,7 @@ impl Node {
             .find(|s| s.name == agent)
             .map(|s| (s.id.clone(), s.transcript.clone()))
             .context("that session is not open any more")?;
-        // After /clear, the file known from before belongs to the conversation before.
-        let known = known.filter(|p| p.file_stem().is_some_and(|name| name == id.as_str()) && p.is_file());
-        let path = known.or_else(|| look_for(&id).filter(|_| valid_session(&id)));
-        let path = path.context("this session has no conversation yet")?;
+        let path = written(&id, known).context("this session has no conversation yet")?;
         match at.filter(|_| !back) {
             Some(at) => newer(&path, at),
             None => older(&path, at),

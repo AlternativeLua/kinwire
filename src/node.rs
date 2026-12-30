@@ -54,6 +54,8 @@ pub(crate) struct Inner {
     pub runs: Mutex<Runs>,
     /// By session here, and by computer and name for others. Nothing else is locked while this is.
     pub steps: Mutex<HashMap<String, Vec<Step>>>,
+    /// Nor while this is.
+    pub spending: Mutex<crate::usage::Spending>,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -325,7 +327,7 @@ async fn hear_outcomes(
             }
             Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
             Answer::Refused { reason } => (false, format!("refused: {reason}")),
-            Answer::Held { .. } | Answer::Page(_) => (false, "refused".into()),
+            Answer::Held { .. } | Answer::Page(_) | Answer::Usage(_) => (false, "refused".into()),
             Answer::Quiet { minutes } => (true, held(minutes)),
         };
     }
@@ -368,6 +370,7 @@ impl Node {
             started: std::time::Instant::now(),
             runs: Mutex::default(),
             steps: Mutex::default(),
+            spending: Mutex::default(),
             quiet_set: Notify::new(),
             outcomes: broadcast::channel(256).0,
         }));

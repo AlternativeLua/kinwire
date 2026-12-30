@@ -11,7 +11,7 @@ pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
 /// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs, 5 shows
 /// sessions to other computers of the same person.
-pub const SPEAKS: u32 = 5;
+pub const SPEAKS: u32 = 6;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
 const CODE_PREFIX: &str = "kinwire-";
@@ -63,6 +63,8 @@ pub enum Frame {
         at: Option<u64>,
         back: bool,
     },
+    /// Tokens and plan limits. Likewise, from 6 on.
+    Usage,
     Ping,
 }
 
@@ -88,6 +90,44 @@ pub enum Answer {
         minutes: u32,
     },
     Page(Page),
+    Usage(Usage),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Usage {
+    pub sessions: Vec<Spent>,
+    pub plans: Vec<Plan>,
+}
+
+/// The tokens of one session and its helpers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Spent {
+    pub agent: String,
+    pub room: Option<String>,
+    pub model: String,
+    /// What the last answer was based on, and how much fits.
+    pub context: u64,
+    pub window: Option<u64>,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+}
+
+/// The limits of the plan that one login has.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Plan {
+    pub login: String,
+    pub five_hour: Option<Window>,
+    pub seven_day: Option<Window>,
+    pub seen_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct Window {
+    pub used_percentage: f64,
+    /// In seconds.
+    #[serde(default)]
+    pub resets_at: i64,
 }
 
 /// A part of a session, from `start` to `end` in its file.

@@ -14,5 +14,6 @@ pub mod session;
 pub mod short;
 pub mod store;
 pub mod tui;
+pub mod usage;
 
 pub mod wire;

@@ -13,7 +13,7 @@ use crate::node::{Letter, Overview};
 use crate::runs::{self, Plan, Planned, Report};
 use crate::short;
 use crate::store::Forget;
-use crate::wire::{Credit, HUMAN, Invite, Level, Page, Piece, now};
+use crate::wire::{self, Credit, HUMAN, Invite, Level, Page, Piece, Spent, Usage, now};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event as Input, KeyCode,
@@ -31,6 +31,8 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 const ASK_GITHUB: Duration = Duration::from_secs(60);
 const REFRESH: Duration = Duration::from_millis(500);
+/// While someone looks at how much was used.
+const COUNT_AGAIN: Duration = Duration::from_secs(4);
 const TOAST: Duration = Duration::from_secs(6);
 const LOCK_MINUTES: [u64; 7] = [5, 10, 20, 30, 60, 120, 240];
 const CREDIT_HOURS: [u64; 6] = [1, 2, 4, 8, 24, 72];
@@ -44,11 +46,12 @@ pub enum Tab {
     Issues,
     Tests,
     Messages,
+    Usage,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Overview, Tab::Issues, Tab::Tests, Tab::Messages, Tab::Settings];
+    const ALL: [Tab; 6] = [Tab::Overview, Tab::Issues, Tab::Tests, Tab::Messages, Tab::Usage, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
@@ -56,6 +59,7 @@ impl Tab {
             Tab::Issues => "Issues",
             Tab::Tests => "Tests",
             Tab::Messages => "Messages",
+            Tab::Usage => "Usage",
             Tab::Settings => "Settings",
         }
     }
@@ -94,6 +98,7 @@ pub enum Set {
     Person,
     Network,
     Remote,
+    Limits,
     Room(String),
     AddRoom,
     Level,
@@ -145,6 +150,8 @@ pub enum Act {
     },
     Forget(Forget),
     Remote(bool),
+    Limits(bool),
+    Usage,
     /// A part of a session: before `at` when `back`, and else what came after it.
     Session {
         address: String,
@@ -198,6 +205,9 @@ pub enum Event {
     },
     /// Whether new Claude Code sessions connect to Remote Control.
     Remote(Result<Option<bool>, String>),
+    /// Whether Claude Code tells how much of the plan is used.
+    Limits(Result<bool, String>),
+    Usage(Vec<(String, Usage)>),
     /// An answer to work the person waits for, with the number it was started under.
     Answer(u64, Box<Event>),
 }
@@ -473,8 +483,8 @@ pub struct App {
     pub hits: RefCell<Vec<(ratatui::layout::Rect, Hit)>>,
     pub problem: Option<String>,
     pub tab: Tab,
-    pub row: [Option<Row>; 5],
-    pub place: [usize; 5],
+    pub row: [Option<Row>; 6],
+    pub place: [usize; 6],
     pub layers: Vec<Layer>,
     pub toast: Option<(bool, String, Instant)>,
     /// What the person waits for, by number. Leaving a form gives up on its answer, which then changes nothing on screen.
@@ -493,7 +503,14 @@ pub struct App {
     pub issues: HashMap<String, Result<Issues, String>>,
     asked: Option<Instant>,
     pub remote: Result<Option<bool>, String>,
+    pub limits: Result<bool, String>,
+    /// By computer, this one first.
+    pub usage: Option<Vec<(String, Usage)>>,
+    counted: Option<Instant>,
 }
+
+/// A computer, its plans, and its sessions by address.
+pub type Used<'a> = (&'a str, &'a [wire::Plan], Vec<(String, &'a Spent)>);
 
 impl App {
     pub fn new() -> Self {
@@ -505,11 +522,14 @@ impl App {
             hits: RefCell::default(),
             problem: None,
             tab: Tab::Overview,
-            row: [const { None }; 5],
-            place: [0; 5],
+            row: [const { None }; 6],
+            place: [0; 6],
             issues: HashMap::new(),
             asked: None,
             remote: Ok(None),
+            limits: Ok(false),
+            usage: None,
+            counted: None,
             layers: Vec::new(),
             toast: None,
             waiting: Vec::new(),
@@ -553,8 +573,12 @@ impl App {
                 d.runs.iter().flat_map(of).collect()
             }
             Tab::Messages => d.letters.iter().rev().map(|l| Row::Letter(l.seq)).collect(),
+            Tab::Usage => {
+                let agents = self.spent().into_iter().flat_map(|(_, _, list)| list).map(|(address, _)| Row::Agent(address));
+                agents.collect()
+            }
             Tab::Settings => {
-                let mut rows = vec![Set::Device, Set::Person, Set::Network, Set::Remote];
+                let mut rows = vec![Set::Device, Set::Person, Set::Network, Set::Remote, Set::Limits];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
                 rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
@@ -574,6 +598,18 @@ impl App {
         let rooms = self.all.iter().flat_map(|d| &d.rooms).map(|(name, _)| name.clone());
         let only = self.only();
         rooms.filter(|name| only.is_empty() || only.contains(name)).collect()
+    }
+
+    /// What was used, by computer: its plans, and the sessions in the rooms that are shown.
+    pub fn spent(&self) -> Vec<Used<'_>> {
+        let only = self.only();
+        let shown = |s: &&Spent| only.is_empty() || s.room.as_ref().is_some_and(|r| only.contains(r));
+        let all = self.usage.iter().flatten();
+        all.map(|(computer, usage)| {
+            let sessions = usage.sessions.iter().filter(shown).map(|s| (format!("{}@{computer}", s.agent), s)).collect();
+            (computer.as_str(), usage.plans.as_slice(), sessions)
+        })
+        .collect()
     }
 
     /// The chosen rooms that there are. None of them means everything.
@@ -847,6 +883,12 @@ impl App {
             self.asked = Some(Instant::now());
             acts.push(Act::Issues(d.rooms.clone()));
         }
+        // Counting reads files, so it is only done for someone who looks at it.
+        let looks = self.tab == Tab::Usage || self.layers.iter().any(|l| matches!(l, Layer::Agent { .. }));
+        if looks && self.data.is_some() && self.counted.is_none_or(|at| at.elapsed() > COUNT_AGAIN) {
+            self.counted = Some(Instant::now());
+            acts.push(Act::Usage);
+        }
         for what in acts.iter().filter_map(waiting_for) {
             self.started += 1;
             self.waiting.push((self.started, what));
@@ -980,6 +1022,11 @@ impl App {
                 }
             }
             Event::Remote(remote) => self.remote = remote,
+            Event::Limits(limits) => self.limits = limits,
+            Event::Usage(usage) => {
+                self.usage = Some(usage);
+                self.settle();
+            }
             Event::Issues(all) => {
                 self.issues = all.into_iter().collect();
                 self.settle();
@@ -1053,9 +1100,11 @@ impl App {
             KeyCode::Char('2') => self.go(Tab::Issues),
             KeyCode::Char('3') => self.go(Tab::Tests),
             KeyCode::Char('4') => self.go(Tab::Messages),
-            KeyCode::Char('5') => self.go(Tab::Settings),
-            KeyCode::Tab => self.go(Tab::ALL[(self.tab as usize + 1) % 5]),
-            KeyCode::BackTab => self.go(Tab::ALL[(self.tab as usize + 4) % 5]),
+            KeyCode::Char('5') => self.go(Tab::Usage),
+            KeyCode::Char('6') => self.go(Tab::Settings),
+            KeyCode::Tab => self.go(Tab::ALL[(self.tab as usize + 1) % 6]),
+            KeyCode::BackTab => self.go(Tab::ALL[(self.tab as usize + 5) % 6]),
+            KeyCode::Char('l') if self.tab == Tab::Usage && self.limits == Ok(false) => self.layers.push(limits_menu()),
             KeyCode::Char('n') if self.tab == Tab::Tests => self.layers.extend(self.new_run()),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
@@ -1421,6 +1470,12 @@ impl App {
                     ));
                 }
                 Layer::Menu { title: "How others name you in commits".into(), text: view::me_name(s), items, at: 0, chosen: None }
+            }
+            Set::Limits => {
+                if self.limits == Ok(true) {
+                    return vec![Act::Limits(false)];
+                }
+                limits_menu()
             }
             Set::Remote => {
                 if self.remote == Ok(Some(true)) {
@@ -2121,6 +2176,14 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
                 false => "New sessions here no longer connect to Remote Control".to_string(),
             })
         }
+        Act::Limits(on) => {
+            claude::set_limits(&claude::settings_file()?, &home.status_line(), on)?;
+            done(match on {
+                true => "On. The limits come with the next answer of a session".into(),
+                false => "Claude Code has its own status line again".to_string(),
+            })
+        }
+        Act::Usage => Ok(Event::Usage(ipc::call(home, &Request::Usage).await.unwrap_or_default())),
         Act::Browse(url) => {
             let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
             let opened = tokio::process::Command::new(program)
@@ -2175,12 +2238,24 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
     }
 }
 
+fn limits_menu() -> Layer {
+    Layer::Menu {
+        title: "Show how much of your plan is used?".into(),
+        text: claude::LIMITS_MEAN.into(),
+        items: vec![("No".into(), Choice::Close), ("Turn it on".into(), Choice::Do(Act::Limits(true)))],
+        at: 0,
+        chosen: None,
+    }
+}
+
 fn fetch(home: &Home, tx: &UnboundedSender<Event>) {
     let (home, tx) = (home.clone(), tx.clone());
     tokio::spawn(async move {
         let data = tokio::time::timeout(Duration::from_secs(5), ipc::call::<Box<Overview>>(&home, &Request::Overview)).await;
         let remote = claude::settings_file().and_then(|file| claude::remote(&file)).map_err(|error| format!("{error:#}"));
         let _ = tx.send(Event::Remote(remote));
+        let limits = claude::settings_file().and_then(|file| claude::limits(&file)).map_err(|error| format!("{error:#}"));
+        let _ = tx.send(Event::Limits(limits));
         let _ = tx.send(Event::Data(data.unwrap_or_else(|_| Err(anyhow::anyhow!("kinwire does not answer")))));
     });
 }
@@ -2244,6 +2319,7 @@ pub async fn open(home: Home) -> Result<()> {
                     | Act::Invite { .. }
                     | Act::Read(_)
                     | Act::Issues(_)
+                    | Act::Usage
                     | Act::Browse(_)
                     | Act::Session { .. }
             );

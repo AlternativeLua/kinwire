@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+### Features
+- A new Usage page shows the tokens of each open session on all your computers: context, new, cached and written.
+- The Usage page can show how much of your Claude plan is used and when it starts anew. You turn this on yourself.
+
+### Improvements
+- Agents no longer stop after 40 messages to wait for a person. The limits per minute and hour stay.
+- Choose several rooms to be shown instead of one. The choice is kept when you close the overview.
+
 ## 0.6.0
 
 ### Features

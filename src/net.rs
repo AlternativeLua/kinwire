@@ -417,7 +417,7 @@ impl Node {
                 };
                 let answer = match answer {
                     Answer::Refused { reason } => Answer::Refused { reason: guard::one_line(&reason, 200) },
-                    Answer::Held { .. } | Answer::Page(_) => {
+                    Answer::Held { .. } | Answer::Page(_) | Answer::Usage(_) => {
                         Answer::Refused { reason: "it gave an answer that makes no sense".into() }
                     }
                     other => other,
@@ -558,6 +558,16 @@ impl Node {
                     return Answer::Later { seconds: 10 };
                 }
                 self.page_here(&agent, at, back).map_or_else(|error| refuse(&format!("{error:#}")), Answer::Page)
+            }
+            Ok(Frame::Usage) => {
+                if !peer.mine {
+                    return refuse("usage is only shown on its owner’s computers");
+                }
+                let limit = Limit { key: format!("usage:{}", peer.id), cost: 1, per_minute: 60, per_hour: 2000 };
+                if !lock(&self.0.rates).allow(&[limit]) {
+                    return Answer::Later { seconds: 10 };
+                }
+                Answer::Usage(tokio::task::block_in_place(|| self.usage_here()))
             }
             Ok(Frame::Run(run)) => self.heard_run(&peer, run),
             Ok(Frame::Runs { ids }) => {

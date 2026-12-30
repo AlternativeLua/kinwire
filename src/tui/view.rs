@@ -2,7 +2,7 @@ use super::{App, Field, Hit, Layer, Reader, Row, Set, Tab};
 use crate::locks::issue_name;
 use crate::node::{Letter, Overview, Seen, Settings, held_until};
 use crate::runs::{self, Standing};
-use crate::wire::{Level, now};
+use crate::wire::{Level, Spent, Window, now};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
@@ -289,6 +289,7 @@ pub fn draw(app: &App, frame: &mut Frame) {
             Tab::Issues => issues(app, data, look, frame, body),
             Tab::Tests => tests(app, data, look, frame, body),
             Tab::Messages => messages(app, data, look, frame, body),
+            Tab::Usage => usage(app, data, look, frame, body),
             Tab::Settings => settings(app, data, look, frame, body),
         },
         None if app.problem.is_none() && reading.is_none() => {
@@ -463,7 +464,7 @@ fn header(app: &App, look: Look<'_>, frame: &mut Frame, area: Rect) {
     };
     let who = format!("{} · {}", d.device, d.person);
     let gap = if room.is_empty() { "" } else { "    " };
-    let free = (area.width as usize).saturating_sub(64);
+    let free = (area.width as usize).saturating_sub(73);
     let who = if room.width() + gap.len() + who.width() < free { format!("{gap}{who}") } else { String::new() };
     if room.width() + who.width() < free {
         let wide = room.width() as u16;
@@ -526,6 +527,13 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             let open = app.selected().map(|_| ("enter", "Open"));
             open.into_iter().chain([("m", "Write"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]).collect()
         }
+        row if app.tab == Tab::Usage => {
+            let mut hints: Vec<_> = row.map(|_| ("enter", "Open")).into_iter().collect();
+            hints.extend((app.limits == Ok(false)).then_some(("l", "Show plan limits")));
+            hints.extend((app.every_room().len() > 1).then_some(("f", "Rooms")));
+            hints.extend([("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]);
+            hints
+        }
         Some(Row::Set(_)) => vec![("↑↓", "Move"), ("enter", "Change"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")],
         row => {
             let open = if row == Some(&Row::Here) { "Settings" } else { "Open" };
@@ -584,7 +592,9 @@ fn overview(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
         Some(a) => {
             frame.render_widget(strong(fit(&a.address, bottom.width as usize)), bottom);
             let rest = Rect { y: bottom.y + 1, height: bottom.height - 1, ..bottom };
-            for (n, line) in about_agent(d, a, look, bottom.width as usize).into_iter().take(rest.height as usize).enumerate() {
+            for (n, line) in
+                about_agent(app, d, a, look, bottom.width as usize).into_iter().take(rest.height as usize).enumerate()
+            {
                 frame.render_widget(line, Rect { y: rest.y + n as u16, height: 1, ..rest });
             }
         }
@@ -594,7 +604,7 @@ fn overview(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
 }
 
 /// What an agent is busy with right now, and then what it did before that, newest first.
-fn about_agent(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line<'static>> {
+fn about_agent(app: &App, d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line<'static>> {
     const VALUES: usize = 12;
     let s = &a.agent.status;
     let row = |label: &str, value: String| Line::from(cells(width, vec![(0, quiet(label)), (VALUES, plain(value))]));
@@ -628,6 +638,9 @@ fn about_agent(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line
         v.run.checks.iter().filter(its).map(|c| format!("{} ({})", c.text, v.run.title))
     });
     let files: Vec<String> = d.locks.iter().filter(|l| l.holder == a.address).map(|l| l.path.clone()).collect();
+    let tokens =
+        app.usage.iter().flatten().filter(|(at, _)| at == computer).flat_map(|(_, u)| &u.sessions).find(|s| s.agent == name);
+    let tokens = tokens.map(|s| format!("{} in context, {} written in all", context_of(s), short(s.output)));
     let rows = [
         ("Waits for", s.waits_for.clone()),
         ("Task", task),
@@ -636,6 +649,7 @@ fn about_agent(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line
         ("Editing", s.file.clone()),
         ("Has locked", some(files)),
         ("Will change", some(a.agent.files.clone())),
+        ("Tokens", tokens),
     ];
     lines.extend(rows.into_iter().filter_map(|(label, value)| Some(row(label, value?))));
     // The newest step is what is shown as now.
@@ -952,6 +966,127 @@ fn messages(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
     list(items, app.selected(), look, frame, area);
 }
 
+/// 950, 84k, 1.2M: short enough to compare at a glance.
+fn short(count: u64) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        1000..999_500 => format!("{}k", (count + 500) / 1000),
+        _ => format!("{:.1}M", count as f64 / 1e6),
+    }
+}
+
+/// 40 min, 1 h 20 min, 3 days.
+fn soon(minutes: u64) -> String {
+    match (minutes / 1440, minutes / 60, minutes % 60) {
+        (0, 0, m) => format!("{m} min"),
+        (0, h, 0) => format!("{h} h"),
+        (0, h, m) => format!("{h} h {m} min"),
+        (1, ..) => format!("1 day {} h", minutes / 60 - 24),
+        (d, ..) => format!("{d} days"),
+    }
+}
+
+fn context_of(s: &Spent) -> String {
+    match (s.context, s.window) {
+        (0, _) => "–".into(),
+        (used, Some(size)) => format!("{} of {}", short(used), short(size)),
+        (used, None) => short(used),
+    }
+}
+
+fn limit(name: &str, w: &Window, seen_at: i64, look: Look<'_>, width: usize) -> Item {
+    let left = w.resets_at.saturating_mul(1000).saturating_sub(now());
+    let used = if left <= 0 { 0.0 } else { w.used_percentage };
+    let bar = (width / 4).clamp(4, 30);
+    let full = ((used / 100.0 * bar as f64).round() as usize).min(bar);
+    let color = if used >= 90.0 { look.bad() } else { PLAIN };
+    let old = (now() - seen_at) / 60_000;
+    let end = match left {
+        ..=0 => "started anew".into(),
+        _ => format!("resets in {}", soon(((left + 59_999) / 60_000) as u64)),
+    };
+    let end = if old >= 10 && left > 0 { format!("{end}, as of {} ago", soon(old as u64)) } else { end };
+    let texts = vec![
+        (INDENT, quiet(name)),
+        (INDENT + 10, Span::styled("━".repeat(full), color)),
+        (INDENT + 10 + full, quiet("─".repeat(bar - full))),
+        (INDENT + 12 + bar, Span::styled(format!("{used:>3.0}%"), color)),
+        (INDENT + 18 + bar, quiet(end)),
+    ];
+    Item { row: None, left: cells(width, texts), right: None }
+}
+
+fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
+    if app.usage.is_none() {
+        frame.render_widget(quiet("Counting…"), area);
+        return;
+    }
+    let width = area.width as usize;
+    let wide = width >= 90;
+    // Numbers end at the same place, so that they can be compared.
+    let column = if wide { 12 } else { 9 };
+    let context_at = width.saturating_sub(3 * column);
+    let numbers = |context: String, new: String, cached: String, out: String, style: Style| {
+        let line = format!("{context:>16}{new:>column$}{cached:>column$}{out:>column$}");
+        Span::styled(line, style)
+    };
+    let room_at = if wide { width / 3 } else { width };
+    let mut items: Vec<Item> = Vec::new();
+    for (computer, plans, sessions) in app.spent() {
+        if !items.is_empty() {
+            items.push(Item::gap());
+        }
+        let own = if computer == d.device { "this computer" } else { "" };
+        items.push(Item {
+            row: None,
+            left: cells(width, vec![(0, strong(computer.to_string())), (room_at.min(20), quiet(own))]),
+            right: None,
+        });
+        for plan in plans {
+            if !plan.login.is_empty() {
+                items.push(Item {
+                    row: None,
+                    left: cells(width, vec![(INDENT, quiet(format!("Login in {}", plan.login)))]),
+                    right: None,
+                });
+            }
+            for (name, window) in [("5 hours", &plan.five_hour), ("7 days", &plan.seven_day)] {
+                items.extend(window.as_ref().map(|w| limit(name, w, plan.seen_at, look, width)));
+            }
+        }
+        if plans.is_empty() && computer == d.device {
+            let text = match app.limits {
+                Ok(true) => "The limits of the plan come with the next answer, if it is a Pro, Max or Ultra plan",
+                _ => "Press l to show how much of your plan is used",
+            };
+            items.push(Item { row: None, left: cells(width, vec![(INDENT, quiet(text))]), right: None });
+        }
+        items.push(Item::gap());
+        if sessions.is_empty() {
+            items.push(Item {
+                row: None,
+                left: cells(width, vec![(INDENT, quiet("No tokens used in open sessions"))]),
+                right: None,
+            });
+            continue;
+        }
+        items.push(Item {
+            row: None,
+            left: cells(context_at.saturating_sub(17), vec![(INDENT, quiet("Session")), (room_at, quiet("Room"))]),
+            right: Some(numbers("Context".into(), "New".into(), "Cached".into(), "Written".into(), QUIET)),
+        });
+        for (address, s) in sessions {
+            let room = s.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default();
+            items.push(Item {
+                left: cells(context_at.saturating_sub(17), vec![(INDENT, plain(s.agent.clone())), (room_at, quiet(room))]),
+                row: Some(Row::Agent(address)),
+                right: Some(numbers(context_of(s), short(s.input), short(s.cached), short(s.output), PLAIN)),
+            });
+        }
+    }
+    list(items, app.selected(), look, frame, area);
+}
+
 fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let [top, _, about] = Layout::vertical([Constraint::Min(4), Constraint::Length(1), Constraint::Length(2)]).areas(area);
     let s = &d.settings;
@@ -972,6 +1107,13 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
                     Err(error) => error.clone(),
                 };
                 (None, "Remote Control".into(), value, false)
+            }
+            Set::Limits => {
+                let value = match &app.limits {
+                    Ok(on) => if *on { "Shown on the Usage page" } else { "Not shown" }.to_string(),
+                    Err(error) => error.clone(),
+                };
+                (None, "Plan limits".into(), value, false)
             }
             Set::Room(name) => {
                 let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
@@ -1032,6 +1174,7 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
             Set::Remote => {
                 "Follow and steer new Claude Code sessions from claude.ai/code and the Claude app. It is Claude Code’s own setting."
             }
+            Set::Limits => "How much of your Claude plan is used. Kinwire gets it as the status line of Claude Code.",
             Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
             Set::AddRoom => "A room is one project folder that you can share with other people.",
             Set::Level => {
@@ -1139,7 +1282,7 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
                 ("↑ ↓", "Move through the list"),
                 ("enter", "Open what is chosen"),
                 ("← →", "Change a setting"),
-                ("tab, 1 to 5", "Go to another page"),
+                ("tab, 1 to 6", "Go to another page"),
                 ("m", "Write a message"),
                 ("r", "Reply to a message"),
                 ("d", "Delete a message"),
@@ -1178,7 +1321,7 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
         Layer::Agent { address, items, at } => {
             let found = app.data.as_ref().and_then(|d| Some((d, d.agents.iter().find(|a| a.address == *address)?)));
             let mut lines: Vec<Said> = match found {
-                Some((d, a)) => about_agent(d, a, look, width).into_iter().map(Said::from).collect(),
+                Some((d, a)) => about_agent(app, d, a, look, width).into_iter().map(Said::from).collect(),
                 None => text("This session is not open any more."),
             };
             if let Some((d, a)) = found {

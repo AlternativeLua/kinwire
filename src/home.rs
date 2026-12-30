@@ -51,6 +51,11 @@ impl Home {
         self.0.join("stopped")
     }
 
+    /// The status line that Claude Code had before Kinwire took its place.
+    pub fn status_line(&self) -> PathBuf {
+        self.0.join("statusline.json")
+    }
+
     pub fn log(&self) -> PathBuf {
         self.0.join("daemon.log")
     }

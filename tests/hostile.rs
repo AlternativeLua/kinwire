@@ -363,3 +363,47 @@ async fn a_conversation_is_only_shown_to_its_owner() {
     b.node.change_peer("mac", PeerChange::Pause).unwrap();
     assert!(b.node.session_page("home@mac", None, true).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_is_only_shown_to_its_owner() {
+    let line = |used: f64| -> Box<kinwire::usage::Line> {
+        Box::new(
+            serde_json::from_value(serde_json::json!({
+                "session_id": "x", "cost": { "total_cost_usd": 1 }, "context_window": { "context_window_size": 200_000 },
+                "rate_limits": { "five_hour": { "used_percentage": used, "resets_at": 1_900_000_000 } }
+            }))
+            .unwrap(),
+        )
+    };
+    let written = |c: &Computer, w: &Window| {
+        let path = c.dir.path().join(format!("{}.jsonl", w.caller.session));
+        let usage = r#"{"input_tokens":3,"cache_read_input_tokens":1000,"cache_creation_input_tokens":20,"output_tokens":77}"#;
+        let answer = format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"model\":\"m\",\"usage\":{usage}}}}}\n");
+        std::fs::write(&path, &answer).unwrap();
+        let helpers = path.with_extension("").join("subagents");
+        std::fs::create_dir_all(&helpers).unwrap();
+        std::fs::write(helpers.join("agent-1.jsonl"), answer.replace("m1", "m2")).unwrap();
+        c.node.written_in(&w.caller, path).unwrap();
+        c.node.status_line(&w.caller, "", &line(41.0)).unwrap();
+    };
+    let (a, b, ann, _ben) = pair().await;
+    written(&a, &ann);
+    let here = a.node.usage().await.unwrap();
+    let s = &here[0].1.sessions[0];
+    assert_eq!((s.context, s.window, s.input, s.cached, s.output), (1023, Some(200_000), 46, 2000, 154));
+    assert_eq!(here[0].1.plans[0].five_hour.unwrap().used_percentage, 41.0);
+    assert_eq!(b.node.usage().await.unwrap().len(), 1, "nothing of another person");
+    let (_e, conn, _) = eve(&a, None).await;
+    assert!(matches!(tell(&conn, &Frame::Usage).await, Answer::Refused { .. }));
+
+    let (a, b) = tokio::join!(Computer::new("mac", "Ann"), Computer::new("desk", "Ann"));
+    let code = a.node.invite(true, vec![], 5).await.unwrap().encode().unwrap();
+    b.node.join(&code).await.unwrap();
+    let ann = a.open("home");
+    until("readable", || b.node.peers().unwrap().iter().any(|p| p.readable)).await;
+    written(&a, &ann);
+    a.node.status_line(&ann.caller, "work", &line(f64::MAX)).unwrap();
+    let all = b.node.usage().await.unwrap();
+    assert_eq!((all.len(), all[1].0.as_str(), all[1].1.sessions[0].output), (2, "mac", 154));
+    assert_eq!(all[1].1.plans.iter().map(|p| p.five_hour.unwrap().used_percentage).collect::<Vec<_>>(), [41.0, 100.0]);
+}

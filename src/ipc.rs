@@ -83,6 +83,13 @@ pub enum Request {
         caller: Caller,
         path: PathBuf,
     },
+    /// What a session’s status line was told.
+    StatusLine {
+        caller: Caller,
+        login: String,
+        line: Box<crate::usage::Line>,
+    },
+    Usage,
     Session {
         address: String,
         at: Option<u64>,
@@ -245,6 +252,8 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
             json(node.announce(&caller, working_on, files, name, waiting_for)?)
         }
         Request::WrittenIn { caller, path } => json(node.written_in(&caller, path)?),
+        Request::StatusLine { caller, login, line } => json(node.status_line(&caller, &login, &line)?),
+        Request::Usage => json(node.usage().await?),
         Request::Session { address, at, back } => json(node.session_page(&address, at, back).await?),
         Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),
         Request::Status => json(Status {

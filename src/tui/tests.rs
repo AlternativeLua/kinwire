@@ -338,7 +338,7 @@ fn risky_choices_start_on_the_safe_answer() {
 #[test]
 fn settings_change_in_place() {
     let mut app = app(full());
-    press(&mut app, &[Char('5')]);
+    press(&mut app, &[Char('6')]);
     let text = screen(&app, 100, 46);
     for part in [
         "Your name",
@@ -1281,7 +1281,10 @@ fn a_whole_session_can_be_read() {
     assert!(press(&mut app, &[Char('v')]).is_empty() && app.layers.is_empty(), "not another person's");
     select(&mut app, Row::Agent("api@mac".into()));
     let asked = press(&mut app, &[Enter, Enter]);
-    assert!(matches!(&asked[..], [Act::Session { address, at: None, back: true }] if address == "api@mac"), "{asked:?}");
+    assert!(
+        matches!(&asked[..], [Act::Usage, Act::Session { address, at: None, back: true }] if address == "api@mac"),
+        "{asked:?}"
+    );
     assert!(screen(&app, 100, 30).contains("Opening"));
     let long: String = (0..40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
     let more = app.on(Event::Page {
@@ -1327,4 +1330,74 @@ fn a_whole_session_can_be_read() {
     }
     click(&mut app, (100, 30), "esc Back");
     assert!(app.layers.is_empty());
+}
+
+fn used() -> Vec<(String, Usage)> {
+    use crate::wire::{Plan, Window};
+    let spent = |agent: &str, room: &str, context, window, output| Spent {
+        agent: agent.into(),
+        room: Some(room.into()),
+        model: "m".into(),
+        context,
+        window,
+        input: 1_240_000,
+        cached: 33_000_000,
+        output,
+    };
+    let window = |used_percentage, minutes: i64| Some(Window { used_percentage, resets_at: now() / 1000 + minutes * 60 });
+    let plan = |login: &str, five_hour, seven_day, age: i64| Plan {
+        login: login.into(),
+        five_hour,
+        seven_day,
+        seen_at: now() - age * 60_000,
+    };
+    vec![
+        (
+            "mac".into(),
+            Usage {
+                sessions: vec![spent("api", "game", 84_200, Some(200_000), 34_000), spent("web", "site", 950, None, 12)],
+                plans: vec![plan("", window(42.0, 80), window(96.0, 4400), 0)],
+            },
+        ),
+        ("desk".into(), Usage { sessions: vec![], plans: vec![plan("claude-work", window(80.0, -5), None, 300)] }),
+    ]
+}
+
+#[test]
+fn usage_shows_tokens_and_what_is_left_of_the_plan() {
+    let size = (130, 40);
+    let mut app = app(busy_room());
+    assert!(screen(&app, 80, 24).contains("Usage"));
+    click(&mut app, size, "Usage");
+    assert!(app.on(Event::Limits(Ok(false))).is_empty(), "asked once already");
+    assert!(screen(&app, 130, 40).contains("Counting"));
+    let first = vec![("mac".to_string(), Usage { plans: vec![], ..used().remove(0).1 })];
+    app.on(Event::Usage(first));
+    click(&mut app, size, "l Show plan limits");
+    assert!(screen(&app, 130, 40).contains("status line of Claude Code"));
+    assert!(matches!(&press(&mut app, &[Down, Enter])[..], [Act::Limits(true)]));
+
+    app.on(Event::Limits(Ok(true)));
+    app.on(Event::Usage(used()));
+    let text = screen(&app, 130, 40);
+    let parts = ["42%", "resets in 1 h 20 min", "96%", "resets in 3 days", "84k of 200k", "1.2M", "33.0M", "34k", "950"];
+    for part in parts.into_iter().chain(["Login in claude-work", "started anew", "No tokens used"]) {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    assert!(!text.contains("Show plan limits") && !text.contains("80%"), "{text}");
+    for (width, height) in [(1, 1), (20, 8), (60, 20), (80, 24), (100, 30)] {
+        screen(&app, width, height);
+    }
+    assert!(screen(&app, 80, 24).contains("84k of 200k"));
+
+    press(&mut app, &[Enter]);
+    assert!(screen(&app, 130, 40).contains("84k of 200k in context, 34k written in all"));
+    press(&mut app, &[Esc, Char('f'), Down, Down, Enter, Esc]);
+    let text = screen(&app, 130, 40);
+    assert!(!text.contains("84k of 200k") && text.contains("950") && text.contains("42%"), "{text}");
+
+    press(&mut app, &[Char('6')]);
+    select(&mut app, Row::Set(Set::Limits));
+    assert!(screen(&app, 130, 50).contains("Shown on the Usage page"));
+    assert!(matches!(&press(&mut app, &[Enter])[..], [Act::Limits(false)]));
 }

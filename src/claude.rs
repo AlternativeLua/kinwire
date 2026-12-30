@@ -8,6 +8,13 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const REMOTE: &str = "remoteControlAtStartup";
+const LINE: &str = "statusLine";
+const OURS: &str = "kinwire statusline";
+
+/// What showing the limits of the plan means, said before anyone agrees to it.
+pub const LIMITS_MEAN: &str = "Only the status line of Claude Code is told how much of your plan is used. So Kinwire becomes the \
+    status line of Claude Code on this computer. One you have already goes on being shown, and comes back when you turn this off. \
+    Turn it off before you remove Kinwire.";
 
 /// What turning Remote Control on means, said before anyone agrees to it.
 pub const REMOTE_MEANS: &str = "Every new Claude Code session on this computer then connects to Remote Control, also outside of Kinwire. \
@@ -41,30 +48,79 @@ pub fn remote(file: &Path) -> Result<Option<bool>> {
 
 /// Changes this one setting and keeps everything else, in its order.
 pub fn set_remote(file: &Path, on: bool) -> Result<()> {
+    change(file, REMOTE, Some(on.into()))
+}
+
+fn change(file: &Path, key: &str, value: Option<Value>) -> Result<()> {
     let mut all = read(file)?;
-    if all.get(REMOTE) == Some(&Value::Bool(on)) {
+    if all.get(key) == value.as_ref() {
         return Ok(());
     }
-    all.insert(REMOTE.into(), on.into());
+    match value.clone() {
+        Some(value) => drop(all.insert(key.into(), value)),
+        None => drop(all.shift_remove(key)),
+    }
     // A link stays a link: what it points to is replaced.
     let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    write(&file, &all)?;
+    ensure!(read(&file)?.get(key) == value.as_ref(), "the setting did not stay; see {}", file.display());
+    Ok(())
+}
+
+fn write(file: &Path, all: &Map<String, Value>) -> Result<()> {
     let folder = file.parent().context("that file is in no folder")?;
     fs::create_dir_all(folder)?;
-    let mode = fs::metadata(&file).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    let mode = fs::metadata(file).map_or(0o600, |m| m.permissions().mode() & 0o777);
     let fresh = folder.join(format!(".settings.json.kinwire-{}", std::process::id()));
     let written = (|| {
         let mut out = fs::OpenOptions::new().create_new(true).write(true).mode(mode).open(&fresh)?;
-        out.write_all((serde_json::to_string_pretty(&all)? + "\n").as_bytes())?;
+        out.write_all((serde_json::to_string_pretty(all)? + "\n").as_bytes())?;
         out.sync_all()?;
-        fs::rename(&fresh, &file)?;
+        fs::rename(&fresh, file)?;
         anyhow::Ok(())
     })();
     if written.is_err() {
         let _ = fs::remove_file(&fresh);
     }
-    written.with_context(|| format!("cannot change {}", file.display()))?;
-    ensure!(remote(&file)? == Some(on), "the setting did not stay; see {}", file.display());
-    Ok(())
+    written.with_context(|| format!("cannot change {}", file.display()))
+}
+
+fn command(line: Option<&Value>) -> Option<&str> {
+    line?.get("command")?.as_str()
+}
+
+/// Whether Claude Code tells Kinwire about the limits of the plan.
+pub fn limits(file: &Path) -> Result<bool> {
+    Ok(command(read(file)?.get(LINE)) == Some(OURS))
+}
+
+/// Puts Kinwire in the place of the status line, or takes it out again. The one from before is kept in `before`, goes on being
+/// shown, and comes back in the end.
+pub fn set_limits(file: &Path, before: &Path, on: bool) -> Result<()> {
+    let line = read(file)?.get(LINE).cloned();
+    let ours = command(line.as_ref()) == Some(OURS);
+    match (on, ours) {
+        (true, false) => {
+            let mut kept = Map::new();
+            kept.extend(line.clone().map(|line| (LINE.to_string(), line)));
+            write(before, &kept)?;
+            let mut new = line.and_then(|l| l.as_object().cloned()).unwrap_or_default();
+            new.insert("type".into(), "command".into());
+            new.insert("command".into(), OURS.into());
+            change(file, LINE, Some(new.into()))
+        }
+        (false, true) => {
+            change(file, LINE, read(before)?.remove(LINE))?;
+            let _ = fs::remove_file(before);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The command of the status line from before.
+pub fn line_before(before: &Path) -> Option<String> {
+    command(read(before).ok()?.get(LINE)).filter(|c| *c != OURS).map(String::from)
 }
 
 #[cfg(test)]
@@ -94,5 +150,28 @@ mod tests {
         fs::write(&file, "{ // mine\n}").unwrap();
         assert!(set_remote(&file, true).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ // mine\n}");
+    }
+    #[test]
+    fn a_status_line_from_before_is_kept_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, before) = (dir.path().join("settings.json"), dir.path().join("home/statusline.json"));
+        let theirs = "{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"my line\",\n    \"padding\": 2\n  },\n  \"z\": 1\n}\n";
+        for text in [theirs, "{\n  \"z\": 1\n}\n"] {
+            fs::write(&file, text).unwrap();
+            assert!(!limits(&file).unwrap());
+            for _ in 0..2 {
+                set_limits(&file, &before, true).unwrap();
+                assert!(limits(&file).unwrap());
+                assert_eq!(line_before(&before).as_deref(), (text == theirs).then_some("my line"));
+            }
+            assert_eq!(fs::read_to_string(&file).unwrap().contains("\"padding\": 2"), text == theirs);
+            set_limits(&file, &before, false).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        // One that the person chose since then is not touched.
+        set_limits(&file, &before, true).unwrap();
+        fs::write(&file, theirs).unwrap();
+        set_limits(&file, &before, false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
     }
 }

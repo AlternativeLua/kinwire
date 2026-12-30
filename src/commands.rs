@@ -171,6 +171,9 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
     if name == "remote-control" {
         return remote_control(&value);
     }
+    if name == "plan-limits" {
+        return plan_limits(home, &value);
+    }
     if !matches!(
         name.as_str(),
         "locks" | "lock-minutes" | "lock-scope" | "level" | "coauthor" | "coauthor-hours" | "receipts" | "keep-days"
@@ -205,6 +208,25 @@ fn remote_control(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn plan_limits(home: &Home, value: &str) -> Result<()> {
+    let on = match value {
+        "on" => true,
+        "off" => false,
+        _ => bail!("plan-limits can be on or off"),
+    };
+    let file = claude::settings_file()?;
+    if on && !claude::limits(&file)? {
+        println!("{}", claude::LIMITS_MEAN);
+        if !confirm("Turn it on?")? {
+            println!("Nothing was changed.");
+            return Ok(());
+        }
+    }
+    claude::set_limits(&file, &home.status_line(), on)?;
+    println!("plan-limits is now {value}. The setting is in {}.", file.display());
+    Ok(())
+}
+
 pub async fn settings(home: &Home) -> Result<()> {
     let s: Settings = ipc::call(home, &Request::Settings).await?;
     println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
@@ -222,6 +244,11 @@ pub async fn settings(home: &Home) -> Result<()> {
         Err(_) => "unknown".into(),
     };
     println!("remote-control  {remote:10} on or off: whether new Claude Code sessions here connect to Remote Control");
+    let limits = match claude::settings_file().and_then(|file| claude::limits(&file)) {
+        Ok(on) => if on { "on" } else { "off" }.to_string(),
+        Err(_) => "unknown".into(),
+    };
+    println!("plan-limits     {limits:10} on or off: show on the Usage page how much of your plan is used");
     let all: Overview = ipc::call(home, &Request::Overview).await?;
     for (room, key, value) in all.room_settings {
         println!("in #{room}: {key} {value}");

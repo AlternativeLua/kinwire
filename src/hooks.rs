@@ -1,12 +1,14 @@
 //! What Claude Code's hooks call. None of it may get in the way of a session.
 
 use anyhow::Result;
+use kinwire::claude;
 use kinwire::credit;
 use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
 use kinwire::locks::Taken;
 use kinwire::mcp;
 use kinwire::node::Caller;
+use kinwire::usage::Line;
 use kinwire::wire::{Credit, Turn, now};
 use serde::Deserialize;
 use serde_json::json;
@@ -151,6 +153,40 @@ async fn turned(home: &Home, event: &str) -> Result<()> {
         _ => Turn::Idle,
     };
     tokio::time::timeout(Duration::from_secs(3), ipc::call::<()>(home, &Request::Turn { caller, turn })).await?
+}
+
+/// Stands in for the status line of Claude Code, which is the only thing that is told how much of the plan is used.
+pub async fn status_line(home: &Home) -> Result<()> {
+    let mut text = Vec::new();
+    std::io::stdin().take(1024 * 1024).read_to_end(&mut text)?;
+    let line: Line = serde_json::from_slice(&text).unwrap_or_default();
+    let shown = async {
+        let Some(command) = claude::line_before(&home.status_line()) else {
+            println!("{}", line.text());
+            return anyhow::Ok(());
+        };
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", &command])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            // It may not read all of it.
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut input, &text).await;
+        }
+        child.wait().await?;
+        Ok(())
+    };
+    let told = async {
+        if !line.session_id.is_empty() && ipc::running(home).await {
+            let caller = Caller { session: line.session_id.clone(), pid: None, cwd: PathBuf::new(), socket: None };
+            let login = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+            let login = std::path::Path::new(&login).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let request = Request::StatusLine { caller, login, line: Box::new(line.clone()) };
+            let _ = tokio::time::timeout(Duration::from_secs(1), ipc::call::<()>(home, &request)).await;
+        }
+    };
+    tokio::join!(shown, told).0
 }
 
 /// Lets the edit through whenever it cannot find out, so that kinwire never stops work on its own account.

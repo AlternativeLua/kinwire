@@ -165,6 +165,8 @@ enum Cmd {
     #[command(hide = true)]
     Mcp,
     #[command(hide = true)]
+    Statusline,
+    #[command(hide = true)]
     Hook { event: String, file: Option<PathBuf> },
 }
 
@@ -349,6 +351,7 @@ async fn run(command: Cmd) -> Result<()> {
             return ipc::serve(node, &home).await;
         }
         Cmd::Mcp => return mcp::serve(home).await,
+        Cmd::Statusline => return hooks::status_line(&home).await,
         Cmd::Hook { event, file } => return hooks::run(&home, &event, file).await,
         _ if !only_looks(&command) => person_only()?,
         // An agent does not put back on what the person switched off.
@@ -405,6 +408,6 @@ async fn run(command: Cmd) -> Result<()> {
             println!("kinwire is running.");
             Ok(())
         }
-        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Hook { .. } => unreachable!(),
+        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Statusline | Cmd::Hook { .. } => unreachable!(),
     }
 }
