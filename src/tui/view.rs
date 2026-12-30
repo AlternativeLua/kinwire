@@ -1115,6 +1115,11 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
                 };
                 (None, "Plan limits".into(), value, false)
             }
+            Set::AccountSwitch => (None, "Account switch".into(), crate::switch::mode_name(&s.account_switch), false),
+            Set::AccountSpares => {
+                let value = if s.account_spares.is_empty() { "Every other account".into() } else { s.account_spares.clone() };
+                (None, "Spare accounts".into(), value, false)
+            }
             Set::Room(name) => {
                 let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
                 let first = d.rooms.first().is_some_and(|(n, _)| n == name);
@@ -1122,7 +1127,10 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
                 for (_, _, account) in d.room_settings.iter().filter(|(r, key, _)| r == name && key == "account") {
                     own = format!(", account {account}");
                 }
-                if d.room_settings.iter().any(|(r, key, _)| r == name && key != "account") {
+                if d.room_settings.iter().any(|(r, key, _)| r == name && key == "account-switch") {
+                    own.push_str(", own account switch");
+                }
+                if d.room_settings.iter().any(|(r, key, _)| r == name && key != "account" && key != "account-switch") {
                     own.push_str(", own lock settings");
                 }
                 let path = middle(&path, width.saturating_sub(VALUE + own.width() + 2));
@@ -1181,6 +1189,10 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
                 "Follow and steer new Claude Code sessions from claude.ai/code and the Claude app. It is Claude Code’s own setting."
             }
             Set::Limits => "How much of your Claude plan is used. Kinwire gets it as the status line of Claude Code.",
+            Set::AccountSwitch => {
+                "Off until you turn it on. Then kinwire claude can open another account when a limit is hit, near, or at a custom amount."
+            }
+            Set::AccountSpares => "Accounts that may be used instead. Empty means every other Claude account on this computer.",
             Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
             Set::AddRoom => "A room is one project folder that you can share with other people.",
             Set::Level => {

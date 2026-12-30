@@ -7,7 +7,7 @@ use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
 use kinwire::locks::Taken;
 use kinwire::mcp;
-use kinwire::node::Caller;
+use kinwire::node::{Caller, Opening};
 use kinwire::usage::Line;
 use kinwire::wire::{Credit, Turn, now};
 use serde::Deserialize;
@@ -256,11 +256,10 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     };
     let folder = caller.cwd.clone();
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
-    let wanted: Option<(String, String)> = ipc::call(home, &Request::AccountFor { folder }).await.unwrap_or_default();
+    let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await.unwrap_or_default();
     let new = !matches!(input.source.as_str(), "clear" | "compact");
-    let warning = wanted.filter(|(_, account)| new && *account != claude::account_here()).map(|(room, account)| {
-        format!("#{room} is set to use the Claude account “{account}”, but this session uses another one. To change that, close it and run: kinwire claude")
-    });
+    let here = claude::account_here();
+    let warning = new.then(|| account_warning(&open, &here)).flatten();
     let mut text = String::new();
     if let Some(room) = me.room {
         let locks = match me.locks.as_str() {
@@ -287,4 +286,30 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         None => {}
     }
     Ok(())
+}
+
+/// Only the person sees this. A session already on the account `kinwire claude` would open now is left alone.
+fn account_warning(open: &Opening, here: &str) -> Option<String> {
+    if here == open.login {
+        return None;
+    }
+    let place = open.room.as_deref().map(|room| format!("#{room}: ")).unwrap_or_default();
+    if open.over && here == open.preferred {
+        let account = if open.preferred.is_empty() {
+            "The usual Claude account".into()
+        } else {
+            format!("The Claude account “{}”", open.preferred)
+        };
+        return Some(format!(
+            "{place}{account} is at its limit, and this session still uses it. To change that, close it and run: kinwire claude"
+        ));
+    }
+    if open.named && here != open.preferred {
+        let room = open.room.as_deref()?;
+        let account = &open.preferred;
+        return Some(format!(
+            "#{room} is set to use the Claude account “{account}”, but this session uses another one. To change that, close it and run: kinwire claude"
+        ));
+    }
+    None
 }

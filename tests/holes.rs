@@ -3,7 +3,9 @@ use common::*;
 use iroh::SecretKey;
 use kinwire::home::Home;
 use kinwire::ipc;
+use kinwire::node::{Caller, Opening};
 use kinwire::store::Store;
+use kinwire::usage::{Limits, Line};
 use kinwire::wire::{Answer, Envelope, Frame, Invite, MAIN, PAIR, PairRequest, new_id, random};
 use std::io::Write;
 use std::path::Path;
@@ -253,5 +255,91 @@ async fn a_session_with_another_account_than_chosen_is_pointed_out() {
     assert!(start(Some(".claude-home"), "startup").contains("systemMessage"));
     let bad = ipc::Request::ConfigureRoom { room: "game".into(), key: "account".into(), value: Some("../x".into()) };
     assert!(ipc::call::<()>(&home, &bad).await.is_err());
+    ipc::stop(&home).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_opens_a_spare_and_the_hook_does_not_false_warn() {
+    let dir = tempfile::Builder::new().prefix("kw").tempdir_in("/tmp").unwrap();
+    let user = dir.path().join("user");
+    std::fs::create_dir_all(user.join(".claude")).unwrap();
+    std::fs::create_dir_all(user.join(".claude-work")).unwrap();
+    let home = Home::at(dir.path().join("home")).unwrap();
+    let project = dir.path().join("game");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let store = Store::open(&home.database()).unwrap();
+    store.set("network", "direct").unwrap();
+    store.save_room("game", &project.canonicalize().unwrap()).unwrap();
+    drop(store);
+    let start = |login: Option<&str>| {
+        let input = serde_json::json!({ "session_id": "s-1", "cwd": project.join("src"), "source": "startup" }).to_string();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kinwire"));
+        command.args(["hook", "start"]).env("KINWIRE_HOME", home.path()).env("HOME", &user).env_remove("CLAUDE_CONFIG_DIR");
+        command.envs(login.map(|l| ("CLAUDE_CONFIG_DIR", user.join(l))));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(start(None).starts_with("Kinwire: this session is"));
+    let folder = project.join("src");
+    let opening = || async { ipc::call::<Opening>(&home, &ipc::Request::AccountFor { folder: folder.clone() }).await.unwrap() };
+    ipc::call::<()>(
+        &home,
+        &ipc::Request::ConfigureRoom { room: "game".into(), key: "account".into(), value: Some("work".into()) },
+    )
+    .await
+    .unwrap();
+    let told = |login: &str, used: f64, resets_at: i64| {
+        let caller = Caller { session: "s-1".into(), pid: None, cwd: folder.clone(), socket: None };
+        let line = Line {
+            session_id: "s-1".into(),
+            rate_limits: Some(Limits {
+                five_hour: Some(kinwire::wire::Window { used_percentage: used, resets_at }),
+                seven_day: None,
+            }),
+            ..Line::default()
+        };
+        ipc::Request::StatusLine { caller, login: login.into(), line: Box::new(line) }
+    };
+    ipc::call::<()>(&home, &told("work", 100.0, 0)).await.unwrap();
+    ipc::call::<()>(&home, &told("", 10.0, 0)).await.unwrap();
+    assert_eq!(opening().await.login, "work", "off stays on the preferred account");
+
+    ipc::call::<()>(&home, &ipc::Request::Configure { key: "account-switch".into(), value: "hit".into() }).await.unwrap();
+    let switched = opening().await;
+    assert_eq!((switched.login.as_str(), switched.why.as_deref(), switched.preferred.as_str()), ("", Some("hit"), "work"));
+    let on_spare = start(None);
+    assert!(on_spare.starts_with("Kinwire: this session is"), "{on_spare}");
+    assert!(!on_spare.contains("systemMessage"), "{on_spare}");
+    let still_full: serde_json::Value = serde_json::from_str(&start(Some(".claude-work"))).unwrap();
+    assert!(still_full["systemMessage"].as_str().unwrap().contains("kinwire claude"), "{still_full}");
+    let context = still_full["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(context.starts_with("Kinwire: this session is") && !context.contains("account"), "{context}");
+
+    ipc::call::<()>(&home, &ipc::Request::Configure { key: "account-switch".into(), value: "off".into() }).await.unwrap();
+    ipc::call::<()>(
+        &home,
+        &ipc::Request::ConfigureRoom { room: "game".into(), key: "account-switch".into(), value: Some("near".into()) },
+    )
+    .await
+    .unwrap();
+    ipc::call::<()>(&home, &told("work", 90.0, 0)).await.unwrap();
+    assert_eq!(opening().await.login, "", "the room can turn switching on");
+    ipc::call::<()>(&home, &ipc::Request::Configure { key: "account-switch".into(), value: "hit".into() }).await.unwrap();
+    ipc::call::<()>(
+        &home,
+        &ipc::Request::ConfigureRoom { room: "game".into(), key: "account-switch".into(), value: Some("off".into()) },
+    )
+    .await
+    .unwrap();
+    ipc::call::<()>(&home, &told("work", 100.0, 0)).await.unwrap();
+    assert_eq!(opening().await.login, "work", "the room can leave switching off");
+
+    ipc::call::<()>(&home, &ipc::Request::ConfigureRoom { room: "game".into(), key: "account-switch".into(), value: None })
+        .await
+        .unwrap();
+    let past = (kinwire::wire::now() / 1000) - 10;
+    ipc::call::<()>(&home, &told("work", 100.0, past)).await.unwrap();
+    assert_eq!(opening().await.login, "work", "a window past its reset is unused");
     ipc::stop(&home).await.unwrap();
 }

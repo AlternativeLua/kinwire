@@ -111,6 +111,8 @@ fn full() -> Overview {
             keep_days: 30,
             quiet_until: 0,
             show_rooms: vec![],
+            account_switch: "off".into(),
+            account_spares: String::new(),
         },
         room_settings: vec![],
         last_paired: None,
@@ -1426,4 +1428,27 @@ fn a_room_can_have_an_account_of_its_own() {
     press(&mut app, &[Enter]);
     click(&mut app, (130, 50), "Claude account: the usual one");
     assert!(screen(&app, 130, 50).contains("  work"), "one that another room uses is offered");
+}
+
+#[test]
+fn settings_can_reach_account_switch() {
+    let mut app = app(full());
+    app.go(Tab::Settings);
+    let text = screen(&app, 130, 50);
+    assert!(text.contains("Account switch") && text.contains("Off") && text.contains("Spare accounts"), "{text}");
+    select(&mut app, Row::Set(Set::AccountSwitch));
+    press(&mut app, &[Enter]);
+    let menu = screen(&app, 130, 50);
+    assert!(
+        menu.contains("When a limit is hit") && menu.contains("When near a limit") && menu.contains("A custom amount"),
+        "{menu}"
+    );
+    let act = click(&mut app, (130, 50), "When a limit is hit");
+    assert!(
+        matches!(&act[..], [Act::Call(Request::Configure { key, value }, _)] if key == "account-switch" && value == "hit"),
+        "{act:?}"
+    );
+    select(&mut app, Row::Set(Set::Room("game".into())));
+    press(&mut app, &[Enter]);
+    assert!(screen(&app, 130, 50).contains("Account switch: as in the other rooms"));
 }

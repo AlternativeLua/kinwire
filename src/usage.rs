@@ -197,6 +197,11 @@ impl Node {
         Ok(())
     }
 
+    /// The plans the status lines have told, by login.
+    pub(crate) fn plans_here(&self) -> HashMap<String, Plan> {
+        lock(&self.0.spending).plans.clone()
+    }
+
     /// The sessions open here and the plans they run on. Reads files, so not where nothing may wait.
     pub(crate) fn usage_here(&self) -> Usage {
         let open: Vec<_> = lock(&self.0.sessions)

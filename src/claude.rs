@@ -52,6 +52,31 @@ pub fn accounts() -> Vec<String> {
     names
 }
 
+/// The folder of the usual login.
+pub fn usual_folder() -> Result<PathBuf> {
+    Ok(std::env::home_dir().context("no home directory")?.join(".claude"))
+}
+
+/// The folder of a login: empty for the usual one, otherwise the slug.
+pub fn login_folder(login: &str) -> Result<PathBuf> {
+    if login.is_empty() { usual_folder() } else { account_folder(login) }
+}
+
+/// Whether that login has a folder on this computer.
+pub fn login_here(login: &str) -> bool {
+    login_folder(login).ok().is_some_and(|folder| folder.is_dir())
+}
+
+/// The usual login and every named one that has a folder here.
+pub fn logins() -> Vec<String> {
+    let mut names = Vec::new();
+    if login_here("") {
+        names.push(String::new());
+    }
+    names.extend(accounts());
+    names
+}
+
 /// Whether Kinwire's plugin is installed for the login in this folder.
 pub fn has_plugin(folder: &Path) -> bool {
     let list = read(&folder.join("plugins/installed_plugins.json")).unwrap_or_default();

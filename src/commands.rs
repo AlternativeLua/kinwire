@@ -8,7 +8,7 @@ use kinwire::issues;
 use kinwire::locks::{LockView, issue_key, issue_name};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
-use kinwire::node::{Overview, Settings, more_say};
+use kinwire::node::{Opening, Overview, Settings, more_say};
 use kinwire::runs::{self, Plan, Planned, Report, RunView};
 use kinwire::short;
 use kinwire::store::Forget;
@@ -176,7 +176,16 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
     }
     if !matches!(
         name.as_str(),
-        "locks" | "lock-minutes" | "lock-scope" | "level" | "coauthor" | "coauthor-hours" | "receipts" | "keep-days"
+        "locks"
+            | "lock-minutes"
+            | "lock-scope"
+            | "level"
+            | "coauthor"
+            | "coauthor-hours"
+            | "receipts"
+            | "keep-days"
+            | "account-switch"
+            | "account-spares"
     ) {
         bail!("there is no setting called {name}; see: kinwire set");
     }
@@ -208,7 +217,7 @@ fn remote_control(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Opens Claude Code with the account of this project. Only what the person chose for the room counts, never how much is used.
+/// Opens Claude Code with the account of this project. Switching happens only when the person turned it on.
 pub async fn open_claude(home: &Home, args: Vec<std::ffi::OsString>) -> Result<()> {
     use std::os::unix::process::CommandExt;
     ensure!(
@@ -217,11 +226,20 @@ pub async fn open_claude(home: &Home, args: Vec<std::ffi::OsString>) -> Result<(
     );
     ipc::ensure_running(home).await?;
     let folder = std::env::current_dir()?;
-    let chosen: Option<(String, String)> = ipc::call(home, &Request::AccountFor { folder }).await?;
+    let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await?;
     let mut claude = std::process::Command::new("claude");
-    if let Some((room, account)) = chosen {
-        let login = claude::account_folder(&account)?;
-        println!("#{room} uses the Claude account “{account}”.");
+    if open.named
+        && let Some(room) = &open.room
+    {
+        println!("#{room} uses the Claude account “{}”.", open.preferred);
+    }
+    if let Some(why) = &open.why {
+        println!("{}", switched(&open, why));
+    } else if open.blocked {
+        println!("{}", stuck(&open));
+    }
+    if !open.login.is_empty() {
+        let login = claude::account_folder(&open.login)?;
         for key in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
             if std::env::var_os(key).is_some_and(|v| !v.is_empty()) {
                 println!("Note: {key} is set here, and Claude Code prefers it to the account.");
@@ -240,11 +258,33 @@ pub async fn open_claude(home: &Home, args: Vec<std::ffi::OsString>) -> Result<(
         }
         // Whoever shows the limits of the plan does so for every account.
         if claude::limits(&claude::settings_file()?).unwrap_or(false) {
-            claude::set_limits(&login.join("settings.json"), &home.status_line(&account), true)?;
+            claude::set_limits(&login.join("settings.json"), &home.status_line(&open.login), true)?;
         }
         claude.env("CLAUDE_CONFIG_DIR", login);
     }
     Err(claude.args(args).exec()).context("cannot start claude")
+}
+
+fn shown_account(login: &str) -> String {
+    if login.is_empty() { "the usual account".into() } else { format!("“{login}”") }
+}
+
+fn switched(open: &Opening, why: &str) -> String {
+    let preferred = shown_account(&open.preferred);
+    let used = shown_account(&open.login);
+    match why {
+        "hit" => format!("{preferred} is at its limit, so this session uses {used}."),
+        "near" => format!("{preferred} is near its limit, so this session uses {used}."),
+        "missing" => format!("The folder of {preferred} is missing, so this session uses {used}."),
+        amount => format!("{preferred} is at {amount}% or more, so this session uses {used}."),
+    }
+}
+
+fn stuck(open: &Opening) -> String {
+    format!(
+        "{} has reached the amount for switching, and no other account can be used. Opening it anyway.",
+        shown_account(&open.preferred)
+    )
 }
 
 fn plan_limits(home: &Home, value: &str) -> Result<()> {
@@ -288,6 +328,10 @@ pub async fn settings(home: &Home) -> Result<()> {
         Err(_) => "unknown".into(),
     };
     println!("plan-limits     {limits:10} on or off: show on the Usage page how much of your plan is used");
+    let switch = if s.account_switch.is_empty() { "off" } else { &s.account_switch };
+    println!("account-switch  {switch:10} off, hit, near, or 1 to 100: open another account when a limit is reached");
+    let spares = if s.account_spares.is_empty() { "every other" } else { &s.account_spares };
+    println!("account-spares  {spares:10} accounts that may be used instead, such as usual work. Empty means every other one");
     let all: Overview = ipc::call(home, &Request::Overview).await?;
     for (room, key, value) in all.room_settings {
         println!("in #{room}: {key} {value}");

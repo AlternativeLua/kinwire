@@ -13,6 +13,7 @@ pub mod runs;
 pub mod session;
 pub mod short;
 pub mod store;
+pub mod switch;
 pub mod tui;
 pub mod usage;
 

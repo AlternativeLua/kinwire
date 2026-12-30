@@ -83,7 +83,8 @@
 <p>If you have an account for work and one of your own, each project can have the right one. Run <code>kinwire</code>, choose the room under Settings, then “Claude account”. From then on, open Claude Code in that folder with:</p>
 <div class="run"><pre><code>kinwire claude</code></pre><button type="button">Copy</button></div>
 <p>The first time, Claude Code asks you to log in to that account. It keeps each account in a folder of its own, such as <code>~/.claude-work</code>, with its own settings, plugins and sessions. If you open such a project with <code>claude</code> alone, you are reminded.</p>
-<p>A project keeps its account until you change it. Kinwire never changes accounts by itself, also not when a limit is reached, and it never sees your login.</p>
+<p>A project keeps its account until you change it. Kinwire never changes accounts by itself, unless you turn switching on, and it never sees your login.</p>
+<p>To let <code>kinwire claude</code> open another account when a limit is reached, run <code>kinwire set account-switch hit</code>, or <code>near</code> for 90%, or a number from 1 to 100. One room can have its own value with <code>--room</code>. The next time, it tries the account you chose again. Plan limits need to be shown, with <code>plan-limits</code>, or Kinwire cannot see how much is used. A session that is already open keeps its account: close it and run <code>kinwire claude</code>.</p>
 
 <h2>Words you will meet</h2>
 <dl>

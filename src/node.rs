@@ -248,6 +248,37 @@ pub struct Settings {
     /// What the overview is narrowed to. Nothing is everything.
     #[serde(default)]
     pub show_rooms: Vec<String>,
+    /// `off`, `hit`, `near`, or a percentage. Older sessions leave this empty, which is off.
+    #[serde(default)]
+    pub account_switch: String,
+    /// Space-separated spare accounts. Empty means every other local account.
+    #[serde(default)]
+    pub account_spares: String,
+}
+
+/// Which Claude account `kinwire claude` opens for a folder.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Opening {
+    #[serde(default)]
+    pub room: Option<String>,
+    /// Empty for the usual account.
+    #[serde(default)]
+    pub preferred: String,
+    /// The room chose a named account.
+    #[serde(default)]
+    pub named: bool,
+    /// Empty for the usual account.
+    #[serde(default)]
+    pub login: String,
+    /// `hit`, `near`, a custom amount, or `missing`, when a spare is used.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// Switching is on, the preferred account is over, and no spare can be used.
+    #[serde(default)]
+    pub blocked: bool,
+    /// Switching is on and the preferred account is known to be at or over the threshold.
+    #[serde(default)]
+    pub over: bool,
 }
 
 /// Everything one screen needs to show what is going on.
@@ -1702,6 +1733,12 @@ impl Node {
             "coauthor-hours" => {
                 ensure!(value.parse().is_ok_and(|h: u64| (1..=168).contains(&h)), "coauthor-hours is a number from 1 to 168")
             }
+            "account-switch" => drop(crate::switch::parse_mode(value)?),
+            "account-spares" => {
+                let names = crate::switch::parse_spares(value)?;
+                lock(&self.0.store).set(key, &names)?;
+                return Ok(());
+            }
             _ => bail!("there is no setting called {key}"),
         }
         lock(&self.0.store).set(key, value)?;
@@ -1729,8 +1766,8 @@ impl Node {
     /// A setting for one room only. `None` goes back to what counts everywhere.
     pub fn configure_room(&self, room: &str, key: &str, value: Option<&str>) -> Result<()> {
         ensure!(
-            matches!(key, "locks" | "lock-minutes" | "lock-scope" | "account"),
-            "{key} is not a setting of single rooms; locks, lock-minutes, lock-scope and account are"
+            matches!(key, "locks" | "lock-minutes" | "lock-scope" | "account" | "account-switch"),
+            "{key} is not a setting of single rooms; locks, lock-minutes, lock-scope, account and account-switch are"
         );
         ensure!(self.rooms()?.iter().any(|(n, _)| n == room), "there is no room called {room} here");
         if let Some(value) = value {
@@ -1738,6 +1775,7 @@ impl Node {
                 "locks" => matches!(value, "auto" | "manual" | "off"),
                 "lock-scope" => matches!(value, "project" | "branch"),
                 "account" => guard::is_slug(value),
+                "account-switch" => crate::switch::parse_mode(value).is_ok(),
                 _ => value.parse().is_ok_and(|m: u64| (1..=480).contains(&m)),
             };
             ensure!(fine, "{key} cannot be {value}");
@@ -1746,11 +1784,32 @@ impl Node {
         self.apply_lock_settings()
     }
 
-    /// The room of a folder, and the account that its sessions are to use, where the person chose one.
-    pub fn account_for(&self, folder: &Path) -> Result<Option<(String, String)>> {
-        let Some(room) = self.room_for(folder)? else { return Ok(None) };
-        let account = lock(&self.0.store).room_setting(&room, "account")?;
-        Ok(account.map(|account| (room, account)))
+    /// The account `kinwire claude` opens for this folder. Switching never rewrites the room's preferred account.
+    pub fn account_for(&self, folder: &Path) -> Result<Opening> {
+        let room = self.room_for(folder)?;
+        let store = lock(&self.0.store);
+        let named = match &room {
+            Some(room) => store.room_setting(room, "account")?,
+            None => None,
+        };
+        let preferred = named.clone().unwrap_or_default();
+        let mode = match &room {
+            Some(room) => store.room_setting(room, "account-switch")?,
+            None => store.setting("account-switch")?,
+        }
+        .unwrap_or_else(|| "off".into());
+        let spares = store.setting("account-spares")?.unwrap_or_default();
+        drop(store);
+        let pick = crate::switch::pick_here(&preferred, &mode, &spares, &self.plans_here());
+        Ok(Opening {
+            room,
+            preferred,
+            named: named.is_some(),
+            login: pick.login,
+            why: pick.why,
+            blocked: pick.blocked,
+            over: pick.over,
+        })
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -1769,6 +1828,8 @@ impl Node {
             keep_days: text("keep-days", "30")?.parse().unwrap_or(30),
             quiet_until: store.quiet("")?.unwrap_or(0),
             show_rooms: text("show-rooms", "")?.split_whitespace().map(String::from).collect(),
+            account_switch: text("account-switch", "off")?,
+            account_spares: text("account-spares", "")?,
             credit,
         })
     }

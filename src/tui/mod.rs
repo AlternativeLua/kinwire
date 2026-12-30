@@ -99,6 +99,8 @@ pub enum Set {
     Network,
     Remote,
     Limits,
+    AccountSwitch,
+    AccountSpares,
     Room(String),
     AddRoom,
     Level,
@@ -274,6 +276,9 @@ pub enum Form {
     Join,
     Rename(String),
     Account(String),
+    /// Custom percentage, for the whole computer or one room.
+    SwitchAmount(Option<String>),
+    Spares,
     Github,
     Relay,
     NewRun,
@@ -579,13 +584,22 @@ impl App {
                 agents.collect()
             }
             Tab::Settings => {
-                let mut rows = vec![Set::Device, Set::Person, Set::Network, Set::Remote, Set::Limits];
+                let mut rows = vec![
+                    Set::Device,
+                    Set::Person,
+                    Set::Network,
+                    Set::Remote,
+                    Set::Limits,
+                    Set::AccountSwitch,
+                    Set::AccountSpares,
+                ];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
                 rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
                 rows.extend(
-                    (d.settings.locks != "off" || d.room_settings.iter().any(|(_, key, _)| key != "account"))
-                        .then_some(Set::LockScope),
+                    (d.settings.locks != "off"
+                        || d.room_settings.iter().any(|(_, key, _)| key != "account" && key != "account-switch"))
+                    .then_some(Set::LockScope),
                 );
                 rows.extend([Set::Quiet, Set::Receipts, Set::KeepDays, Set::Forget]);
                 rows.push(Set::Coauthor);
@@ -1481,6 +1495,13 @@ impl App {
                 }
                 limits_menu()
             }
+            Set::AccountSwitch => switch_menu(&s.account_switch, None),
+            Set::AccountSpares => ask(
+                Form::Spares,
+                "Spare Claude accounts",
+                "Names separated by spaces, such as usual work. Leave empty to use every other account on this computer.",
+                vec![Field::new("Accounts", &s.account_spares)],
+            ),
             Set::Remote => {
                 if self.remote == Ok(Some(true)) {
                     return vec![Act::Remote(false)];
@@ -1708,7 +1729,8 @@ impl App {
     fn submit(&mut self) -> Vec<Act> {
         let Some(Layer::Ask { form, fields, problem, sent, .. }) = self.layers.last_mut() else { return Vec::new() };
         let values: Vec<String> = fields.iter().map(Field::value).collect();
-        if values.iter().any(String::is_empty) {
+        let form = form.clone();
+        if values.iter().any(String::is_empty) && !matches!(form, Form::Spares) {
             *problem = "This cannot be empty".into();
             return Vec::new();
         }
@@ -1734,6 +1756,8 @@ impl App {
                 )
             }),
             Form::Account(room) => slug(&values[0]).map(|name| use_account(&room, Some(name))),
+            Form::SwitchAmount(room) => switch_amount(room, &values[0]),
+            Form::Spares => spare_list(&values[0]),
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
             Form::Relay => Ok(Act::Network(values[0].clone())),
             Form::NewRun => Ok(Act::StartRun { room: values[0].trim_start_matches('#').into(), file: values[1].clone() }),
@@ -1984,6 +2008,86 @@ fn account_menu(d: &Overview, room: &str) -> Layer {
     Layer::Menu { title: format!("Claude account of #{room}"), text: text.into(), items, at, chosen: Some(at) }
 }
 
+fn switch_amount(room: Option<String>, text: &str) -> Result<Act, String> {
+    crate::switch::parse_mode(text).map_err(|e| format!("{e:#}"))?;
+    if !text.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n)) {
+        return Err("Use a number from 1 to 100".into());
+    }
+    Ok(match room {
+        Some(room) => Act::Call(
+            Request::ConfigureRoom { room: room.clone(), key: "account-switch".into(), value: Some(text.into()) },
+            format!("#{room} switches accounts at {text}%"),
+        ),
+        None => Act::Call(
+            Request::Configure { key: "account-switch".into(), value: text.into() },
+            format!("Accounts switch at {text}%"),
+        ),
+    })
+}
+
+fn spare_list(text: &str) -> Result<Act, String> {
+    let names = crate::switch::parse_spares(text).map_err(|e| format!("{e:#}"))?;
+    let done =
+        if names.is_empty() { "Every other account may be used when switching".into() } else { format!("Spares: {names}") };
+    Ok(Act::Call(Request::Configure { key: "account-spares".into(), value: names }, done))
+}
+
+fn set_switch(room: Option<&str>, value: Option<String>, shown: &str) -> Act {
+    match room {
+        Some(room) => Act::Call(
+            Request::ConfigureRoom { room: room.into(), key: "account-switch".into(), value },
+            format!("Account switch in #{room}: {shown}"),
+        ),
+        None => Act::Call(
+            Request::Configure { key: "account-switch".into(), value: value.unwrap_or_else(|| "off".into()) },
+            format!("Account switch: {shown}"),
+        ),
+    }
+}
+
+fn switch_menu(current: &str, room: Option<&str>) -> Layer {
+    let custom = ask(
+        Form::SwitchAmount(room.map(String::from)),
+        "Switch at this percentage",
+        "A number from 1 to 100. Kinwire opens another account when a window is at that much or more.",
+        vec![Field::new("Percent", if current.parse::<u8>().is_ok() { current } else { "80" })],
+    );
+    let pick = |value: Option<&str>, shown: &str| Choice::Do(set_switch(room, value.map(String::from), shown));
+    let mut items = Vec::new();
+    if room.is_some() {
+        items.push(("As in the other rooms".into(), pick(None, "as in the other rooms")));
+    }
+    items.extend([
+        ("Off".into(), pick(Some("off"), "off")),
+        ("When a limit is hit".into(), pick(Some("hit"), "when a limit is hit")),
+        ("When near a limit".into(), pick(Some("near"), "when near a limit")),
+        ("A custom amount".into(), Choice::Open(Box::new(custom))),
+    ]);
+    let at = match (room.is_some(), current) {
+        (true, "") => 0,
+        (_, "hit") => usize::from(room.is_some()) + 1,
+        (_, "near") => usize::from(room.is_some()) + 2,
+        (_, mode) if mode.parse::<u8>().is_ok() => usize::from(room.is_some()) + 3,
+        _ => usize::from(room.is_some()),
+    };
+    let title = match room {
+        Some(room) => format!("Account switch in #{room}"),
+        None => "Switch Claude accounts".into(),
+    };
+    let text = "Off until you turn it on. Plan limits need to be shown, or Kinwire cannot see how much is used. A running session keeps its account.";
+    Layer::Menu { title, text: text.into(), items, at, chosen: Some(at) }
+}
+
+fn switch_in_room(d: &Overview, room: &str) -> (String, Choice) {
+    let own = d.room_settings.iter().find(|(r, key, _)| r == room && key == "account-switch").map(|(.., v)| v.as_str());
+    let shown = match own {
+        Some(mode) => crate::switch::mode_name(mode),
+        None => "as in the other rooms".into(),
+    };
+    let current = own.unwrap_or("");
+    (format!("Account switch: {}", shown.to_lowercase()), Choice::Open(Box::new(switch_menu(current, Some(room)))))
+}
+
 fn room_menu(d: &Overview, room: &str) -> Layer {
     let own = |key: &str| d.room_settings.iter().find(|(r, k, _)| r == room && k == key).map(|(.., v)| v.clone());
     let choose = |title: &str, key: &str, options: Vec<(String, String)>| {
@@ -2011,6 +2115,7 @@ fn room_menu(d: &Overview, room: &str) -> Layer {
             format!("Claude account: {}", own("account").unwrap_or_else(|| "the usual one".into())),
             Choice::Open(Box::new(account_menu(d, room))),
         ),
+        switch_in_room(d, room),
         ("Unlink the folder".into(), Choice::Do(Act::RemoveRoom(room.into()))),
     ];
     Layer::Menu { title: format!("#{room}"), text: folder, items, at: 0, chosen: None }

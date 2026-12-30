@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+### Features
+- Let `kinwire claude` open another Claude account when a plan limit is hit, near, or at an amount you choose. This stays off until you turn it on. Plan limits need to be shown.
+
 ## 0.8.0
 
 ### Features
