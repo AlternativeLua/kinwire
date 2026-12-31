@@ -829,10 +829,7 @@ impl Shell {
             .bg(theme::pane(theme::sidebar()))
             // As glass it is a pane of its own that lies on the window.
             .map(|side| match theme::is_glass() {
-                true => {
-                    let side = side.w(px(parts::SIDEBAR - PANE)).my(px(PANE)).ml(px(PANE)).rounded(px(14.0));
-                    side.border_1().border_color(theme::rim()).overflow_hidden()
-                }
+                true => side.w(px(parts::SIDEBAR - PANE)).my(px(PANE)).ml(px(PANE)).rounded(px(14.0)).overflow_hidden(),
                 false => side.w(px(parts::SIDEBAR)).h_full(),
             })
             .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER - if theme::is_glass() { PANE } else { 0.0 })))
