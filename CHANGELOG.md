@@ -12,7 +12,9 @@
 - Each session has a terminal of your own shell in its folder, with Cmd+J. The sidebar hides with Cmd+\.
 - A notice from the system says when a session needs you or is done while you are in another program. This needs `Kinwire.app`.
 - A free issue can begin a session, with the first message already written for you to check.
-- On a Mac the window is glass: what lies behind it shows through, blurred, below grey panels. It stays readable over anything, turns solid when the Mac is set to reduce transparency, and can be switched off in the settings.
+- On a Mac the window is glass: what lies behind it shows through, blurred, and the sidebar and the page are one surface. It stays readable over anything, turns solid when the Mac is set to reduce transparency, and can be switched off in the settings.
+- Icons say what each line, button and setting is about, and tooltips show keys, whole paths and what a word means. A button beside the window's own hides the sidebar.
+- Lists, dialogs, panels and new messages move into place, and a turning ring shows what goes on right now. All of it stays still when the Mac is set to reduce motion.
 - The window is grey, dark or light, and so is what agents draw in it. Their own colours can be turned on in the settings.
 
 ## 0.10.0

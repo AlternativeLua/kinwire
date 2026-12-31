@@ -12,7 +12,7 @@ use super::talk::{claude, title_of};
 use super::talk::{claude::Claude, codex::Codex, git};
 use super::terminal::pty::{Launch, NOT_PASSED_ON};
 use super::terminal::{Terminal, Told};
-use super::{Front, Place, Shell};
+use super::{Front, Place, Shell, motion};
 use crate::home::Home;
 use crate::ipc::{self, Request};
 use crate::node::Opening;
@@ -114,6 +114,23 @@ pub enum Row {
     Works,
 }
 
+impl Row {
+    /// The same line keeps its name, also when it is unfolded or others come before it.
+    pub fn name(&self) -> (&'static str, usize) {
+        match self {
+            Row::You(n) => ("you", *n),
+            Row::Said(n) => ("said", *n),
+            Row::Step(n) => ("step", *n),
+            Row::Looked { from, .. } => ("looked", *from),
+            Row::Note(n) => ("note", *n),
+            Row::Fold { end, .. } => ("fold", *end),
+            Row::Changes { from, .. } => ("changes", *from),
+            Row::Foot { said, .. } => ("foot", *said),
+            Row::Works => ("works", 0),
+        }
+    }
+}
+
 /// Whether a step only looked at something, and is done with it.
 fn only_looked(item: &Item) -> bool {
     matches!(item, Item::Step(s) if s.state == State::Done && (s.verb == "Read" || s.verb.starts_with("Searched")))
@@ -202,6 +219,8 @@ pub struct Shown {
     pub list: ListState,
     /// The ends of turns whose way is unfolded, and the steps whose output is shown.
     pub open: HashSet<usize>,
+    /// The lines that were not there before, and since when they are.
+    pub came: HashMap<(&'static str, usize), Instant>,
     /// What was picked so far, for each question.
     pub picks: Vec<Vec<usize>>,
 }
@@ -210,7 +229,7 @@ impl Default for Shown {
     fn default() -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.0));
         list.set_follow_mode(FollowMode::Tail);
-        Self { of: String::new(), rows: Vec::new(), list, open: HashSet::new(), picks: Vec::new() }
+        Self { of: String::new(), rows: Vec::new(), list, open: HashSet::new(), came: HashMap::new(), picks: Vec::new() }
     }
 }
 
@@ -289,7 +308,7 @@ impl Chats {
         let failed = || talk.thread.items.iter().rev().take(2).any(|i| matches!(i, Item::Note { bad: true, .. }));
         match (talk.asks.is_empty(), talk.runs(), talk.thread.news) {
             (false, ..) => Some((Mark::Waits, "Needs you")),
-            (_, true, _) => Some((Mark::Full, "Working")),
+            (_, true, _) => Some((Mark::Works, "Working")),
             (_, _, true) if failed() => Some((Mark::Bad, "Failed")),
             (_, _, true) => Some((Mark::Good, "Done")),
             _ => None,
@@ -569,7 +588,8 @@ impl Shell {
     pub(super) fn draw_again(&mut self) {
         let Some(talk) = self.open_talk() else { return };
         let id = talk.thread.id.clone();
-        if self.chats.shown.of != id {
+        let first = self.chats.shown.of != id;
+        if first {
             self.chats.shown = Shown { of: id.clone(), ..Shown::default() };
         }
         let Some(talk) = self.chats.talk(&id) else { return };
@@ -578,6 +598,13 @@ impl Shell {
         let same = new.iter().zip(&shown.rows).take_while(|(a, b)| a == b).count();
         if (same, new.len()) != (shown.rows.len(), shown.rows.len()) {
             shown.list.splice(same..shown.rows.len(), new.len() - same);
+        }
+        shown.came.retain(|_, since| motion::is_new(*since));
+        // What was said before the conversation was opened is simply there.
+        if !first {
+            let before: HashSet<_> = shown.rows[same..].iter().map(Row::name).collect();
+            let new = new[same..].iter().map(Row::name).filter(|name| !before.contains(name));
+            shown.came.extend(new.map(|name| (name, Instant::now())));
         }
         // The last ones can have grown.
         shown.list.remeasure_items(same.saturating_sub(4)..new.len());

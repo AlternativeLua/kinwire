@@ -8,12 +8,14 @@ mod chat;
 mod chat_view;
 mod commit;
 mod layers;
+mod motion;
 mod pages;
 mod parts;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
 mod search;
+mod signs;
 mod start;
 mod suggest;
 mod talk;
@@ -25,11 +27,10 @@ use crate::ipc::{self, Request};
 use crate::tui::{self, Act, App as Brain, Event, Field, Layer, REFRESH, Row, Set, TOAST, Tab};
 use anyhow::Result;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, Context, Div, Entity,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState, Menu,
-    MenuItem, OsAction, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, WindowBounds,
-    WindowOptions, actions,
+    Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState, Menu, MenuItem, OsAction,
+    ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions, actions,
     assets::{Assets, IconName, icon_assets},
     component::{
         TitleBar,
@@ -62,8 +63,8 @@ actions!(kinwire, [GoOverview, GoIssues, GoTests, GoMessages, GoUsage]);
 #[action(namespace = kinwire, no_json)]
 struct GoToTalk(String);
 
-/// How far a pane of glass stays away from the edge of the window.
-const PANE: f32 = 8.0;
+/// From the edge of the window to what is in the sidebar.
+const SIDE_EDGE: f32 = 12.0;
 
 const CONTEXT: &str = "Kinwire";
 static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -88,6 +89,18 @@ const PAGES: [(Tab, IconName); 6] = [
     (Tab::Settings, IconName::Settings),
 ];
 
+/// What a key does for each of them, to say so in a tooltip.
+fn go_to(page: Tab) -> Box<dyn Action> {
+    match page {
+        Tab::Overview => Box::new(GoOverview),
+        Tab::Issues => Box::new(GoIssues),
+        Tab::Tests => Box::new(GoTests),
+        Tab::Messages => Box::new(GoMessages),
+        Tab::Usage => Box::new(GoUsage),
+        Tab::Settings => Box::new(Settings),
+    }
+}
+
 icon_assets!(
     MoreIcons,
     [
@@ -106,7 +119,40 @@ icon_assets!(
         Archive,
         Paperclip,
         GitCommitHorizontal,
-        Trash
+        Trash,
+        ArrowDownLeft,
+        ArrowUpRight,
+        BellOff,
+        CalendarDays,
+        CheckCheck,
+        Clock,
+        CloudUpload,
+        Crown,
+        FilePen,
+        FilePlus,
+        FolderPlus,
+        Hand,
+        IdCard,
+        KeyRound,
+        Laptop,
+        ListTodo,
+        Mail,
+        MessageCircleQuestionMark,
+        PenLine,
+        Radio,
+        Repeat,
+        RotateCcw,
+        Send,
+        SlidersHorizontal,
+        Sparkles,
+        SunMoon,
+        Terminal,
+        Timer,
+        Unlink,
+        UserRound,
+        Users,
+        WandSparkles,
+        Wrench
     ]
 );
 
@@ -785,8 +831,8 @@ impl Shell {
         // The conversations have the room, and the pages wait below as signs.
         let pages = PAGES.map(|(page, icon)| {
             let news = page == Tab::Messages && self.brain.news();
-            let chosen = on_page && tab == page;
             let about = if news { "Messages, with one for you to read" } else { page.name() };
+            let does = go_to(page);
             div()
                 .id(format!("page-{}", page.name()))
                 .relative()
@@ -795,11 +841,11 @@ impl Shell {
                 .justify_center()
                 .size(px(32.0))
                 .rounded(px(8.0))
-                .map(|sign| if chosen { sign.bg(theme::selected()) } else { sign.hover(|s| s.bg(theme::hover())) })
+                .hover(|sign| sign.bg(theme::hover()))
                 .child(parts::icon(icon))
                 .when(news, |sign| sign.child(div().absolute().top(px(1.0)).right(px(1.0)).child(parts::mark(Mark::Full))))
                 .aria_label(page.name())
-                .tooltip(parts::tip(about))
+                .tooltip(parts::key_tip(about, does))
                 .on_click(cx.listener(move |this, _, window, cx| this.go(page, window, cx)))
                 .test_support()
         });
@@ -821,19 +867,24 @@ impl Shell {
         )
         .child(parts::muted(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }).text_size(px(12.0)))
         .test_support();
+        // One ground for all of them, which goes to the page that is open.
+        const PLACE: f32 = 32.0;
+        let far = (parts::SIDEBAR - 2.0 * SIDE_EDGE - PLACE) / (PAGES.len() - 1) as f32;
+        let at = PAGES.iter().position(|(page, _)| *page == tab).unwrap_or_default() as f32;
+        let ground = div().absolute().top(px(8.0)).size(px(PLACE)).rounded(px(8.0)).bg(theme::selected());
+        let ground = motion::follow(ground, "page-ground", at, None, move |g, at| g.left(px(SIDE_EDGE + at * far)));
+        let ground = div().absolute().inset_0().child(ground);
+        let ground = motion::follow(ground, "on-page", if on_page { 1.0 } else { 0.0 }, None, |g, t| g.opacity(t));
         let cards = self.cards(cx);
-        div()
+        // It has no ground and no edge of its own: the window is one surface, and space keeps things apart.
+        let side = div()
             .flex()
             .flex_none()
             .flex_col()
-            .bg(theme::pane(theme::sidebar()))
-            // As glass it is a pane of its own that lies on the window.
-            .map(|side| match theme::is_glass() {
-                true => side.w(px(parts::SIDEBAR - PANE)).my(px(PANE)).ml(px(PANE)).rounded(px(14.0)).overflow_hidden(),
-                false => side.w(px(parts::SIDEBAR)).h_full(),
-            })
-            .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER - if theme::is_glass() { PANE } else { 0.0 })))
-            .child(div().flex_none().px_2().pb_3().child(new).child(find))
+            .w(px(parts::SIDEBAR))
+            .h_full()
+            .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER)))
+            .child(div().flex_none().px(px(SIDE_EDGE)).pb_3().child(new).child(find))
             .child(
                 div()
                     .id("sessions")
@@ -842,11 +893,23 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
+                    .px(px(SIDE_EDGE))
                     .when(cards.is_empty(), |list| list.child(parts::muted("No sessions yet").px_2()))
                     .children(cards),
             )
-            .child(div().flex().flex_none().justify_between().px_2().py_2().children(pages))
+            .child(div().relative().flex().flex_none().justify_between().px(px(SIDE_EDGE)).py_2().child(ground).children(pages));
+        // Slides out at the edge, and is not there at all once it is out.
+        let shown = if parts::side_shown() { 1.0 } else { 0.0 };
+        let clip = div().flex().flex_none().justify_end().h_full().overflow_hidden().child(side);
+        motion::follow(clip, "side", shown, None, |clip, t| match t < 0.001 {
+            true => clip.hidden(),
+            false => clip.w(px(parts::SIDEBAR * t)).opacity(t.min(1.0)),
+        })
+    }
+
+    fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        parts::set_side(!parts::side_shown());
+        cx.notify();
     }
 
     /// Says what is wrong with the background program, and offers the way out.
@@ -865,7 +928,7 @@ impl Shell {
             this.act(|_| vec![act], window, cx);
             cx.notify();
         });
-        let button = parts::text_button("repair", if busy { "One moment…" } else { button });
+        let button = parts::text_button("repair", if busy { "One moment…" } else { button }).icon(IconName::RotateCw);
         Some(
             div()
                 .flex()
@@ -888,7 +951,7 @@ impl Shell {
     /// What was just done, or what goes on.
     fn notice(&self) -> Option<AnyElement> {
         let (sign, text) = match (self.brain.busy(), &self.brain.toast) {
-            (Some(busy), _) => (Mark::Waits, format!("{busy}…")),
+            (Some(busy), _) => (Mark::Works, format!("{busy}…")),
             (_, Some((good, text, _))) if !text.is_empty() => (if *good { Mark::Good } else { Mark::Bad }, text.clone()),
             _ => return None,
         };
@@ -906,7 +969,8 @@ impl Shell {
             .border_color(theme::rim())
             .shadow(theme::shadow())
             .child(parts::mark(sign))
-            .child(div().min_w_0().child(text));
+            .child(div().min_w_0().child(text.clone()));
+        let card = motion::come(card, SharedString::from(text), 0);
         Some(div().absolute().bottom_6().left_0().right_0().flex().justify_center().child(card).into_any_element())
     }
 }
@@ -920,26 +984,32 @@ impl Render for Shell {
             Place::Page if self.is_reading() => self.reader_page(cx),
             Place::Page => self.page(window, cx),
         };
-        // What comes rises a little, once for each place. People who want less motion have it there at once.
-        let page = match cx.reduce_motion() {
-            true => page,
-            false => {
-                let id = match &self.place {
-                    Place::Page => format!("come-{}-{}", self.brain.tab.name(), self.is_reading()),
-                    other => format!("come-{other:?}"),
-                };
-                let come = Animation::new(Duration::from_millis(180)).with_easing(|t| 1.0 - (1.0 - t).powi(4));
-                let page = div().flex().flex_col().flex_1().min_h_0().relative().child(page);
-                let rise = |page: Div, t: f32| page.opacity(0.2 + 0.8 * t).top(px((1.0 - t) * 6.0));
-                page.with_animation(SharedString::from(id), come, rise).into_any_element()
+        // What comes rises a little, once for each place. The lines of a page do so one after the other, by themselves.
+        let page = match &self.place {
+            Place::Page if !self.is_reading() => page,
+            place => {
+                let id = SharedString::from(format!("come-{place:?}"));
+                motion::come(div().flex().flex_col().flex_1().min_h_0().child(page), id, 0).into_any_element()
             }
         };
+        // Always at the same place, whether the sidebar is there or not.
+        let name = if parts::side_shown() { "Hide the sidebar" } else { "Show the sidebar" };
+        let corner = parts::key_button("sidebar", IconName::PanelLeft, name, &Sidebar)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)));
+        let corner = div()
+            .absolute()
+            .left(px(parts::CORNER))
+            .h(px(parts::HEADER))
+            .flex()
+            .items_center()
+            .child(div().occlude().child(corner));
         let trouble = self.trouble(cx).filter(|_| matches!(self.place, Place::Page | Place::New));
         let front = self.front_layer(window, cx);
         div()
             .id("kinwire")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .capture_any_mouse_down(|event, _, _| parts::pressed(event.position))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
@@ -955,10 +1025,7 @@ impl Render for Shell {
                     this.toggle_changes(cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Sidebar, _, cx| {
-                parts::set_side(!parts::side_shown());
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &Sidebar, _, cx| this.toggle_side(cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
             .on_action(cx.listener(|this, to: &GoToTalk, window, cx| {
                 if this.chats.talk(&to.0).is_some() {
@@ -978,7 +1045,7 @@ impl Render for Shell {
             .font_family(theme::TEXT)
             .text_size(px(14.0))
             .line_height(px(20.0))
-            .when(parts::side_shown(), |window| window.child(self.side(cx)))
+            .child(self.side(cx))
             .child(
                 div()
                     .relative()
@@ -991,6 +1058,7 @@ impl Render for Shell {
                     .child(page)
                     .children(self.notice()),
             )
+            .child(corner)
             .children(front)
     }
 }
@@ -1147,4 +1215,33 @@ pub async fn open(home: Home) -> Result<()> {
     let mut left = std::mem::take(&mut *finishing.lock().unwrap_or_else(|e| e.into_inner()));
     let _ = tokio::time::timeout(Duration::from_secs(15), async { while left.join_next().await.is_some() {} }).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Icons;
+    use gpui_kit::AssetSource as _;
+
+    /// An icon that the program does not bring along would be an empty place, and nothing would say so.
+    #[test]
+    fn every_icon_is_there() {
+        let mut found = 0;
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/gui")).unwrap() {
+            let path = file.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            for part in text.split("IconName::").skip(1) {
+                let name: String = part.chars().take_while(char::is_ascii_alphanumeric).collect();
+                let small = |(n, c): (usize, char)| {
+                    let split = n > 0 && !c.is_ascii_lowercase();
+                    [split.then_some('-'), Some(c.to_ascii_lowercase())].into_iter().flatten()
+                };
+                let file = format!("icons/{}.svg", name.chars().enumerate().flat_map(small).collect::<String>());
+                if name.starts_with(char::is_uppercase) {
+                    assert!(Icons.load(&file).unwrap().is_some(), "{name} of {} is missing", path.display());
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 100);
+    }
 }

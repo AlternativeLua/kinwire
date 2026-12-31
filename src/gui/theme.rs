@@ -162,8 +162,6 @@ macro_rules! greys {
 greys! {
     /// The page.
     bg: 0x151515ff, 0xffffffff, 0x141414cc, 0xf7f7f7cc;
-    /// The sidebar, a step below the page. As glass it lies on the page.
-    sidebar: 0x0e0e0eff, 0xf4f4f4ff, 0xffffff08, 0xffffff59;
     /// The one raised surface: fields and what stands on the page.
     raised: 0x1f1f1fff, 0xf4f4f4ff, 0xffffff0b, 0xffffff73;
     /// Behind a terminal, where programs choose their own greys.
@@ -191,19 +189,13 @@ fn knob() -> Hsla {
     rgba(0x858585ff).into()
 }
 
-/// How much more light a pane has at its upper edge.
-const LIT: f32 = 1.5;
-
-/// A pane that catches the light from above.
-pub fn pane(color: Hsla) -> Background {
+/// A pane in front of everything, which catches the light from above.
+pub fn pane() -> Background {
+    let color = floating();
     if !is_glass() {
         return color.into();
     }
-    let lit = if color.a < 1.0 {
-        color.alpha((color.a * LIT).min(1.0))
-    } else {
-        color.blend(white().opacity(if is_dark() { 0.05 } else { 1.0 }))
-    };
+    let lit = color.blend(white().opacity(if is_dark() { 0.05 } else { 1.0 }));
     linear_gradient(180.0, linear_color_stop(lit, 0.0), linear_color_stop(color, 0.3))
 }
 
@@ -308,13 +300,8 @@ mod tests {
             };
             // The worst that can be behind glass: a white window behind the dark one, and a black one behind the light one.
             let page = on(get("bg"), if dark { 1.0 } else { 0.0 });
-            for name in ["bg", "sidebar", "raised", "floating", "well"] {
-                let lit = |color: u32| color & !0xff | (f64::from(color & 0xff) * f64::from(LIT)).min(255.0) as u32;
-                let ground = match name {
-                    "bg" => page,
-                    "sidebar" if glass => on(lit(get(name)), page),
-                    _ => on(get(name), page),
-                };
+            for name in ["bg", "raised", "floating", "well"] {
+                let ground = if name == "bg" { page } else { on(get(name), page) };
                 for behind in ["clear", "hover", "selected"] {
                     let behind = on(get(behind), ground);
                     for words in ["text", "muted"] {

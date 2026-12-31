@@ -174,10 +174,11 @@ impl Shell {
                 cx.notify();
             });
             let name = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(path.clone());
+            let name = if *on { name } else { name.text_color(theme::muted()) };
             parts::row(("commit-file", n), false)
                 .min_h(px(28.0))
                 .child(parts::mark(if *on { Mark::Good } else { Mark::Empty }))
-                .child(if *on { name } else { name.text_color(theme::muted()) })
+                .child(parts::told("path", name, path.clone()))
                 .child(parts::figures(parts::muted(format!("+{more} −{less}"))))
                 .on_click(press)
                 .test_support()
@@ -205,7 +206,8 @@ impl Shell {
             (_, true) => "Commit and push",
             _ => "Commit",
         };
-        let go = parts::primary_button("commit-now", label).disabled(c.busy || !c.made && chosen == 0);
+        let icon = if c.push || c.review || c.made { IconName::CloudUpload } else { IconName::GitCommitHorizontal };
+        let go = parts::primary_button("commit-now", label).icon(icon).loading(c.busy).disabled(c.busy || !c.made && chosen == 0);
         let go = go.on_click(cx.listener(|this, _, _, cx| this.commit_now(cx)));
         let problem = (!c.problem.is_empty()).then(|| {
             let line = div().flex().items_start().gap_2().pt_3().child(div().pt(px(4.0)).child(parts::mark(Mark::Bad)));

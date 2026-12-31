@@ -5,15 +5,16 @@ use super::layers::small_icon;
 use super::parts::{self, Mark};
 use super::start::{converses, name_of, short};
 use super::talk::{Change, Item, Mode, Question, Reply, State, Step, Talk, Wants, Words};
-use super::{Place, Shell, theme};
+use super::{Place, Shell, motion, signs, theme};
 use super::{SuggestAway, SuggestDown, SuggestTake, SuggestUp};
 use crate::providers::{self, Login};
 use crate::tui::view;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _,
-    WeakEntity, Window,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
+    base::Side,
     component::{
         Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -31,6 +32,8 @@ use std::path::Path;
 /// The column of a conversation, which text and the place to write share.
 const COLUMN: f32 = 760.0;
 const PANEL: f32 = 420.0;
+/// How high the terminal below a conversation is.
+const DRAWER: f32 = 240.0;
 /// How many lines of output a step shows, however long it is.
 const MOST_OUTPUT: usize = 400;
 const MOST_LINES: usize = 3000;
@@ -49,8 +52,13 @@ fn sum(changes: &[Change]) -> (usize, usize) {
     changes.iter().map(Change::count).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
 }
 
-fn count((more, less): (usize, usize)) -> Div {
-    parts::figures(parts::muted(format!("+{more} −{less}")).flex_none())
+fn count((more, less): (usize, usize)) -> Stateful<Div> {
+    let part = parts::figures(parts::muted(format!("+{more} −{less}")).flex_none());
+    parts::told(
+        "count",
+        part,
+        format!("{} added, {less} removed", if more == 1 { "1 line".into() } else { format!("{more} lines") }),
+    )
 }
 
 /// What a step does, or did once it is over.
@@ -90,14 +98,19 @@ impl Shell {
         // Those that wait for the person come first.
         talks.sort_by_key(|t| (t.asks.is_empty(), std::cmp::Reverse(t.thread.used)));
         let (settled, open): (Vec<_>, Vec<_>) = talks.into_iter().partition(|t| t.thread.settled);
-        let mut out: Vec<AnyElement> = self.sessions.iter().map(|s| self.terminal_card(s, cx)).collect();
-        out.extend(open.into_iter().map(|t| self.card_of(t, cx)));
+        // Each comes once, when there is a new one or when those below are unfolded.
+        let come = |id: String, n: usize, card: AnyElement| {
+            let line = div().flex().flex_none().flex_col().child(card);
+            motion::come(line, SharedString::from(format!("come-{id}")), n).into_any_element()
+        };
+        let terminals = self.sessions.iter().enumerate();
+        let mut out: Vec<_> = terminals.map(|(n, s)| come(s.id.to_string(), n, self.terminal_card(s, cx))).collect();
+        out.extend(open.into_iter().enumerate().map(|(n, t)| come(t.thread.id.clone(), n, self.card_of(t, cx))));
         if !settled.is_empty() {
             let shown = self.chats.settled;
-            let sign = if shown { IconName::ChevronDown } else { IconName::ChevronRight };
             let head = parts::side_row(
                 "settled",
-                small_icon(sign),
+                parts::lead(parts::chevron("settled-sign", shown)),
                 "Settled",
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -105,9 +118,12 @@ impl Shell {
                     cx.notify();
                 }),
             );
+            let head = head.tooltip(parts::tip("What you put aside. A new message brings it back"));
             out.push(head.mt_2().child(parts::muted(settled.len().to_string())).test_support().into_any_element());
             if shown {
-                out.extend(settled.into_iter().map(|t| self.card_of(t, cx)));
+                // Not the same as above, or one that was just settled would not come here.
+                let name = |t: &Talk| format!("settled-{}", t.thread.id);
+                out.extend(settled.into_iter().enumerate().map(|(n, t)| come(name(t), n, self.card_of(t, cx))));
             }
         }
         out
@@ -116,15 +132,17 @@ impl Shell {
     fn side_card(
         id: SharedString,
         chosen: bool,
-        project: String,
+        (kind, project): (IconName, String),
         right: AnyElement,
         title: String,
         branch: Option<String>,
         icon: &'static str,
-    ) -> gpui_kit::Stateful<Div> {
+    ) -> Stateful<Div> {
         let small = |div: Div| div.text_size(px(12.0)).line_height(px(16.0));
         let top = small(div()).flex().items_center().justify_between().gap_2();
-        let top = top.child(parts::muted(project).min_w_0().truncate()).child(right);
+        let from = div().flex().items_center().gap_1().min_w_0().text_color(theme::muted());
+        let from = from.child(Icon::new(kind).size(px(12.0))).child(div().min_w_0().truncate().child(project));
+        let top = top.child(from).child(right);
         let name = div().flex().items_center().gap_2().child(div().flex_1().min_w_0().truncate().child(title));
         let sign = parts::agent_icon(icon);
         // The sign of the agent ends the last line, whichever that is.
@@ -147,6 +165,7 @@ impl Shell {
             .mb(px(2.0))
             .rounded(px(8.0))
             .map(|card| if chosen { card.bg(theme::selected()) } else { card.hover(|c| c.bg(theme::hover())) })
+            .active(|card| card.bg(theme::selected()))
             .child(top)
             .child(name)
             .children(below)
@@ -160,9 +179,11 @@ impl Shell {
             _ => parts::muted("Terminal"),
         };
         let title = if s.title.is_empty() { "Terminal".into() } else { s.title.clone() };
-        let project = self.project_of(&s.launch.folder);
+        let project = (IconName::SquareTerminal, self.project_of(&s.launch.folder));
         let chosen = self.place == Place::Terminal(id);
+        let about = format!("{title}\n{}", short(&s.launch.folder));
         Self::side_card(format!("terminal-{id}").into(), chosen, project, right.into_any_element(), title, None, s.icon)
+            .tooltip(parts::tip(about))
             .on_click(cx.listener(move |this, _, window, cx| this.go_to_session(id, window, cx)))
             .test_support()
             .into_any_element()
@@ -178,11 +199,15 @@ impl Shell {
         let icon = providers::parse(&t.login).map_or("", |l| l.provider.icon);
         let branch = self.chats.branches.get(t.place()).cloned().or_else(|| t.worktree.as_ref().map(|w| w.branch.clone()));
         let chosen = self.place == Place::Talk(id.clone());
-        let project = self.project_of(&t.folder);
+        let project = (IconName::Folder, self.project_of(&t.folder));
+        let agent = providers::parse(&t.login).map(|l| l.name()).unwrap_or_default();
+        let on = branch.as_ref().map(|b| format!("\nBranch {b}")).unwrap_or_default();
+        let whole = format!("{}\n{}{on}\n{agent}", t.title, short(&t.folder));
         let (to, this, about) = (id.clone(), cx.weak_entity(), id.clone());
         let settled = t.settled;
         let has_session = t.session.is_some();
         Self::side_card(id.into(), chosen, project, right.into_any_element(), t.title.clone(), branch, icon)
+            .tooltip(parts::tip(whole))
             .on_click(cx.listener(move |this, _, window, cx| this.go_to_talk(&to, window, cx)))
             .test_support()
             .context_menu(move |menu, _, _| talk_menu(menu, &about, settled, has_session, &this))
@@ -199,13 +224,18 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .child(parts::muted(self.project_of(&t.folder)).flex_none().font_weight(gpui_kit::FontWeight::NORMAL))
+            .child(small_icon(IconName::Folder))
+            .child(parts::told(
+                "project-name",
+                parts::muted(self.project_of(&t.folder)).flex_none().font_weight(gpui_kit::FontWeight::NORMAL),
+                short(t.place()),
+            ))
             .child(parts::muted("/").flex_none())
             .child(div().min_w_0().truncate().child(t.title.clone()));
         let (id, settled, has_session, this) = (t.id.clone(), t.settled, t.session.is_some(), cx.weak_entity());
         let mut actions = Vec::new();
         let drawer = self.chats.drawers.contains(&t.id);
-        let terminal = parts::icon_button("drawer", IconName::SquareTerminal, "Terminal");
+        let terminal = parts::key_button("drawer", IconName::SquareTerminal, "Terminal in its folder", &super::Drawer);
         let terminal = gpui_kit::component::Selectable::selected(terminal, drawer);
         let terminal = terminal.on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx)));
         let (more, less) = sum(&changes);
@@ -213,7 +243,11 @@ impl Shell {
         let button = parts::text_button("changes", label).icon(IconName::FileDiff);
         let button = gpui_kit::component::Selectable::selected(button, panel);
         let button = button
-            .tooltip(if panel { "Hide the changes" } else { "Show what it changed, and commit it" })
+            .tooltip_with_action(
+                if panel { "Hide the changes" } else { "Show what it changed, and commit it" },
+                &super::Changes,
+                Some(super::CONTEXT),
+            )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)));
         actions.extend([button.into_any_element(), terminal.into_any_element()]);
         let more = parts::icon_button("talk-more", IconName::Ellipsis, "More");
@@ -235,13 +269,26 @@ impl Shell {
                     cx.notify();
                 }));
             let round = div().rounded_full().bg(theme::floating()).border_1().border_color(theme::rim()).shadow(theme::shadow());
-            div().absolute().bottom_2().left_0().right_0().flex().justify_center().child(round.child(down))
+            let round = motion::come(round.child(down), "newest-comes", 0);
+            div().absolute().bottom_2().left_0().right_0().flex().justify_center().child(round)
         });
         let shell = self.chats.shells.get(&t.id).filter(|_| drawer).map(|(view, _)| {
-            let line = div().flex_none().h(px(240.0)).w_full().border_t_1().border_color(theme::line());
-            let line = line.when(theme::is_glass(), |l| l.bg(theme::well()));
-            line.px(px(parts::EDGE)).pt_2().pb_1().child(view.clone())
+            let place = div().flex().flex_none().flex_col().h(px(DRAWER)).w_full();
+            match theme::is_glass() {
+                true => {
+                    let well = div().flex_1().min_h_0().mx(px(parts::EDGE - 12.0)).mb_3().px(px(12.0)).py_2();
+                    place.child(well.rounded(px(12.0)).bg(theme::well()).child(view.clone()))
+                }
+                false => {
+                    let place = place.border_t_1().border_color(theme::line());
+                    place.px(px(parts::EDGE)).pt_2().pb_1().child(view.clone())
+                }
+            }
         });
+        // The terminal keeps its size while the place for it opens and closes, or its program would draw itself anew.
+        let place = div().flex().flex_none().flex_col().w_full().overflow_hidden().children(shell);
+        let open = if drawer { 1.0 } else { 0.0 };
+        let shell = motion::follow(place, "drawer-place", open, None, |place, t| place.h(px(DRAWER * t)));
         let talking = div()
             .flex()
             .flex_col()
@@ -259,12 +306,16 @@ impl Shell {
                     .children(newest),
             )
             .child(column(div().pb_4().child(writing)))
-            .children(shell);
+            .child(shell);
         let body = div().flex().flex_1().min_h_0().w_full();
         let body = match (panel, wide) {
-            (true, true) => body.child(talking).child(self.changes_panel(&changes, false, cx)),
             (true, false) => body.child(self.changes_panel(&changes, true, cx)),
-            _ => body.child(talking),
+            _ => {
+                let inside = panel.then(|| self.changes_panel(&changes, false, cx));
+                let place = div().flex().flex_none().h_full().overflow_hidden().children(inside);
+                let open = if panel { 1.0 } else { 0.0 };
+                body.child(talking).child(motion::follow(place, "changes-place", open, None, |place, t| place.w(px(PANEL * t))))
+            }
         };
         let page = div().id("talk").flex().flex_col().flex_1().min_h_0();
         page.child(parts::header(title, actions)).child(body).test_support().into_any_element()
@@ -274,6 +325,7 @@ impl Shell {
         let Some(talk) = self.open_talk() else { return div().into_any_element() };
         let Some(row) = self.chats.shown.rows.get(n).cloned() else { return div().into_any_element() };
         let items = &talk.thread.items;
+        let (name, new) = (row.name(), self.chats.shown.came.contains_key(&row.name()));
         let line = match row {
             Row::You(n) => {
                 let Some(Item::You { text, images, .. }) = items.get(n) else { return div().into_any_element() };
@@ -309,13 +361,13 @@ impl Shell {
                 self.step_view(n, step, cx)
             }
             Row::Looked { from, to, open } => {
-                let sign = if open { IconName::ChevronDown } else { IconName::ChevronRight };
                 let press = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.unfold(from + LOOKED, cx);
                     this.focus_back(window, cx);
                 });
                 let row = parts::row(("looked", from), false).min_h(px(28.0)).text_color(theme::muted()).on_click(press);
-                let row = row.child(parts::mark(Mark::Good)).child(looked_at(&items[from..to])).child(small_icon(sign));
+                let row = row.child(parts::lead(small_icon(IconName::Search))).child(looked_at(&items[from..to]));
+                let row = row.child(parts::chevron("sign", open));
                 div().child(row.test_support())
             }
             Row::Foot { said, end } => {
@@ -333,13 +385,16 @@ impl Shell {
             }
             Row::Fold { end, open } => {
                 let Some(Item::End { ms, .. }) = items.get(end) else { return div().into_any_element() };
-                let sign = if open { IconName::ChevronDown } else { IconName::ChevronRight };
                 let press = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.unfold(end, cx);
                     this.focus_back(window, cx);
                 });
                 let row = parts::row(("fold", end), false).gap_1().text_color(theme::muted()).on_click(press);
-                div().py_1().child(row.child(format!("Worked for {}", lasted(*ms))).child(small_icon(sign)).test_support())
+                let row = row.tooltip(parts::tip(if open { "Show only the answer" } else { "Show what it did on the way" }));
+                let row = row.child(parts::lead(small_icon(IconName::Clock)));
+                div()
+                    .py_1()
+                    .child(row.child(format!("Worked for {}", lasted(*ms))).child(parts::chevron("sign", open)).test_support())
             }
             Row::Changes { from, to } => {
                 let changes = talk.changes(from..to);
@@ -348,13 +403,13 @@ impl Shell {
             Row::Works => {
                 let (sign, words) = match (talk.asks.is_empty(), talk.began) {
                     (false, _) => (Mark::Waits, "Waiting for you".to_string()),
-                    (_, Some(began)) => (Mark::Full, format!("Working for {}", lasted(crate::wire::now() - began))),
-                    _ => (Mark::Full, "Working".into()),
+                    (_, Some(began)) => (Mark::Works, format!("Working for {}", lasted(crate::wire::now() - began))),
+                    _ => (Mark::Works, "Working".into()),
                 };
                 div().py_2().child(parts::figures(parts::state(sign, words)))
             }
         };
-        column(line).into_any_element()
+        motion::come_if(column(line), name, new).into_any_element()
     }
 
     fn unfold(&mut self, item: usize, cx: &mut Context<Self>) {
@@ -362,6 +417,7 @@ impl Shell {
         if !open.remove(&item) {
             open.insert(item);
         }
+        self.chats.shown.came.insert(("more", item), std::time::Instant::now());
         self.draw_again();
         self.chats.shown.list.remeasure();
         cx.notify();
@@ -369,29 +425,33 @@ impl Shell {
 
     fn step_view(&self, n: usize, step: &Step, cx: &mut Context<Self>) -> Div {
         let open = self.chats.shown.open.contains(&n);
-        let sign = match step.state {
-            State::Runs => Mark::Full,
-            State::Done => Mark::Good,
-            State::Failed => Mark::Bad,
+        // What it is, once it is done. Until then, and when it went wrong, that is what counts.
+        let (sign, about) = match step.state {
+            State::Runs => (parts::mark(Mark::Works), "Goes on right now"),
+            State::Done => (div().child(small_icon(signs::of_step(step))), "Done"),
+            State::Failed => (parts::mark(Mark::Bad), "Went wrong"),
         };
         let has_more = !step.output.trim().is_empty() || !step.changes.is_empty();
         let first = step.what.lines().next().unwrap_or_default().to_string();
         let row = parts::row(("step", n), false)
             .min_h(px(28.0))
             .text_color(theme::muted())
-            .child(parts::mark(sign))
+            .child(parts::told("sign", parts::lead(sign), about))
             .child(div().flex_none().child(verb(step)))
-            .child(div().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.5)).child(first))
+            .child(parts::told(
+                "what",
+                div().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.5)).child(first),
+                step.what.chars().take(600).collect::<String>(),
+            ))
             .when(!step.changes.is_empty(), |row| row.child(count(sum(&step.changes))))
             .when(has_more, |row| {
-                let sign = if open { IconName::ChevronDown } else { IconName::ChevronRight };
-                row.child(small_icon(sign)).on_click(cx.listener(move |this, _, window, cx| {
+                row.child(parts::chevron("chevron", open)).on_click(cx.listener(move |this, _, window, cx| {
                     this.unfold(n, cx);
                     this.focus_back(window, cx);
                 }))
             });
         let more = (open && has_more).then(|| {
-            let body = div().ml(px(20.0)).my_1().rounded(px(8.0)).bg(theme::raised()).py_2().overflow_hidden();
+            let body = div().ml(px(24.0)).my_1().rounded(px(8.0)).bg(theme::raised()).py_2().overflow_hidden();
             match step.changes.is_empty() {
                 false => body.children(step.changes.iter().map(hunks)),
                 true => {
@@ -403,7 +463,8 @@ impl Shell {
                 }
             }
         });
-        div().child(row.test_support()).children(more)
+        let new = self.chats.shown.came.get(&("more", n)).is_some_and(|since| motion::is_new(*since));
+        div().child(row.test_support()).children(more.map(|more| motion::come_if(more, ("more", n), new)))
     }
 
     /// Which files a turn changed, below its answer.
@@ -413,24 +474,31 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
+            .child(parts::lead(parts::icon(IconName::FileDiff)))
             .child(div().font_medium().child(match changes.len() {
                 1 => "1 changed file".to_string(),
                 n => format!("{n} changed files"),
             }))
-            .child(count(sum(changes)).flex_1())
+            .child(count(sum(changes)))
+            .child(div().flex_1())
             .child(
                 parts::text_button("commit", "Commit…")
+                    .icon(IconName::GitCommitHorizontal)
+                    .tooltip("Choose files and write a message first")
                     .on_click(cx.listener(|this, _, window, cx| this.ask_to_commit(window, cx))),
             )
-            .child(parts::text_button("open-changes", "Show changes").on_click(cx.listener(|this, _, _, cx| {
-                this.chats.all_changes = false;
-                if !this.chats.changes {
-                    this.toggle_changes(cx);
-                }
-            })));
+            .child(parts::text_button("open-changes", "Show changes").icon(IconName::Eye).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.chats.all_changes = false;
+                    if !this.chats.changes {
+                        this.toggle_changes(cx);
+                    }
+                },
+            )));
         let files = changes.iter().take(MOST).map(|c| {
             let name = div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(c.path.clone());
-            div().flex().items_center().gap_2().min_h(px(26.0)).child(name).child(count(c.count()))
+            let sign = parts::lead(small_icon(IconName::FileText));
+            div().flex().items_center().gap_2().min_h(px(26.0)).child(sign).child(name).child(count(c.count()))
         });
         let card = div().rounded(px(12.0)).bg(theme::raised()).px_4().py_3().child(head).children(files);
         let rest = changes.len().saturating_sub(MOST);
@@ -450,27 +518,31 @@ impl Shell {
             (_, Some(Ok(list))) if list.is_empty() => (&nothing[..], Some("Everything is committed".into())),
             (_, Some(Ok(list))) => (&list[..], None),
         };
-        let side = |id: &'static str, label: &'static str, to: bool| {
-            let button = parts::text_button(id, label).when(all != to, |b| b.text_color(theme::muted()));
+        let side = |id: &'static str, label: &'static str, about: &'static str, to: bool| {
+            let button = parts::text_button(id, label).tooltip(about).when(all != to, |b| b.text_color(theme::muted()));
             button.on_click(cx.listener(move |this, _, _, cx| {
                 this.chats.all_changes = to;
                 this.look_at_changes(cx);
                 cx.notify();
             }))
         };
-        let close = parts::icon_button("close-changes", IconName::X, "Hide the changes")
+        let close = parts::key_button("close-changes", IconName::X, "Hide the changes", &super::Changes)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)));
         let head = div().flex().flex_none().items_center().gap_1().pl_2().pr_3().pb_2();
-        let head = head.child(side("own-changes", "This session", false)).child(side("all-changes", "Not committed", true));
+        let head = head.child(side("own-changes", "This session", "What this session changed", false));
+        let head = head.child(side("all-changes", "Not committed", "Everything not committed here, whoever changed it", true));
         let head = head.child(div().flex_1().flex().justify_end().child(count(sum(changes)))).child(close);
         let files = changes.iter().map(|c| {
             let name = div().flex().items_center().gap_2().px_4().pt_3().pb_1();
             let path = div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(c.path.clone());
+            let path = parts::told(SharedString::from(c.path.clone()), path, c.path.clone());
+            let name = name.child(parts::lead(small_icon(IconName::FileText)));
             let body = if c.hunks.is_empty() { parts::muted("Not a text").px_4() } else { hunks(c) };
             div().child(name.child(path.flex_1()).child(count(c.count()))).child(body)
         });
         let some = matches!(known, Some(Ok(list)) if !list.is_empty());
         let commit = parts::primary_button("commit-panel", "Commit…")
+            .icon(IconName::GitCommitHorizontal)
             .on_click(cx.listener(|this, _, window, cx| this.ask_to_commit(window, cx)));
         div()
             .id("changes-panel")
@@ -522,17 +594,23 @@ impl Shell {
                     let words = words.font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted());
                     words.children(ask.detail.lines().map(|l| div().child(l.to_string())))
                 });
-                let no = parts::text_button("decline", "Decline").on_click(press(Reply::No(String::new()), cx));
-                let session = always
-                    .then(|| parts::text_button("allow-session", "Allow for this session").on_click(press(Reply::Always, cx)));
-                let yes = parts::primary_button("allow", "Allow once").on_click(press(Reply::Yes, cx));
+                let no = parts::text_button("decline", "Decline").icon(IconName::X).tooltip("It goes on without this");
+                let no = no.on_click(press(Reply::No(String::new()), cx));
+                let session = always.then(|| {
+                    let button = parts::text_button("allow-session", "Allow for this session").icon(IconName::CheckCheck);
+                    button.tooltip("It does not ask about this again here").on_click(press(Reply::Always, cx))
+                });
+                let yes = parts::primary_button("allow", "Allow once").icon(IconName::Check).tooltip("It asks the next time");
+                let yes = yes.on_click(press(Reply::Yes, cx));
                 card.children(detail).child(foot("Or write what it should do instead").child(no).children(session).child(yes))
             }
             Wants::Plan(plan) => {
                 let words = div().id("plan").mt_2().max_h(px(320.0)).overflow_y_scroll();
                 let words = words.child(TextView::markdown("plan-text", plan.clone()).selectable(true));
-                let no = parts::text_button("decline", "Keep planning").on_click(press(Reply::No(String::new()), cx));
-                let yes = parts::primary_button("allow", "Go on").on_click(press(Reply::Yes, cx));
+                let no = parts::text_button("decline", "Keep planning")
+                    .icon(IconName::ListTodo)
+                    .on_click(press(Reply::No(String::new()), cx));
+                let yes = parts::primary_button("allow", "Go on").icon(IconName::Play).on_click(press(Reply::Yes, cx));
                 card.child(words).child(foot("Or write what should be different").child(no).child(yes))
             }
             Wants::Answers(questions) => {
@@ -546,7 +624,8 @@ impl Shell {
                 card.child(if one { foot } else { foot.child(answer) })
             }
         };
-        Some(card.into_any_element())
+        let id = SharedString::from(format!("ask-{}-{more}", ask.title));
+        Some(motion::come(card, id, 0).into_any_element())
     }
 
     fn question(&self, n: usize, question: &Question, cx: &mut Context<Self>) -> Div {
@@ -576,6 +655,7 @@ impl Shell {
         let words: &Words = talk.map_or(&self.chats.draft.words, |t| &t.thread.draft);
         let empty = words.is_empty();
         let waiting = talk.into_iter().flat_map(|t| t.queue.iter().enumerate()).map(|(n, text)| {
+            let sign = parts::lead(small_icon(IconName::Clock));
             let away =
                 parts::icon_button(("unqueue", n), IconName::X, "Do not send it").on_click(cx.listener(move |this, _, _, cx| {
                     if let Place::Talk(id) = this.place.clone()
@@ -592,9 +672,10 @@ impl Shell {
                 text.text.replace('\n', " ")
             });
             let row = div().flex().items_center().gap_2().pl_4().pr_2().min_h(px(30.0));
-            row.child(parts::muted("Sent when it is done").flex_none()).child(words).child(away)
+            let row = row.child(sign).child(parts::muted("Sent when it is done").flex_none()).child(words).child(away);
+            motion::come(row, ("waits", n), 0)
         });
-        let waiting: Vec<Div> = waiting.collect();
+        let waiting: Vec<_> = waiting.collect();
 
         let talks_here = login.as_ref().is_some_and(converses);
         let mode = self.mode_menu(options.mode, login.as_ref(), cx);
@@ -627,6 +708,8 @@ impl Shell {
             parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tooltip(parts::tip(about))
         });
         let bar = bar.when(talks_here, |bar| bar.child(add).child(mode)).child(div().flex_1());
+        // One takes the place of the other while the agent works.
+        let press = motion::fade(div().child(press), if runs && empty { "stop-comes" } else { "send-comes" });
         let bar = bar.children(context).children(model).child(press);
         let area = self.chats.composer.as_ref().map(|c| {
             let this = cx.weak_entity();
@@ -660,9 +743,9 @@ impl Shell {
                 },
             ));
             let picture = img(path.clone()).size(px(56.0)).rounded(px(8.0)).object_fit(ObjectFit::Cover);
-            div().flex().items_start().child(picture).child(away)
+            motion::come(div().flex().items_start().child(picture).child(away), ("picture", n), 0)
         });
-        let pictures: Vec<Div> = pictures.collect();
+        let pictures: Vec<_> = pictures.collect();
         let field = div()
             .flex()
             .flex_col()
@@ -682,37 +765,44 @@ impl Shell {
     }
 
     /// Commands and files that fit to what is being written.
-    fn offers(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn offers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggest = self.chats.suggest.as_ref()?;
         let rows = suggest.offers.iter().enumerate().map(|(n, offer)| {
             parts::row(("offer", n), n == suggest.at)
                 .mx_0()
                 .min_h(px(30.0))
+                .child(parts::lead(small_icon(if offer.label.starts_with('/') {
+                    IconName::Terminal
+                } else {
+                    IconName::FileText
+                })))
                 .child(div().flex_none().child(offer.label.clone()))
                 .child(parts::muted(offer.about.clone()).flex_1().min_w_0().truncate())
                 .on_click(cx.listener(move |this, _, window, cx| this.take_offer(Some(n), window, cx)))
                 .test_support()
         });
         let card = div().flex().flex_col().p_1().mb_2().rounded(px(12.0)).bg(theme::floating()).border_1();
-        Some(card.border_color(theme::line()).shadow(theme::shadow()).children(rows))
+        let card = card.border_color(theme::line()).shadow(theme::shadow()).children(rows);
+        Some(motion::come(card, "offers", 0).into_any_element())
     }
 
     fn mode_menu(&self, now: Mode, login: Option<&Login>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
         let claude = login.is_some_and(|l| !l.provider.hooked());
-        let icon = if now == Mode::Full { IconName::LockOpen } else { IconName::Lock };
         parts::text_button("mode", now.name())
-            .icon(icon)
+            .icon(signs::of_mode(now))
             .tooltip(super::pages::sentence(now.about()))
             .dropdown_menu(move |menu, _, _| {
                 // The others can neither plan nor judge by themselves.
                 let modes = Mode::ALL.into_iter().filter(|m| claude || !matches!(m, Mode::Auto | Mode::Plan));
-                modes.fold(menu, |menu, mode| {
+                modes.fold(menu.check_side(Side::Right), |menu, mode| {
                     let this = this.clone();
                     let label = format!("{}: {}", mode.name(), mode.about());
-                    menu.item(PopupMenuItem::new(label).checked(mode == now).on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |this, cx| this.choose_options(|o| o.mode = mode, cx));
-                    }))
+                    menu.item(PopupMenuItem::new(label).icon(signs::of_mode(mode)).checked(mode == now).on_click(
+                        move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| this.choose_options(|o| o.mode = mode, cx));
+                        },
+                    ))
                 })
             })
             .into_any_element()
@@ -730,6 +820,7 @@ impl Shell {
         let label = if options.effort.is_empty() { name } else { format!("{name}  {}", effort_name(&options.effort)) };
         let this = cx.weak_entity();
         parts::text_button("model", label)
+            .icon(IconName::Cpu)
             .dropdown_caret(true)
             .tooltip("Model and effort")
             .dropdown_menu(move |mut menu, _, _| {
@@ -783,11 +874,12 @@ impl Shell {
             (_, true) => Some("This folder is in no room, so only your own computers can reach the session."),
             _ => None,
         };
+        let title = div().text_size(px(22.0)).line_height(px(30.0)).font_medium().text_center().pb_6().child(head);
         let middle = column(
             div()
-                .child(div().text_size(px(22.0)).line_height(px(30.0)).font_medium().text_center().pb_6().child(head))
-                .child(self.composer(cx))
-                .child(where_to)
+                .child(motion::come(title, "asks", 1))
+                .child(motion::come(self.composer(cx), "writes", 2))
+                .child(motion::come(where_to, "where", 3))
                 .children(note.map(|n| parts::muted(n).pl_4().pt_3())),
         );
         div()
@@ -809,16 +901,19 @@ impl Shell {
         let button = parts::text_button("project", label).icon(IconName::Folder).dropdown_caret(true).tooltip(about);
         button
             .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.check_side(Side::Right);
                 for (name, path) in &rooms {
                     let (this, path) = (this.clone(), path.clone());
-                    let item = PopupMenuItem::new(format!("{name}  {}", short(&path))).checked(now.as_ref() == Some(&path));
+                    let item = PopupMenuItem::new(format!("{name}  {}", short(&path)))
+                        .icon(IconName::Folder)
+                        .checked(now.as_ref() == Some(&path));
                     menu = menu.item(item.on_click(move |_, _, cx| {
                         let _ = this.update(cx, |this, cx| this.set_project(Some(path.clone()), cx));
                     }));
                 }
                 let this = this.clone();
                 let menu = if rooms.is_empty() { menu } else { menu.separator() };
-                menu.item(PopupMenuItem::new("Another folder…").on_click(move |_, window, cx| {
+                menu.item(PopupMenuItem::new("Another folder…").icon(IconName::FolderPlus).on_click(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.choose_project(window, cx));
                 }))
             })
@@ -868,17 +963,19 @@ impl Shell {
         button
             .tooltip(if own { "It works in a copy of its own" } else { "It works in the project itself" })
             .dropdown_menu(move |menu, _, _| {
-                [(false, format!("The project itself, on {branch}")), (true, format!("New worktree, from {branch}"))]
-                    .into_iter()
-                    .fold(menu, |menu, (to, label)| {
+                let itself = (false, IconName::Folder, format!("The project itself, on {branch}"));
+                [itself, (true, IconName::GitBranch, format!("New worktree, from {branch}"))].into_iter().fold(
+                    menu.check_side(Side::Right),
+                    |menu, (to, icon, label)| {
                         let this = this.clone();
-                        menu.item(PopupMenuItem::new(label).checked(to == own).on_click(move |_, _, cx| {
+                        menu.item(PopupMenuItem::new(label).icon(icon).checked(to == own).on_click(move |_, _, cx| {
                             let _ = this.update(cx, |this, cx| {
                                 this.chats.draft.worktree = to;
                                 cx.notify();
                             });
                         }))
-                    })
+                    },
+                )
             })
             .into_any_element()
     }

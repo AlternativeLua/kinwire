@@ -66,7 +66,7 @@ fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str, to_human: boo
         sent_at: now() - (60 - seq) * 7 * MINUTE,
         state: state.into(),
         note: String::new(),
-        incoming: true,
+        incoming: !from.ends_with("@studio"),
         human: None,
         to_human,
         answer_to: from.into(),
@@ -530,7 +530,23 @@ impl Preview {
     }
 
     /// One step, such as `click:page-Usage`, `type:hello`, `press:enter`, `read:api@studio` or `shot:name`.
+    /// With `early:` before it, only the beginning of what then moves is drawn.
     pub fn step(&mut self, step: &str) -> Result<()> {
+        if let Some(step) = step.strip_prefix("early:") {
+            self.act(step)?;
+            for wait in [0, 45, 45] {
+                self.cx.run_until_parked();
+                self.cx.advance_clock(Duration::from_millis(wait));
+                self.cx.update_window(self.window, |_, window, cx| window.render_frame(cx))?;
+            }
+            return Ok(());
+        }
+        self.act(step)?;
+        // A picture is of what is there now.
+        if step.starts_with("shot:") { Ok(()) } else { self.settle() }
+    }
+
+    fn act(&mut self, step: &str) -> Result<()> {
         let (verb, rest) = step.split_once(':').unwrap_or((step, ""));
         let rest = rest.to_string();
         let shell = self.shell.clone();
@@ -549,6 +565,17 @@ impl Preview {
                         let found = window.elements().into_iter().find(|e| known(e) || e.label() == Some(&rest));
                         let found = found.with_context(|| format!("there is no {rest}"))?;
                         click_at(found.bounds().center(), window, cx);
+                    }
+                    // Rests there until the tooltip has come.
+                    "hover" => {
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == rest);
+                        let found = window.elements().into_iter().find(|e| known(e) || e.label() == Some(&rest));
+                        let found = found.with_context(|| format!("there is no {rest}"))?;
+                        window.pointer_move(found.bounds().center(), None, cx);
+                    }
+                    "over" => {
+                        let (x, y) = rest.split_once(',').context("over:X,Y")?;
+                        window.pointer_move(gpui_kit::point(px(x.parse()?), px(y.parse()?)), None, cx);
                     }
                     "at" => {
                         let (x, y) = rest.split_once(',').context("at:X,Y")?;
@@ -580,7 +607,7 @@ impl Preview {
                 anyhow::Ok(())
             })??,
         }
-        self.settle()
+        Ok(())
     }
 }
 

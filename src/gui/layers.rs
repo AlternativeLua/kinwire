@@ -1,14 +1,14 @@
 //! What lies in front of the page: the dialogs of the overview, with real buttons and fields, and the few this window has itself.
 
 use super::parts::{self, Mark};
-use super::{Front, Shell, theme};
+use super::{Front, Shell, motion, signs, theme};
 use crate::providers;
 use crate::tui::view::{self, Setting};
 use crate::tui::{Choice, Layer, Row};
 use crate::wire::now;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _,
@@ -20,7 +20,6 @@ use gpui_kit::{
     px,
 };
 use ratatui::crossterm::event::KeyCode;
-use std::time::Duration;
 
 fn words(text: impl Into<String>) -> Vec<Div> {
     // A line break is one, and an empty line is space.
@@ -45,10 +44,12 @@ impl Shell {
         let card = match &self.front {
             Some(Front::Close(id)) => {
                 let id = *id;
-                let end = parts::primary_button("end", "End it").on_click(cx.listener(move |this, _, window, cx| {
-                    this.front = None;
-                    this.end_session(id, window, cx);
-                }));
+                let end = parts::primary_button("end", "End it").icon(IconName::Square).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.front = None;
+                        this.end_session(id, window, cx);
+                    },
+                ));
                 self.sure("End this session?", "The agent stops what it is doing. What it changed so far stays.", end, cx)
             }
             Some(Front::Commit(c)) => Card { title: "Commit".into(), body: vec![self.commit_dialog(c, cx)], wide: 560.0 },
@@ -60,10 +61,12 @@ impl Shell {
                     true => "The conversation is gone then. Its branch stays, and its worktree as well if there is work in it.",
                     false => "The conversation is gone then. What it changed in the project stays.",
                 };
-                let yes = parts::primary_button("delete-it", "Delete it").on_click(cx.listener(move |this, _, window, cx| {
-                    this.front = None;
-                    this.delete_talk(&id, window, cx);
-                }));
+                let yes = parts::primary_button("delete-it", "Delete it").icon(IconName::Trash).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.front = None;
+                        this.delete_talk(&id, window, cx);
+                    },
+                ));
                 self.sure("Delete this session?", text, yes, cx)
             }
             Some(Front::Name(id, line)) => {
@@ -90,7 +93,7 @@ impl Shell {
             }
         };
         let high = window.viewport_size().height;
-        let close = parts::icon_button("close-dialog", IconName::X, "Close")
+        let close = parts::key_button("close-dialog", IconName::X, "Close", &super::Back)
             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
         let mut card = card;
         let bare = if matches!(self.front, Some(Front::Search(_))) { std::mem::take(&mut card.body) } else { Vec::new() };
@@ -116,7 +119,7 @@ impl Shell {
             .w(px(card.wide))
             .max_h(high * 0.82)
             .rounded(px(14.0))
-            .bg(theme::pane(theme::floating()))
+            .bg(theme::pane())
             .border_1()
             .border_color(theme::rim())
             .shadow(theme::shadow())
@@ -126,6 +129,9 @@ impl Shell {
                 false => panel.child(head).child(body),
             })
             .test_support();
+        // Comes in once for each dialog, and what lies behind it stays dark from one to the next.
+        let shown = SharedString::from(format!("dialog-{}", self.brain.layers.len()));
+        let panel = motion::drop_in(div().child(panel), shown);
         let ground = div()
             .id("behind-dialog")
             .absolute()
@@ -139,13 +145,7 @@ impl Shell {
             // Only what begins here: marking text can end beside the dialog.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.back(window, cx)))
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel));
-        // Comes in once for each dialog, and is simply there for people who want less motion.
-        let shown = SharedString::from(format!("dialog-{}", self.brain.layers.len()));
-        let come = Animation::new(Duration::from_millis(140)).with_easing(|t| 1.0 - (1.0 - t).powi(4));
-        Some(match cx.reduce_motion() {
-            true => ground.into_any_element(),
-            false => ground.with_animation(shown, come, |ground, t| ground.opacity(t)).into_any_element(),
-        })
+        Some(motion::fade(ground, "dialog-comes").into_any_element())
     }
 
     fn sure(&self, title: &str, text: &str, yes: impl IntoElement, cx: &mut Context<Self>) -> Card {
@@ -166,12 +166,16 @@ impl Shell {
     }
 
     fn options(&self, items: &[(String, Choice)], at: usize, chosen: Option<usize>, cx: &mut Context<Self>) -> Div {
-        let rows = items.iter().enumerate().map(|(n, (label, _))| {
+        let icons: Vec<_> = items.iter().map(|(_, choice)| signs::of_choice(choice).filter(|_| chosen.is_none())).collect();
+        // Once one of them has an icon, all words begin where they do beside one.
+        let some = icons.iter().any(Option::is_some);
+        let rows = items.iter().zip(icons).enumerate().map(|(n, ((label, _), icon))| {
             let press = cx.listener(move |this, _, window: &mut Window, cx| this.choose(n, KeyCode::Enter, window, cx));
             let row = parts::row(("option", n), self.keys && n == at).on_click(press);
             let row = match ticked(label) {
                 Some((on, name)) => row.child(parts::mark(if on { Mark::Good } else { Mark::None })).child(name.to_string()),
                 None => row
+                    .when(some, |row| row.child(parts::lead(div().children(icon.map(small_icon)))))
                     .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                     .when(chosen == Some(n), |row| row.child(parts::mark(Mark::Good))),
             };
@@ -253,6 +257,7 @@ impl Shell {
                 });
                 let last = items.len();
                 let more = parts::text_button("other-folder", "Link another folder")
+                    .icon(IconName::FolderPlus)
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(last, KeyCode::Enter, window, cx)));
                 let some = peer.is_some() || items.iter().any(|(_, on)| *on);
                 let go = parts::primary_button("done", "Continue");
@@ -276,6 +281,7 @@ impl Shell {
                         "Folder" | "File" => {
                             let file = field.label == "File";
                             let choose = parts::text_button(("choose", n), "Choose…")
+                                .icon(IconName::FolderOpen)
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose_path(n, file, window, cx)));
                             input.suffix(choose)
                         }
@@ -300,7 +306,8 @@ impl Shell {
                     }
                     cx.notify();
                 }));
-                let foot = div().flex().items_center().justify_between().pt_4().child(tick).child(send("Send", cx));
+                let foot =
+                    div().flex().items_center().justify_between().pt_4().child(tick).child(send("Send", cx).icon(IconName::Send));
                 body.push(foot.into_any_element());
                 Card { title: format!("To {shown}"), body, wide: 560.0 }
             }
@@ -320,8 +327,10 @@ impl Shell {
                 }
                 body.push(div().flex().flex_col().children(words(l.text.replace('\t', "    "))).into_any_element());
                 let delete = parts::text_button("delete", "Delete…")
+                    .icon(IconName::Trash)
                     .on_click(cx.listener(|this, _, window, cx| this.press(KeyCode::Char('d'), window, cx)));
                 let reply = parts::primary_button("reply", "Reply")
+                    .icon(IconName::PenLine)
                     .on_click(cx.listener(|this, _, window, cx| this.press(KeyCode::Char('r'), window, cx)));
                 body.push(div().flex().justify_end().gap_2().pt_6().child(delete).child(reply).into_any_element());
                 let title = self.brain.data.as_ref().map_or_else(|| l.from.clone(), |d| view::who(d, l));
@@ -354,9 +363,11 @@ impl Shell {
         };
         let other = code.short.is_some().then(|| {
             parts::text_button("long-code", if *long { "Short code" } else { "Long code" })
+                .tooltip(if *long { "To type by hand" } else { "For computers that cannot use a short one" })
                 .on_click(cx.listener(|this, _, window, cx| this.press(KeyCode::Char('l'), window, cx)))
         });
         let copy = parts::primary_button("copy-code", if *copied { "Copied" } else { "Copy" })
+            .icon(if *copied { IconName::Check } else { IconName::Copy })
             .on_click(cx.listener(|this, _, window, cx| this.press(KeyCode::Char('c'), window, cx)));
         let body = vec![
             parts::muted(how).into_any_element(),

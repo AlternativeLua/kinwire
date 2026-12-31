@@ -308,6 +308,23 @@ fn a_session_has_a_terminal_and_the_sidebar_hides() {
     go(&mut window, &["press:cmd-\\", "click:new-session"]);
 }
 
+fn lines_come_one_after_the_other_and_stay() {
+    let mut window = window();
+    // Once everything has come, the same page looks the same, however often it is drawn.
+    go(&mut window, &["click:page-Tests", "click:page-Overview"]);
+    let ids = window.ids().unwrap();
+    window.settle().unwrap();
+    assert_eq!(window.ids().unwrap(), ids);
+    // The button for the sidebar stays where it is, and the sidebar comes back whole.
+    let button = |window: &mut Preview| window.ids().unwrap().into_iter().find(|id| id.starts_with("sidebar "));
+    let before = button(&mut window).map(|id| id.split_once("Bounds").unwrap().1.to_string());
+    go(&mut window, &["click:sidebar"]);
+    assert_eq!(button(&mut window).map(|id| id.split_once("Bounds").unwrap().1.to_string()), before);
+    assert!(window.step("click:search").is_err());
+    go(&mut window, &["click:sidebar"]);
+    assert_eq!(window.ids().unwrap(), ids);
+}
+
 fn an_issue_begins_a_session() {
     let mut window = window();
     go(&mut window, &["click:page-Issues"]);
@@ -343,6 +360,7 @@ fn main() {
         ("commands_files_and_pictures_go_into_a_message", commands_files_and_pictures_go_into_a_message),
         ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
         ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),
+        ("lines_come_one_after_the_other_and_stay", lines_come_one_after_the_other_and_stay),
         ("an_issue_begins_a_session", an_issue_begins_a_session),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();

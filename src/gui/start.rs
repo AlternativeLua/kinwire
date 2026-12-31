@@ -7,7 +7,7 @@ use crate::gui::terminal::{Terminal, Told};
 use crate::providers::{self, Login};
 #[cfg(feature = "gui-preview")]
 use gpui_kit::App;
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::{AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 use std::path::{Path, PathBuf};
 
@@ -115,7 +115,7 @@ impl Shell {
             .gap_2()
             .child(div().flex_none().child(s.name.clone()))
             .child(parts::muted(place).min_w_0().truncate().font_weight(gpui_kit::FontWeight::NORMAL).text_size(px(13.0)));
-        let close = parts::icon_button("close-session", gpui_kit::assets::IconName::X, "Close this session")
+        let close = parts::icon_button("close-session", IconName::X, "Close this session")
             .on_click(cx.listener(move |this, _, window, cx| this.close_session(id, window, cx)));
         let over = s.over.clone().map(|why| {
             div()
@@ -128,20 +128,27 @@ impl Shell {
                 .border_t_1()
                 .border_color(theme::line())
                 .child(parts::muted(why).flex_1().min_w_0())
-                .child(parts::text_button("again", "Start again").on_click(cx.listener(move |this, _, window, cx| {
-                    this.again(id, window, cx);
-                    cx.notify();
-                })))
+                .child(parts::text_button("again", "Start again").icon(IconName::RotateCcw).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.again(id, window, cx);
+                        cx.notify();
+                    },
+                )))
         });
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            // Programs choose their own greys, which count on a calm ground.
-            .when(theme::is_glass(), |page| page.bg(theme::well()))
             .child(parts::header(title, vec![close.into_any_element()]))
-            .child(div().flex_1().min_h_0().px(px(parts::EDGE)).pb_3().child(s.view.clone()))
+            .child(match theme::is_glass() {
+                // Programs choose their own greys, which count on a calm ground.
+                true => {
+                    let well = div().flex().flex_col().flex_1().min_h_0().mx(px(parts::EDGE - 12.0)).mb_3().px(px(12.0));
+                    well.py_2().rounded(px(12.0)).bg(theme::well()).child(s.view.clone())
+                }
+                false => div().flex_1().min_h_0().px(px(parts::EDGE)).pb_3().child(s.view.clone()),
+            })
             .children(over)
             .into_any_element()
     }

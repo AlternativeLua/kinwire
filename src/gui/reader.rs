@@ -1,5 +1,6 @@
 //! A whole session, as it was said, back to its beginning and live.
 
+use super::layers::small_icon;
 use super::parts::{self, Mark};
 use super::{Shell, theme};
 use crate::wire::Piece;
@@ -33,7 +34,7 @@ fn piece(n: usize, p: &Piece, whole: bool) -> AnyElement {
             line.flex()
                 .items_start()
                 .gap_2()
-                .child(div().pt(px(4.0)).child(parts::mark(Mark::Full)))
+                .child(div().pt(px(4.0)).child(small_icon(IconName::Wrench).size(px(12.0))))
                 .child(code(if more > 0 { format!("{text} …") } else { text }))
                 .into_any_element()
         }
@@ -78,12 +79,20 @@ impl Shell {
             .child(div().min_w_0().truncate().child(address));
         let actions = vec![
             parts::text_button("reader-whole", if whole { "Shorten results" } else { "Results in full" })
+                .icon(if whole { IconName::Minimize } else { IconName::Maximize })
+                .tooltip(if whole {
+                    "Show only how long results begin"
+                } else {
+                    "Show everything that commands and files gave back"
+                })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.press(KeyCode::Char('e'), window, cx);
                     this.reading.remeasure();
                 }))
                 .into_any_element(),
             parts::text_button("reader-write", "Write to it")
+                .icon(IconName::PenLine)
+                .tooltip("Send this session a message")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let to = to.clone();
                     this.act(
@@ -108,7 +117,7 @@ impl Shell {
         });
         let page = div().id("reader").flex().flex_col().flex_1().min_h_0().child(parts::header(title, actions));
         let page = match state {
-            Some(words) => page.child(parts::empty(words, None)),
+            Some(words) => page.child(parts::empty(IconName::BookOpen, words, None)),
             None => page.child(pieces.flex_1().min_h_0().px(px(parts::EDGE)).pb_4()),
         };
         page.test_support().into_any_element()
