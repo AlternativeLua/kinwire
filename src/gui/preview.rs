@@ -359,7 +359,7 @@ while read -r line; do printf 'you said: %s\n' "$line"; [ "$line" = stop ] && ex
 "#;
 
 /// Talks as Claude Code does with programs. What it is asked decides what it does: `ask` has it ask a question, `plan` make a
-/// plan, `slow` go on until it is stopped, and everything else change a file after asking.
+/// plan, `slow` go on until it is stopped, `count far` say a lot in many parts, and everything else change a file after asking.
 const TALKS: &str = r##"#!/bin/sh
 say() { printf '%s\n' "$1"; }
 text() { say '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
@@ -377,6 +377,13 @@ while read -r line; do case "$line" in
   *slow*) say '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"This takes a while"}}}' ;;
   *"which drink"*) wants q AskUserQuestion '{"questions":[{"question":"Tea or coffee?","multiSelect":false,"options":[{"label":"Tea","description":"Calm"},{"label":"Coffee","description":"Quick"}]}]}' ;;
   *"make a plan"*) wants p ExitPlanMode '{"plan":"1. **Look** at the netcode\n2. Guess where players go\n3. Try it with 200 ms of lag"}' ;;
+  *"count far"*)
+    n=0; all=''
+    while [ $n -lt 300 ]; do
+      n=$((n + 1)); all="${all}Line $n\\n\\n"
+      say '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Line '$n'\n\n"}}}'
+    done
+    text "$all"; ends ;;
   *fail*) say '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}' ;;
   *)
     text 'I’ll look at how players move first.'

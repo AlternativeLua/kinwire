@@ -82,6 +82,12 @@ fn a_session_works_asks_and_shows_what_it_changed() {
     has(&mut window, "runs: false");
 }
 
+fn a_long_answer_arrives_whole_and_its_end_is_in_sight() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:count far", "press:enter", "wait:Line 300", "wait:runs: false"]);
+    has(&mut window, "followed: true");
+}
+
 fn writing_answers_what_it_asks() {
     let mut window = window();
     go(&mut window, &["press:cmd-n", "type:which drink", "press:enter", "wait:Needs you", "click:answer-0-1"]);
@@ -419,6 +425,7 @@ fn main() {
         ("everything_is_grey", everything_is_grey),
         ("a_terminal_keeps_its_colours_only_when_asked", a_terminal_keeps_its_colours_only_when_asked),
         ("a_session_works_asks_and_shows_what_it_changed", a_session_works_asks_and_shows_what_it_changed),
+        ("a_long_answer_arrives_whole_and_its_end_is_in_sight", a_long_answer_arrives_whole_and_its_end_is_in_sight),
         ("writing_answers_what_it_asks", writing_answers_what_it_asks),
         (
             "messages_wait_while_it_works_and_come_back_when_it_is_stopped",

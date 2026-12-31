@@ -1241,6 +1241,28 @@ pub async fn open(home: Home) -> Result<()> {
         stand_in: None,
     };
     let chats = chat::Chats::new(engine, talk::store::Store::new(&home));
+    let window = move || show(link, chats, look, program, received, heard);
+    at_length(window).await;
+    let mut left = std::mem::take(&mut *finishing.lock().unwrap_or_else(|e| e.into_inner()));
+    let _ = tokio::time::timeout(Duration::from_secs(15), async { while left.join_next().await.is_some() {} }).await;
+    Ok(())
+}
+
+/// Does something long on this thread. For tokio all of it is one step, and a step gets only 128 things from its channels.
+/// After that they look empty for good, so without this the window soon hears nothing any more, no answer of an agent either.
+async fn at_length<T>(work: impl FnOnce() -> T) -> T {
+    tokio::task::unconstrained(async { work() }).await
+}
+
+/// Shows the window until the person quits.
+fn show(
+    link: Link,
+    chats: chat::Chats,
+    look: Look,
+    program: PathBuf,
+    received: UnboundedReceiver<Event>,
+    heard: UnboundedReceiver<chat::Heard>,
+) {
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         cx.set_app_identity("kinwire", "Kinwire");
         init(look, cx);
@@ -1277,15 +1299,27 @@ pub async fn open(home: Home) -> Result<()> {
         .detach();
         cx.activate(true);
     });
-    let mut left = std::mem::take(&mut *finishing.lock().unwrap_or_else(|e| e.into_inner()));
-    let _ = tokio::time::timeout(Duration::from_secs(15), async { while left.join_next().await.is_some() {} }).await;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Icons;
+    use super::{Icons, at_length};
     use gpui_kit::AssetSource as _;
+    use std::task::{Context, Poll, Waker};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_window_that_is_open_for_long_still_hears_everything() {
+        let (say, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        (0..1000).for_each(|n| say.send(n).unwrap());
+        let mut count = || {
+            let mut cx = Context::from_waker(Waker::noop());
+            (0..1000).take_while(|_| matches!(hears.poll_recv(&mut cx), Poll::Ready(Some(_)))).count()
+        };
+        assert_eq!(at_length(&mut count).await, 1000);
+        // Were this not so any more, nobody would need it.
+        (0..1000).for_each(|n| say.send(n).unwrap());
+        assert!(count() < 1000);
+    }
 
     /// An icon that the program does not bring along would be an empty place, and nothing would say so.
     #[test]
