@@ -39,6 +39,7 @@ use parts::Mark;
 use ratatui::crossterm::event::{Event as Input, KeyCode, KeyEvent, KeyModifiers};
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use terminal::Terminal;
@@ -52,6 +53,12 @@ actions!(kinwire, [NewSession, CloseSession, Back, Quit, Hide, HideOthers, ShowA
 actions!(kinwire, [GoOverview, GoIssues, GoTests, GoMessages, GoUsage]);
 
 const CONTEXT: &str = "Kinwire";
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window closes for good. The system still tells it a few things then, and GPUI calls each of them an error.
+pub fn is_leaving() -> bool {
+    LEAVING.load(Ordering::Relaxed)
+}
 
 macro_rules! held {
     ($key:literal) => {
@@ -646,6 +653,7 @@ impl Shell {
         if self.brain.quit {
             self.leave_talks();
             self.sessions.clear();
+            LEAVING.store(true, Ordering::Relaxed);
         }
         self.brain.quit
     }

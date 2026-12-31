@@ -350,7 +350,14 @@ fn confirm(question: &str) -> Result<bool> {
 async fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("KINWIRE_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("error,kinwire=info"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
+    #[cfg(not(feature = "gui"))]
+    let out = std::io::stderr;
+    // What Kinwire says itself has another target.
+    #[cfg(feature = "gui")]
+    let out = tracing_subscriber::fmt::writer::MakeWriterExt::with_filter(std::io::stderr, |about: &tracing::Metadata<'_>| {
+        about.target() != "log" || !kinwire::gui::is_leaving()
+    });
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(out).with_ansi(false).init();
     let command = match Cli::parse().command {
         Some(command) => command,
         #[cfg(feature = "gui")]
