@@ -106,7 +106,7 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 /// Paths are cut in the middle, so the name of the file and its ending stay.
-fn middle(path: &str, width: usize) -> String {
+pub(crate) fn middle(path: &str, width: usize) -> String {
     if path.width() <= width {
         return path.to_string();
     }
@@ -183,7 +183,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn ago(ms: i64) -> String {
+pub(crate) fn ago(ms: i64) -> String {
     let minutes = (now() - ms).max(0) / 60_000;
     match minutes {
         0 => "now".into(),
@@ -250,12 +250,12 @@ pub fn name_of(d: &Overview, address: &str) -> String {
     }
 }
 
-fn who(d: &Overview, l: &Letter) -> String {
+pub(crate) fn who(d: &Overview, l: &Letter) -> String {
     let from = if l.human.is_some() && !l.incoming { "you".into() } else { name_of(d, &l.from) };
     format!("{from} → {}", name_of(d, &l.to))
 }
 
-fn network_name(mode: &str) -> String {
+pub(crate) fn network_name(mode: &str) -> String {
     match mode {
         "public" => "Anywhere, with help from public servers".into(),
         "direct" => "Only my own network".into(),
@@ -604,28 +604,13 @@ fn overview(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
     }
 }
 
-/// What an agent is busy with right now, and then what it did before that, newest first.
-fn about_agent(app: &App, d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line<'static>> {
-    const VALUES: usize = 12;
+/// What is known about the work of an agent, by what it is.
+pub(crate) fn facts(app: &App, d: &Overview, a: &Seen) -> Vec<(&'static str, String)> {
     let s = &a.agent.status;
-    let row = |label: &str, value: String| Line::from(cells(width, vec![(0, quiet(label)), (VALUES, plain(value))]));
     let some = |list: Vec<String>| {
         let more = if list.len() > 3 { format!(" and {} more", list.len() - 3) } else { String::new() };
         (!list.is_empty()).then(|| format!("{}{more}", list.iter().take(3).cloned().collect::<Vec<_>>().join(", ")))
     };
-    let (dot, color, word) = state_mark(&s.state, look);
-    let since = match ago(now() - s.age_seconds as i64 * 1000).as_str() {
-        "now" => "since just now".to_string(),
-        time => format!("for {time}"),
-    };
-    let mut lines = vec![match s.state.is_empty() {
-        true => row("Now", "Its computer does not say".into()),
-        false => {
-            let texts =
-                vec![(0, quiet("Now")), (VALUES, Span::styled(dot, color)), (VALUES + 2, plain(format!("{word} {since}")))];
-            Line::from(cells(width, texts))
-        }
-    }];
     let editing = s.file.as_ref().map(|f| format!("Editing {f}"));
     let task = a.agent.working_on.clone().or_else(|| s.doing.clone()).filter(|t| Some(t) != editing.as_ref());
     let issue = d.claims.iter().find(|c| c.holder == a.address).map(|c| {
@@ -652,15 +637,40 @@ fn about_agent(app: &App, d: &Overview, a: &Seen, look: Look<'_>, width: usize) 
         ("Will change", some(a.agent.files.clone())),
         ("Tokens", tokens),
     ];
-    lines.extend(rows.into_iter().filter_map(|(label, value)| Some(row(label, value?))));
+    rows.into_iter().filter_map(|(label, value)| Some((label, value?))).collect()
+}
+
+/// A step an agent took, in words.
+pub(crate) fn step_words(step: &crate::node::Step) -> String {
+    match (&step.doing, &step.waits_for) {
+        (_, Some(waits)) if step.state == "waits" => format!("Waited for {waits}"),
+        (Some(doing), _) if step.state != "idle" => doing.clone(),
+        _ => state_word(&step.state).to_string(),
+    }
+}
+
+/// What an agent is busy with right now, and then what it did before that, newest first.
+fn about_agent(app: &App, d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Vec<Line<'static>> {
+    const VALUES: usize = 12;
+    let s = &a.agent.status;
+    let row = |label: &str, value: String| Line::from(cells(width, vec![(0, quiet(label)), (VALUES, plain(value))]));
+    let (dot, color, word) = state_mark(&s.state, look);
+    let since = match ago(now() - s.age_seconds as i64 * 1000).as_str() {
+        "now" => "since just now".to_string(),
+        time => format!("for {time}"),
+    };
+    let mut lines = vec![match s.state.is_empty() {
+        true => row("Now", "Its computer does not say".into()),
+        false => {
+            let texts =
+                vec![(0, quiet("Now")), (VALUES, Span::styled(dot, color)), (VALUES + 2, plain(format!("{word} {since}")))];
+            Line::from(cells(width, texts))
+        }
+    }];
+    lines.extend(facts(app, d, a).into_iter().map(|(label, value)| row(label, value)));
     // The newest step is what is shown as now.
     for (n, step) in a.steps.iter().rev().skip(1).enumerate() {
-        let (_, _, word) = state_mark(&step.state, look);
-        let text = match (&step.doing, &step.waits_for) {
-            (_, Some(waits)) if step.state == "waits" => format!("Waited for {waits}"),
-            (Some(doing), _) if step.state != "idle" => doing.clone(),
-            _ => word.to_string(),
-        };
+        let text = step_words(step);
         let label = if n == 0 { "Before" } else { "" };
         let time = ago(step.at);
         let room = width.saturating_sub(time.width() + 2);
@@ -674,13 +684,32 @@ fn about_agent(app: &App, d: &Overview, a: &Seen, look: Look<'_>, width: usize) 
     lines
 }
 
-fn state_mark(state: &str, look: Look<'_>) -> (&'static str, Style, &'static str) {
+pub(crate) fn state_word(state: &str) -> &'static str {
     match state {
-        "works" => ("●", look.good(), "At work"),
-        "waits" => ("●", look.warn(), "Waiting"),
-        "idle" => ("○", QUIET, "Idle"),
-        _ => (" ", QUIET, ""),
+        "works" => "At work",
+        "waits" => "Waiting",
+        "idle" => "Idle",
+        _ => "",
     }
+}
+
+fn state_mark(state: &str, look: Look<'_>) -> (&'static str, Style, &'static str) {
+    let (dot, color) = match state {
+        "works" => ("●", look.good()),
+        "waits" => ("●", look.warn()),
+        "idle" => ("○", QUIET),
+        _ => (" ", QUIET),
+    };
+    (dot, color, state_word(state))
+}
+
+/// What an agent does, and what it waits for.
+pub(crate) fn busy_with(d: &Overview, a: &Seen) -> (Option<String>, Option<String>) {
+    let s = &a.agent.status;
+    let says = a.agent.working_on.clone().filter(|_| s.doing.is_none());
+    let doing = says.or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
+    let waits = s.waits_for.as_ref().map(|w| format!("waits for {w}")).or_else(|| (s.state == "idle").then(|| "idle".into()));
+    (doing, waits)
 }
 
 /// One line for an agent: what it does, what it waits for, and since when.
@@ -692,9 +721,7 @@ fn agent_item(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Item {
         Level::Helper => quiet("helper"),
     };
     let (dot, color, _) = state_mark(&s.state, look);
-    let doing =
-        a.agent.working_on.clone().filter(|_| s.doing.is_none()).or_else(|| s.doing.clone()).or_else(|| on_issue(d, &a.address));
-    let waits = s.waits_for.as_ref().map(|w| format!("waits for {w}")).or_else(|| (s.state == "idle").then(|| "idle".into()));
+    let (doing, waits) = busy_with(d, a);
     // The icon hangs before the name, so names stay on the same line as everything else.
     let mut texts = vec![(0, quiet(providers::icon(&a.agent.program))), (INDENT, plain(a.agent.name.clone()))];
     let at = if width >= 72 { FOURTH } else { SECOND };
@@ -731,7 +758,7 @@ fn agent_item(d: &Overview, a: &Seen, look: Look<'_>, width: usize) -> Item {
 }
 
 /// `direct, 24.1 ms` as a whole number of milliseconds, which is as exact as anyone needs here.
-fn speed(path: &str) -> String {
+pub(crate) fn speed(path: &str) -> String {
     let (kind, time) = path.rsplit_once(", ").unwrap_or(("", path));
     let ms: f64 = time.trim_end_matches(" ms").parse().unwrap_or(0.0);
     let time = if ms < 1.0 { "1 ms".to_string() } else { format!("{ms:.0} ms") };
@@ -897,21 +924,39 @@ fn tests(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
     list(items, app.selected(), look, frame, area);
 }
 
-fn state_of(l: &Letter, look: Look<'_>) -> Option<Vec<Span<'static>>> {
+/// What a state means, however it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Sign {
+    News,
+    Good,
+    Waits,
+    Bad,
+}
+
+pub(crate) fn letter_state(l: &Letter) -> Option<(Sign, &'static str)> {
     if l.to_human && l.read_at == 0 {
-        return Some(state("●", look.accent(), if l.urgent { "new, urgent" } else { "new" }));
+        return Some((Sign::News, if l.urgent { "new, urgent" } else { "new" }));
     }
     if !l.incoming && l.read_at > 0 {
-        return Some(state("✓", look.good(), "read"));
+        return Some((Sign::Good, "read"));
     }
     match l.state.as_str() {
-        "queued" => Some(state("●", look.warn(), "waits for that computer")),
+        "queued" => Some((Sign::Waits, "waits for that computer")),
         "stored" if held_until(l).is_some_and(|until| until <= now()) => None,
-        "stored" if held_until(l).is_some() => Some(state("●", look.warn(), "arrived in quiet mode")),
-        "waiting" | "stored" => Some(state("●", look.warn(), "waits for a session")),
-        "refused" => Some(state("●", look.bad(), "refused")),
+        "stored" if held_until(l).is_some() => Some((Sign::Waits, "arrived in quiet mode")),
+        "waiting" | "stored" => Some((Sign::Waits, "waits for a session")),
+        "refused" => Some((Sign::Bad, "refused")),
         _ => None,
     }
+}
+
+fn state_of(l: &Letter, look: Look<'_>) -> Option<Vec<Span<'static>>> {
+    letter_state(l).map(|(sign, words)| match sign {
+        Sign::News => state("●", look.accent(), words),
+        Sign::Good => state("✓", look.good(), words),
+        Sign::Waits => state("●", look.warn(), words),
+        Sign::Bad => state("●", look.bad(), words),
+    })
 }
 
 fn recent(d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
@@ -971,7 +1016,7 @@ fn messages(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
 }
 
 /// 950, 84k, 1.2M: short enough to compare at a glance.
-fn short(count: u64) -> String {
+pub(crate) fn short(count: u64) -> String {
     match count {
         0..1000 => count.to_string(),
         1000..999_500 => format!("{}k", (count + 500) / 1000),
@@ -980,7 +1025,7 @@ fn short(count: u64) -> String {
 }
 
 /// 40 min, 1 h 20 min, 3 days.
-fn soon(minutes: u64) -> String {
+pub(crate) fn soon(minutes: u64) -> String {
     match (minutes / 1440, minutes / 60, minutes % 60) {
         (0, 0, m) => format!("{m} min"),
         (0, h, 0) => format!("{h} h"),
@@ -990,7 +1035,7 @@ fn soon(minutes: u64) -> String {
     }
 }
 
-fn context_of(s: &Spent) -> String {
+pub(crate) fn context_of(s: &Spent) -> String {
     match (s.context, s.window) {
         (0, _) => "–".into(),
         (used, Some(size)) => format!("{} of {}", short(used), short(size)),
@@ -998,18 +1043,23 @@ fn context_of(s: &Spent) -> String {
     }
 }
 
-fn limit(name: &str, w: &Window, seen_at: i64, look: Look<'_>, width: usize) -> Item {
+/// How much is used in percent, and when it begins anew.
+pub(crate) fn limit_words(w: &Window, seen_at: i64) -> (f64, String) {
     let left = w.resets_at.saturating_mul(1000).saturating_sub(now());
     let used = if left <= 0 { 0.0 } else { w.used_percentage };
-    let bar = (width / 4).clamp(4, 30);
-    let full = ((used / 100.0 * bar as f64).round() as usize).min(bar);
-    let color = if used >= 90.0 { look.bad() } else { PLAIN };
     let old = (now() - seen_at) / 60_000;
     let end = match left {
         ..=0 => "started anew".into(),
         _ => format!("resets in {}", soon(((left + 59_999) / 60_000) as u64)),
     };
-    let end = if old >= 10 && left > 0 { format!("{end}, as of {} ago", soon(old as u64)) } else { end };
+    (used, if old >= 10 && left > 0 { format!("{end}, as of {} ago", soon(old as u64)) } else { end })
+}
+
+fn limit(name: &str, w: &Window, seen_at: i64, look: Look<'_>, width: usize) -> Item {
+    let (used, end) = limit_words(w, seen_at);
+    let bar = (width / 4).clamp(4, 30);
+    let full = ((used / 100.0 * bar as f64).round() as usize).min(bar);
+    let color = if used >= 90.0 { look.bad() } else { PLAIN };
     let texts = vec![
         (INDENT, quiet(name)),
         (INDENT + 10, Span::styled("━".repeat(full), color)),
@@ -1095,77 +1145,130 @@ fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
     list(items, app.selected(), look, frame, area);
 }
 
+pub(crate) struct Setting {
+    /// Only for the first of a group.
+    pub heading: Option<&'static str>,
+    pub label: String,
+    pub value: String,
+    /// Goes from one value to the next, without asking anything.
+    pub steps: bool,
+}
+
+/// A setting as it stands. Paths are cut to fit into `width`.
+pub(crate) fn setting(app: &App, d: &Overview, set: &Set, width: usize) -> Option<Setting> {
+    let s = &d.settings;
+    let (heading, label, value, steps) = match set {
+        Set::Device => (Some("This computer"), "Name".to_string(), d.device.clone(), false),
+        Set::Person => (None, "Your name".into(), d.person.clone(), false),
+        Set::Network => (None, "Connections".into(), network_name(&s.network), false),
+        Set::Remote => {
+            let value = match &app.remote {
+                Ok(Some(true)) => "On for new sessions".to_string(),
+                Ok(Some(false)) => "Off".into(),
+                Ok(None) => "As Claude Code decides".into(),
+                Err(error) => error.clone(),
+            };
+            (None, "Remote Control".into(), value, false)
+        }
+        Set::Limits => {
+            let value = match &app.limits {
+                Ok(on) => if *on { "Shown on the Usage page" } else { "Not shown" }.to_string(),
+                Err(error) => error.clone(),
+            };
+            (None, "Plan limits".into(), value, false)
+        }
+        Set::AccountSwitch => (None, "Account switch".into(), crate::switch::mode_name(&s.account_switch), false),
+        Set::AccountSpares => {
+            let value = if s.account_spares.is_empty() { "Every other Claude account".into() } else { s.account_spares.clone() };
+            (None, "Spare accounts".into(), value, false)
+        }
+        Set::Room(name) => {
+            let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
+            let first = d.rooms.first().is_some_and(|(n, _)| n == name);
+            let mut own = String::new();
+            for (_, _, account) in d.room_settings.iter().filter(|(r, key, _)| r == name && key == "account") {
+                own = format!(", {}", providers::label(account));
+            }
+            if d.room_settings.iter().any(|(r, key, _)| r == name && key == "account-switch") {
+                own.push_str(", own account switch");
+            }
+            if d.room_settings.iter().any(|(r, key, _)| r == name && key != "account" && key != "account-switch") {
+                own.push_str(", own lock settings");
+            }
+            let path = middle(&path, width.saturating_sub(VALUE + own.width() + 2));
+            (first.then_some("Rooms"), format!("#{name}"), format!("{path}{own}"), false)
+        }
+        Set::AddRoom => (d.rooms.is_empty().then_some("Rooms"), "Link a project folder".into(), String::new(), false),
+        Set::Level => (Some("Agents"), "New sessions start as".into(), s.level.name().into(), true),
+        Set::Locks => (None, "File locks".into(), locks_name(&s.locks).into(), true),
+        Set::LockMinutes => (None, "Locked after an edit".into(), format!("{} min", s.lock_minutes), true),
+        Set::LockScope => (None, "Locks count".into(), scope_name(&s.lock_scope).into(), true),
+        Set::Quiet => {
+            let left = minutes_left(s.quiet_until);
+            (Some("Messages"), "Quiet mode".into(), if left > 0 { format!("{left} min left") } else { "Off".into() }, true)
+        }
+        Set::Receipts => (None, "Say when I read them".into(), if s.receipts { "Yes" } else { "No" }.into(), true),
+        Set::KeepDays => (None, "Keep them for".into(), days(&s.keep_days.to_string()), true),
+        Set::Forget => (None, "Delete messages".into(), String::new(), false),
+        Set::Coauthor => (Some("Co-authors in commits"), "Who is named".into(), coauthor_name(&s.coauthor).into(), true),
+        Set::CoauthorHours => (None, "Help counts for".into(), format!("{} h", s.coauthor_hours), true),
+        Set::Me => (None, "Others name me as".into(), me_name(s), false),
+        Set::Credit(computer) => {
+            let c = d.credits.iter().find(|c| c.computer == *computer)?;
+            let state = if c.allowed { "named" } else { "not named" };
+            (None, format!("{} on {computer}", c.credit.name), format!("{state}, as {}", c.credit.email), true)
+        }
+    };
+    Some(Setting { heading, label, value, steps })
+}
+
+/// What a setting means.
+pub(crate) fn about_setting(set: &Set) -> &'static str {
+    match set {
+        Set::Device => "Part of each address, such as api@laptop.",
+        Set::Person => "Shown to people you pair with.",
+        Set::Network => {
+            "Public servers help two computers find each other. They cannot read messages, but see addresses and times."
+        }
+        Set::Remote => {
+            "Follow and steer new Claude Code sessions from claude.ai/code and the Claude app. It is Claude Code’s own setting."
+        }
+        Set::Limits => "How much of your Claude plan is used. Kinwire gets it as the status line of Claude Code.",
+        Set::AccountSwitch => {
+            "Off until you turn it on. Then kinwire open can use another account when a limit is hit, near, or at a custom amount."
+        }
+        Set::AccountSpares => {
+            "Accounts that may be used instead, also of other agents. Empty means every other Claude account here."
+        }
+        Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
+        Set::AddRoom => "A room is one project folder that you can share with other people.",
+        Set::Level => {
+            "Leads decide how shared work is split, and can take over file locks. One session’s level is set on the overview."
+        }
+        Set::Locks => "Automatic: a file is locked for the others while an agent edits it. Their locks stop edits here as well.",
+        Set::LockMinutes => "Counts from the last edit. Agents can also lock files by name for longer.",
+        Set::LockScope => {
+            "Per git branch: agents on different branches can edit the same file. It needs this setting on both computers."
+        }
+        Set::Quiet => "Messages wait and come together when it ends. Urgent ones from people and leads get through.",
+        Set::Receipts => "Senders see when their message was read here, by an agent or by you.",
+        Set::KeepDays => "Older messages are deleted from this computer by themselves.",
+        Set::Forget => "For good, and only on this computer.",
+        Set::Coauthor => "Adds Co-authored-by lines, which GitHub shows. Only people you agree to are ever named.",
+        Set::CoauthorHours => "Someone helped when their agent wrote to the session that makes the commit.",
+        Set::Me => "What you share so that others can name you.",
+        Set::Credit(_) => "Agree only if the name and address are really theirs. A change on their side asks you again.",
+    }
+}
+
 fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let [top, _, about] = Layout::vertical([Constraint::Min(4), Constraint::Length(1), Constraint::Length(2)]).areas(area);
-    let s = &d.settings;
     let chosen = app.selected();
     let width = area.width as usize;
     let mut items: Vec<Item> = Vec::new();
     for row in app.rows() {
         let Row::Set(set) = &row else { continue };
-        let (heading, label, value, steps) = match set {
-            Set::Device => (Some("This computer"), "Name".to_string(), d.device.clone(), false),
-            Set::Person => (None, "Your name".into(), d.person.clone(), false),
-            Set::Network => (None, "Connections".into(), network_name(&s.network), false),
-            Set::Remote => {
-                let value = match &app.remote {
-                    Ok(Some(true)) => "On for new sessions".to_string(),
-                    Ok(Some(false)) => "Off".into(),
-                    Ok(None) => "As Claude Code decides".into(),
-                    Err(error) => error.clone(),
-                };
-                (None, "Remote Control".into(), value, false)
-            }
-            Set::Limits => {
-                let value = match &app.limits {
-                    Ok(on) => if *on { "Shown on the Usage page" } else { "Not shown" }.to_string(),
-                    Err(error) => error.clone(),
-                };
-                (None, "Plan limits".into(), value, false)
-            }
-            Set::AccountSwitch => (None, "Account switch".into(), crate::switch::mode_name(&s.account_switch), false),
-            Set::AccountSpares => {
-                let value =
-                    if s.account_spares.is_empty() { "Every other Claude account".into() } else { s.account_spares.clone() };
-                (None, "Spare accounts".into(), value, false)
-            }
-            Set::Room(name) => {
-                let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
-                let first = d.rooms.first().is_some_and(|(n, _)| n == name);
-                let mut own = String::new();
-                for (_, _, account) in d.room_settings.iter().filter(|(r, key, _)| r == name && key == "account") {
-                    own = format!(", {}", providers::label(account));
-                }
-                if d.room_settings.iter().any(|(r, key, _)| r == name && key == "account-switch") {
-                    own.push_str(", own account switch");
-                }
-                if d.room_settings.iter().any(|(r, key, _)| r == name && key != "account" && key != "account-switch") {
-                    own.push_str(", own lock settings");
-                }
-                let path = middle(&path, width.saturating_sub(VALUE + own.width() + 2));
-                (first.then_some("Rooms"), format!("#{name}"), format!("{path}{own}"), false)
-            }
-            Set::AddRoom => (d.rooms.is_empty().then_some("Rooms"), "Link a project folder".into(), String::new(), false),
-            Set::Level => (Some("Agents"), "New sessions start as".into(), s.level.name().into(), true),
-            Set::Locks => (None, "File locks".into(), locks_name(&s.locks).into(), true),
-            Set::LockMinutes => (None, "Locked after an edit".into(), format!("{} min", s.lock_minutes), true),
-            Set::LockScope => (None, "Locks count".into(), scope_name(&s.lock_scope).into(), true),
-            Set::Quiet => {
-                let left = minutes_left(s.quiet_until);
-                (Some("Messages"), "Quiet mode".into(), if left > 0 { format!("{left} min left") } else { "Off".into() }, true)
-            }
-            Set::Receipts => (None, "Say when I read them".into(), if s.receipts { "Yes" } else { "No" }.into(), true),
-            Set::KeepDays => (None, "Keep them for".into(), days(&s.keep_days.to_string()), true),
-            Set::Forget => (None, "Delete messages".into(), String::new(), false),
-            Set::Coauthor => (Some("Co-authors in commits"), "Who is named".into(), coauthor_name(&s.coauthor).into(), true),
-            Set::CoauthorHours => (None, "Help counts for".into(), format!("{} h", s.coauthor_hours), true),
-            Set::Me => (None, "Others name me as".into(), me_name(s), false),
-            Set::Credit(computer) => {
-                let Some(c) = d.credits.iter().find(|c| c.computer == *computer) else { continue };
-                let state = if c.allowed { "named" } else { "not named" };
-                (None, format!("{} on {computer}", c.credit.name), format!("{state}, as {}", c.credit.email), true)
-            }
-        };
+        let Some(Setting { heading, label, value, steps }) = setting(app, d, set, width) else { continue };
         if let Some(heading) = heading {
             if !items.is_empty() {
                 items.push(Item::gap());
@@ -1188,43 +1291,7 @@ fn settings(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Re
     }
     list(items, chosen, look, frame, top);
     let text = match chosen {
-        Some(Row::Set(set)) => match set {
-            Set::Device => "Part of each address, such as api@laptop.",
-            Set::Person => "Shown to people you pair with.",
-            Set::Network => {
-                "Public servers help two computers find each other. They cannot read messages, but see addresses and times."
-            }
-            Set::Remote => {
-                "Follow and steer new Claude Code sessions from claude.ai/code and the Claude app. It is Claude Code’s own setting."
-            }
-            Set::Limits => "How much of your Claude plan is used. Kinwire gets it as the status line of Claude Code.",
-            Set::AccountSwitch => {
-                "Off until you turn it on. Then kinwire open can use another account when a limit is hit, near, or at a custom amount."
-            }
-            Set::AccountSpares => {
-                "Accounts that may be used instead, also of other agents. Empty means every other Claude account here."
-            }
-            Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
-            Set::AddRoom => "A room is one project folder that you can share with other people.",
-            Set::Level => {
-                "Leads decide how shared work is split, and can take over file locks. One session’s level is set on the overview."
-            }
-            Set::Locks => {
-                "Automatic: a file is locked for the others while an agent edits it. Their locks stop edits here as well."
-            }
-            Set::LockMinutes => "Counts from the last edit. Agents can also lock files by name for longer.",
-            Set::LockScope => {
-                "Per git branch: agents on different branches can edit the same file. It needs this setting on both computers."
-            }
-            Set::Quiet => "Messages wait and come together when it ends. Urgent ones from people and leads get through.",
-            Set::Receipts => "Senders see when their message was read here, by an agent or by you.",
-            Set::KeepDays => "Older messages are deleted from this computer by themselves.",
-            Set::Forget => "For good, and only on this computer.",
-            Set::Coauthor => "Adds Co-authored-by lines, which GitHub shows. Only people you agree to are ever named.",
-            Set::CoauthorHours => "Someone helped when their agent wrote to the session that makes the commit.",
-            Set::Me => "What you share so that others can name you.",
-            Set::Credit(_) => "Agree only if the name and address are really theirs. A change on their side asks you again.",
-        },
+        Some(Row::Set(set)) => about_setting(set),
         _ => "",
     };
     let lines: Vec<Line> = wrap(text, width.min(100)).into_iter().map(|l| Line::from(quiet(l))).collect();

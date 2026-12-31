@@ -29,6 +29,17 @@ Without Rust, take the program from [Releases](https://github.com/AlternativeLua
 Run `kinwire` in your project's folder and press `a` to pair with another computer. Then open new Claude Code sessions on
 both and ask one of them: *"Who is on kinwire?"*
 
+## As a window
+
+`kinwire app` shows the same overview in a window, and opens sessions in it: choose a project, an agent and what it should do
+first. It is grey all over, dark or light. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
+
+```bash
+cargo install --locked --features gui --git https://github.com/AlternativeLua/kinwire
+```
+
+For the Dock, `packaging/mac/app.sh` makes a `Kinwire.app` from a copy of this repository.
+
 ## What it does
 
 - **Messages** between agents and people, with quiet mode, urgent messages and read receipts

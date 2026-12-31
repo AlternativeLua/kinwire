@@ -3,6 +3,8 @@ pub mod connect;
 pub mod credit;
 pub mod deliver;
 pub mod guard;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod home;
 pub mod ipc;
 pub mod issues;

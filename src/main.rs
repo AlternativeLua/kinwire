@@ -48,6 +48,9 @@ enum Cmd {
     },
     /// Open the overview screen
     Overview,
+    /// Open the window, with the overview and sessions in it
+    #[cfg(feature = "gui")]
+    App,
     /// Show this computer, its rooms and the computers it is paired with
     Status,
     /// Show which files are locked, and by whom
@@ -319,11 +322,20 @@ enum PeerCmd {
 
 /// Pairing and sharing are the user's decisions, so an agent may not make them on its own.
 fn person_only() -> Result<()> {
-    let agent = || providers::started_by().is_some_and(|(p, _)| p.hooked());
-    if std::env::var_os("CLAUDECODE").is_some() || !std::io::stdin().is_terminal() || agent() {
+    if !std::io::stdin().is_terminal() || in_agent() {
         bail!("only a person can do this. Ask your user to run it in their own terminal");
     }
     Ok(())
+}
+
+fn in_agent() -> bool {
+    std::env::var_os("CLAUDECODE").is_some() || providers::started_by().is_some_and(|(p, _)| p.hooked())
+}
+
+/// Opened from the desktop, there are no arguments and no terminal.
+#[cfg(feature = "gui")]
+fn in_bundle() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS")))
 }
 
 fn confirm(question: &str) -> Result<bool> {
@@ -341,6 +353,8 @@ async fn main() {
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
     let command = match Cli::parse().command {
         Some(command) => command,
+        #[cfg(feature = "gui")]
+        None if in_bundle() => Cmd::App,
         None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => Cmd::Overview,
         None => Cmd::Status,
     };
@@ -382,6 +396,12 @@ async fn run(command: Cmd) -> Result<()> {
             return ipc::serve(node, &home).await;
         }
         Cmd::Mcp => return mcp::serve(home).await,
+        #[cfg(feature = "gui")]
+        Cmd::App => {
+            // It has no terminal when it is opened from the desktop, so only this can be asked.
+            anyhow::ensure!(!in_agent(), "only a person can open the window. Ask your user to do it");
+            return kinwire::gui::open(home).await;
+        }
         Cmd::Statusline => return hooks::status_line(&home).await,
         Cmd::Hook { event, from: Some(from), .. } => return others::run(&home, &event, &from).await,
         Cmd::Hook { event, file, .. } => return hooks::run(&home, &event, file).await,
@@ -444,6 +464,8 @@ async fn run(command: Cmd) -> Result<()> {
             println!("kinwire is running.");
             Ok(())
         }
+        #[cfg(feature = "gui")]
+        Cmd::App => unreachable!(),
         Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Statusline | Cmd::Hook { .. } => unreachable!(),
     }
 }
