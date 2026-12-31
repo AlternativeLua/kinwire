@@ -31,6 +31,7 @@ enum Does {
     Terminal(u64),
     Page(Tab),
     New(Option<PathBuf>),
+    Agent(String),
     Changes,
     Drawer,
 }
@@ -127,7 +128,12 @@ impl Shell {
         does.extend(rooms.map(|(name, path)| {
             hit(&format!("New session in {name}"), super::start::short(&path), IconName::Folder, Does::New(Some(path)))
         }));
-        does.extend(super::PAGES.map(|(tab, icon)| hit(tab.name(), "Page".into(), icon, Does::Page(tab))));
+        does.extend(super::PAGES.map(|(tab, icon)| hit(tab.name(), String::new(), icon, Does::Page(tab))));
+        for a in self.brain.data.iter().flat_map(|d| &d.agents) {
+            let room = a.agent.room.as_ref().map(|r| format!(", in {r}")).unwrap_or_default();
+            let about = format!("{}{room}", crate::tui::view::state_word(&a.agent.status.state));
+            does.push(hit(&format!("Write to {}", a.address), about, IconName::PenLine, Does::Agent(a.address.clone())));
+        }
         out.extend(does.into_iter().filter(|h| has_all(&format!("{} {}", h.label, h.about), &words)));
         // What was only said comes last, as a name is what one mostly looks for.
         if !words.is_empty() {
@@ -166,6 +172,7 @@ impl Shell {
                     self.set_project(folder, cx);
                 }
             }
+            Does::Agent(address) => self.go_to_agent(&address, window, cx),
             Does::Changes => self.toggle_changes(cx),
             Does::Drawer => self.toggle_drawer(window, cx),
         }

@@ -3,7 +3,7 @@
 use super::layers::small_icon;
 use super::parts::{self, Mark};
 use super::talk::git::{self, Commit, Done};
-use super::{Front, Place, Shell, theme};
+use super::{Front, Place, Shell, reach, theme};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -60,10 +60,11 @@ impl Shell {
         let found = cx.background_spawn(async move { git::uncommitted(&place).map_err(|error| format!("{error:#}")) });
         cx.spawn(async move |this, cx| {
             let changes = found.await;
-            let _ = this.update(cx, |this, cx| {
+            reach(&this, cx, |this, _, cx| {
                 this.chats.uncommitted.insert(folder, changes);
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -92,7 +93,7 @@ impl Shell {
         });
         cx.spawn_in(window, async move |this, cx| {
             let found = found.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            reach(&this, cx, |this, window, cx| {
                 let (all, own, branch) = match found {
                     Ok(found) => found,
                     Err(error) => {
@@ -120,7 +121,8 @@ impl Shell {
                     Committing { folder, files, message, branch, made: false, push: false, review: false, busy: false, problem };
                 this.front = Some(Front::Commit(committing));
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -138,7 +140,7 @@ impl Shell {
         let done = cx.background_spawn(async move { git::commit(&what) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
-            let _ = this.update(cx, |this, cx| {
+            reach(&this, cx, |this, _, cx| {
                 match done {
                     Ok(Done { problem: Some(problem), .. }) => match &mut this.front {
                         Some(Front::Commit(c)) => (c.busy, c.made, c.problem) = (false, true, problem),
@@ -158,7 +160,8 @@ impl Shell {
                 }
                 this.look_at_changes(cx);
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
         cx.notify();

@@ -4,7 +4,7 @@ mod keys;
 mod paint;
 pub mod pty;
 
-use super::theme;
+use super::{reach, theme};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point as Place, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -127,26 +127,28 @@ impl Terminal {
             let started = cx.background_spawn(async move { Pty::start(&launch, grid) }).await;
             let mut events = match started {
                 Ok((pty, events)) => {
-                    let kept = this.update(cx, |this, cx| {
+                    let kept = reach(&this, cx, |this, _, cx| {
                         this.pty = Some(pty);
                         cx.notify();
-                    });
-                    if kept.is_err() {
+                    })
+                    .await;
+                    if kept.is_none() {
                         return;
                     }
                     events
                 }
                 Err(error) => {
                     let problem = Some(format!("{error:#}"));
-                    let _ = this.update(cx, |this, cx| {
+                    reach(&this, cx, |this, _, cx| {
                         this.ended = true;
                         cx.emit(Told::Ended { failed: true, problem });
-                    });
+                    })
+                    .await;
                     return;
                 }
             };
             while let Some(event) = events.recv().await {
-                let done = this.update(cx, |this, cx| match event {
+                let done = reach(&this, cx, |this, _, cx| match event {
                     pty::Event::Output => cx.notify(),
                     pty::Event::Title(title) => cx.emit(Told::Title(title)),
                     pty::Event::Bell => cx.emit(Told::Bell),
@@ -156,8 +158,9 @@ impl Terminal {
                         cx.emit(Told::Ended { failed, problem: None });
                         cx.notify();
                     }
-                });
-                if done.is_err() {
+                })
+                .await;
+                if done.is_none() {
                     break;
                 }
             }

@@ -3,21 +3,17 @@
 use super::parts::{self, Mark};
 use super::{Front, Shell, motion, signs, theme};
 use crate::providers;
-use crate::tui::view::{self, Setting};
-use crate::tui::{Choice, Layer, Row};
+use crate::tui::view;
+use crate::tui::{Choice, Layer};
 use crate::wire::now;
 use gpui_kit::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     assets::IconName,
-    component::{
-        Icon, Sizable as _, StyledExt as _,
-        checkbox::Checkbox,
-        input::{Input, Textarea},
-    },
+    component::{Icon, StyledExt as _, input::Input},
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, relative,
 };
 use ratatui::crossterm::event::KeyCode;
 
@@ -40,7 +36,37 @@ struct Card {
 }
 
 impl Shell {
-    pub(super) fn front_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn front_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if let Some(Front::Settings(sheet)) = &self.front {
+            let sheet = self.settings_sheet(sheet, window, cx);
+            let sheet = motion::drop_in(div().child(sheet), "settings-come");
+            // It steps back in its turn, for what was opened from it.
+            let back = if self.layer().is_some() { super::BACK } else { 1.0 };
+            let sheet = motion::follow(div().child(sheet), "settings-back", back, None, |sheet, t| sheet.opacity(t));
+            out.push(self.in_front("settings-ground", sheet, |ground| ground.items_center(), cx));
+        }
+        out.extend(self.dialog(window, cx));
+        out
+    }
+
+    /// Takes the whole window, and closes what is on it when one presses beside that.
+    fn in_front(
+        &self,
+        id: &'static str,
+        what: impl IntoElement,
+        place: fn(Stateful<Div>) -> Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ground = div().id(id).absolute().inset_0().occlude().flex().justify_center();
+        let ground = place(ground)
+            // Only what begins here: marking text can end beside the dialog.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.back(window, cx)))
+            .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(what));
+        motion::fade(ground, SharedString::from(format!("{id}-comes"))).into_any_element()
+    }
+
+    fn dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = match &self.front {
             Some(Front::Close(id)) => {
                 let id = *id;
@@ -87,7 +113,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx)));
                 self.sure(&title, "Kinwire itself goes on in the background, with its messages and locks.", quit, cx)
             }
-            None => {
+            None | Some(Front::Settings(_)) => {
                 let layer = self.layer()?.clone();
                 self.card(&layer, cx)
             }
@@ -129,23 +155,11 @@ impl Shell {
                 false => panel.child(head).child(body),
             })
             .test_support();
-        // Comes in once for each dialog, and what lies behind it stays dark from one to the next.
+        // Comes in once for each dialog, and what lies behind it stays back from one to the next.
         let shown = SharedString::from(format!("dialog-{}", self.brain.layers.len()));
         let panel = motion::drop_in(div().child(panel), shown);
-        let ground = div()
-            .id("behind-dialog")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(high * 0.09)
-            .bg(theme::behind())
-            // Only what begins here: marking text can end beside the dialog.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.back(window, cx)))
-            .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel));
-        Some(motion::fade(ground, "dialog-comes").into_any_element())
+        let place = |ground: Stateful<Div>| ground.items_start().pt(relative(0.09));
+        Some(self.in_front("behind-dialog", panel, place, cx))
     }
 
     fn sure(&self, title: &str, text: &str, yes: impl IntoElement, cx: &mut Context<Self>) -> Card {
@@ -206,7 +220,10 @@ impl Shell {
         };
         let quiet = |text: String| div().text_color(theme::muted()).children(words(text)).into_any_element();
         match layer {
-            Layer::Session | Layer::Help => Card { title: String::new(), body: Vec::new(), wide: 480.0 },
+            // Messages have a place of their own, and are never read or written in front of others.
+            Layer::Session | Layer::Help | Layer::Write { .. } | Layer::Reading { .. } => {
+                Card { title: String::new(), body: Vec::new(), wide: 480.0 }
+            }
             Layer::Note { title, text } => {
                 Card { title: title.clone(), body: vec![quiet(text.clone()), done("Close", cx)], wide: 480.0 }
             }
@@ -293,48 +310,6 @@ impl Shell {
                 body.extend(self.outcome(problem).map(|o| div().pt_3().child(o).into_any_element()));
                 body.push(div().flex().justify_end().pt_6().child(send("Continue", cx)).into_any_element());
                 Card { title: title.to_string(), body, wide: 480.0 }
-            }
-            Layer::Write { shown, urgent, problem, .. } => {
-                let mut body = Vec::new();
-                let area = self.fields.as_ref().and_then(|f| f.text.as_ref());
-                body.extend(area.map(|a| Textarea::new(a).aria_label("Message").into_any_element()));
-                body.extend(self.outcome(problem).map(|o| div().pt_3().child(o).into_any_element()));
-                let tick = Checkbox::new("urgent").small().checked(*urgent).label("Urgent, gets through quiet mode");
-                let tick = tick.on_click(cx.listener(|this, on: &bool, _, cx| {
-                    if let Some(Layer::Write { urgent, sent: None, .. }) = this.brain.layers.last_mut() {
-                        *urgent = *on;
-                    }
-                    cx.notify();
-                }));
-                let foot =
-                    div().flex().items_center().justify_between().pt_4().child(tick).child(send("Send", cx).icon(IconName::Send));
-                body.push(foot.into_any_element());
-                Card { title: format!("To {shown}"), body, wide: 560.0 }
-            }
-            Layer::Reading { letter: l, .. } => {
-                let time = match view::ago(l.sent_at).as_str() {
-                    "now" => "Just now".to_string(),
-                    time => format!("{time} ago"),
-                };
-                let place = l.room.as_ref().map(|r| format!(", in #{r}")).unwrap_or_default();
-                let person = l.person.as_ref().filter(|_| l.human.is_none()).map(|p| format!(", from {p}")).unwrap_or_default();
-                let sign = view::letter_state(l).map(|(sign, words)| parts::state(sign.into(), words));
-                let head = parts::muted(format!("{time}{place}{person}"));
-                let head = div().flex().items_center().gap_3().pb_3().child(head).children(sign);
-                let mut body = vec![head.into_any_element()];
-                if !l.note.is_empty() && crate::node::held_until(l).is_none() {
-                    body.push(div().pb_3().child(quiet(l.note.clone())).into_any_element());
-                }
-                body.push(div().flex().flex_col().children(words(l.text.replace('\t', "    "))).into_any_element());
-                let delete = parts::text_button("delete", "Delete…")
-                    .icon(IconName::Trash)
-                    .on_click(cx.listener(|this, _, window, cx| this.press(KeyCode::Char('d'), window, cx)));
-                let reply = parts::primary_button("reply", "Reply")
-                    .icon(IconName::PenLine)
-                    .on_click(cx.listener(|this, _, window, cx| this.press(KeyCode::Char('r'), window, cx)));
-                body.push(div().flex().justify_end().gap_2().pt_6().child(delete).child(reply).into_any_element());
-                let title = self.brain.data.as_ref().map_or_else(|| l.from.clone(), |d| view::who(d, l));
-                Card { title, body, wide: 640.0 }
             }
         }
     }
@@ -438,12 +413,6 @@ impl Shell {
             .children(runs)
             .children(say)
             .children(hush)
-    }
-
-    /// A setting that is opened in a dialog, or changed in its row.
-    pub(super) fn setting_of(&self, row: &Row) -> Option<Setting> {
-        let (Some(d), Row::Set(set)) = (&self.brain.data, row) else { return None };
-        view::setting(&self.brain, d, set, 200)
     }
 }
 

@@ -17,6 +17,8 @@ pub struct Last {
     pub folder: Option<PathBuf>,
     pub options: Options,
     pub worktree: bool,
+    /// What is folded in the sidebar.
+    pub folded: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]

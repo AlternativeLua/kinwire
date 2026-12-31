@@ -35,11 +35,13 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 portable-pty = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"], optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSImage", "NSResponder", "NSWorkspace"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"], optional = true }
 
 [features]
 # The window: `kinwire app`. Off by default, as it brings a lot that the command line does not need.
-gui = ["dep:alacritty_terminal", "dep:gpui-kit", "dep:objc2-app-kit", "dep:portable-pty"]
+gui = ["dep:alacritty_terminal", "dep:gpui-kit", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:portable-pty"]
 # Draws that window with made-up content into pictures, for tests and for looking at it.
 gui-preview = ["gui", "gpui-kit/test-support", "dep:gpui_platform", "dep:image"]
 

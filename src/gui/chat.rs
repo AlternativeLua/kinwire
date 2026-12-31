@@ -12,7 +12,7 @@ use super::talk::{claude, title_of};
 use super::talk::{claude::Claude, codex::Codex, git};
 use super::terminal::pty::{Launch, NOT_PASSED_ON};
 use super::terminal::{Terminal, Told};
-use super::{Front, Place, Shell, motion};
+use super::{Front, Place, Shell, motion, reach};
 use crate::home::Home;
 use crate::ipc::{self, Request};
 use crate::node::Opening;
@@ -24,7 +24,7 @@ use gpui_kit::{
     component::input::{InputEvent, InputState, TextareaState},
     px,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,6 +43,8 @@ pub struct Engine {
     pub news: UnboundedSender<Heard>,
     /// They are told to end when the person quits, and get a moment for it.
     pub finishing: Arc<Mutex<JoinSet<()>>>,
+    /// Whether new sessions can be followed from the Claude app.
+    pub remote: bool,
     /// Instead of any agent, for trying the window.
     pub stand_in: Option<PathBuf>,
 }
@@ -244,6 +246,8 @@ pub struct Chats {
     /// The files of a project, for whoever writes about one.
     pub files: HashMap<PathBuf, Arc<Vec<String>>>,
     pub suggest: Option<Suggest>,
+    /// Messages to other agents that were begun, by whom they are for.
+    pub notes: HashMap<String, Words>,
     /// What is not committed, by where it was looked at.
     pub uncommitted: HashMap<PathBuf, Result<Vec<Change>, String>>,
     /// Which of the two the panel shows.
@@ -259,7 +263,8 @@ pub struct Chats {
     pub shown: Shown,
     /// Whether what a conversation changed is shown beside it.
     pub changes: bool,
-    pub settled: bool,
+    /// What the person folded in the sidebar, and which long lists they opened.
+    pub folded: BTreeSet<String>,
 }
 
 impl Chats {
@@ -281,6 +286,7 @@ impl Chats {
             commands: HashMap::new(),
             files: HashMap::new(),
             suggest: None,
+            notes: HashMap::new(),
             uncommitted: HashMap::new(),
             all_changes: false,
             drawers: HashSet::new(),
@@ -291,7 +297,7 @@ impl Chats {
             composer: None,
             shown: Shown::default(),
             changes: false,
-            settled: false,
+            folded: last.folded,
         }
     }
 
@@ -325,6 +331,16 @@ impl Shell {
         }
     }
 
+    /// Remembers what was chosen, for the next session and the next time the window opens.
+    pub(super) fn keep_last(&mut self) {
+        let draft = &self.chats.draft;
+        let (folder, options, worktree) = (draft.folder.clone(), draft.options.clone(), draft.worktree);
+        let last = Last { folder, options, worktree, folded: self.chats.folded.clone() };
+        if let Err(error) = self.chats.store.set_last(&last) {
+            self.say(false, format!("What you chose was not kept: {error:#}"));
+        }
+    }
+
     fn save(&mut self, id: &str) {
         let Some(talk) = self.chats.talk(id) else { return };
         if let Err(error) = self.chats.store.save(&talk.thread) {
@@ -339,7 +355,7 @@ impl Shell {
     pub(super) fn hear(&mut self, mut news: UnboundedReceiver<Heard>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             while let Some((id, run, news)) = news.recv().await {
-                if this.update_in(cx, |this, _, cx| this.heard(&id, run, news, cx)).is_err() {
+                if reach(&this, cx, |this, _, cx| this.heard(&id, run, news, cx)).await.is_none() {
                     break;
                 }
             }
@@ -364,7 +380,7 @@ impl Shell {
             }
             return self.offer_again(cx);
         }
-        let looks = self.place == Place::Talk(id.into());
+        let looks = self.shows(&Place::Talk(id.into()));
         let Some(talk) = self.chats.talk_mut(id).filter(|t| t.run == run) else { return };
         let asked = talk.asks.len();
         let keep = matches!(news, News::Session(_) | News::Login(_) | News::Closed { .. });
@@ -384,11 +400,11 @@ impl Shell {
                 self.deliver(id, &words, cx);
             }
             if looks {
-                self.look_at_changes(cx);
+                self.on_each_side(|this| this.look_at_changes(cx));
             }
         }
         if looks {
-            self.draw_again();
+            self.on_each_side(Self::draw_again);
         }
         cx.notify();
     }
@@ -419,10 +435,11 @@ impl Shell {
         let found = cx.background_spawn(async move { git::files(&folder) });
         cx.spawn(async move |this, cx| {
             let files = Arc::new(found.await);
-            let _ = this.update(cx, |this, cx| {
+            reach(&this, cx, |this, _, cx| {
                 this.chats.files.insert(place, files);
                 this.offer_again(cx);
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -440,11 +457,15 @@ impl Shell {
         match self.place.clone() {
             Place::New => Some(&mut self.chats.draft.words),
             Place::Talk(id) => self.chats.talk_mut(&id).map(|t| &mut t.thread.draft),
+            Place::Agent(to) => Some(self.chats.notes.entry(to).or_default()),
             _ => None,
         }
     }
 
     fn offer(&mut self, text: &str, cursor: usize) {
+        if matches!(self.place, Place::Agent(_)) {
+            return;
+        }
         let login = match self.open_talk() {
             Some(talk) => talk.thread.login.clone(),
             None => self.draft_login().key(),
@@ -552,7 +573,7 @@ impl Shell {
         let answer = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.attach(paths, window, cx));
+            reach(&this, cx, |this, window, cx| this.attach(paths, window, cx)).await;
         })
         .detach();
     }
@@ -621,10 +642,11 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let branches = found.await;
-            let _ = this.update(cx, |this, cx| {
+            reach(&this, cx, |this, _, cx| {
                 this.chats.branches = branches;
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -642,6 +664,7 @@ impl Shell {
         self.chats.draft.folder = here.filter(|f| f.is_dir()).or(known).or(first);
         self.front = None;
         self.brain.layers.clear();
+        self.turn_to(&Place::New);
         self.place = Place::New;
         self.write_here(window, cx);
         self.look_at_branches(cx);
@@ -653,10 +676,11 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let logins = found.await;
-            let _ = this.update(cx, |this, cx| {
+            reach(&this, cx, |this, _, cx| {
                 this.chats.logins = Some(logins);
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
         cx.notify();
@@ -724,7 +748,10 @@ impl Shell {
     }
 
     pub(super) fn go_to_talk(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.place = Place::Talk(id.into());
+        let place = Place::Talk(id.into());
+        self.turn_to(&place);
+        self.place = place;
+        self.front = None;
         self.brain.layers.clear();
         if let Some(talk) = self.chats.talk_mut(id)
             && std::mem::take(&mut talk.thread.news)
@@ -741,30 +768,42 @@ impl Shell {
         let (of, text) = match &self.place {
             Place::New => ("new".to_string(), self.chats.draft.words.text.clone()),
             Place::Talk(id) => (id.clone(), self.chats.talk(id).map(|t| t.thread.draft.text.clone()).unwrap_or_default()),
+            Place::Agent(to) => (format!("to {to}"), self.chats.notes.get(to).map(|w| w.text.clone()).unwrap_or_default()),
             _ => return,
+        };
+        let hint = match &self.place {
+            Place::Agent(to) => {
+                let name = self.brain.data.as_ref().map_or(to.clone(), |d| crate::tui::view::name_of(d, to));
+                format!("Write to {name}")
+            }
+            _ => "Ask for anything".into(),
         };
         self.look_at_files(cx);
         self.chats.suggest = None;
         if self.chats.composer.as_ref().is_none_or(|c| c.of != of) {
             let area = cx.new(|cx| {
                 let area = TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true);
-                area.placeholder("Ask for anything").default_value(text)
+                area.placeholder(hint).default_value(text)
             });
-            let changes = cx.subscribe_in(&area, window, |this, area, event, window, cx| match event {
+            let whose = of.clone();
+            let changes = cx.subscribe_in(&area, window, move |this, area, event, window, cx| match event {
                 InputEvent::Change => {
                     let (text, cursor) = (area.read(cx).value().to_string(), area.read(cx).cursor());
-                    this.offer(&text, cursor);
-                    if let Some(words) = this.words() {
-                        words.text = text;
-                    }
+                    let here = this.chats.composer.as_ref().is_some_and(|c| c.of == whose);
+                    this.on_side(if here { this.left } else { !this.left }, |this| {
+                        this.offer(&text, cursor);
+                        if let Some(words) = this.words() {
+                            words.text = text;
+                        }
+                    });
                     cx.notify();
                 }
-                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                InputEvent::Blur => {
-                    if let Place::Talk(id) = this.place.clone() {
-                        this.save(&id);
-                    }
+                // With the keys one can come here from the other side.
+                InputEvent::Focus if this.chats.composer.as_ref().is_some_and(|c| c.of != whose) => {
+                    this.go_to_side(!this.left, window, cx);
                 }
+                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                InputEvent::Blur => this.save(&whose),
                 _ => {}
             });
             self.chats.composer = Some(Composer { of, area, _changes: changes });
@@ -783,6 +822,10 @@ impl Shell {
         self.chats.suggest = None;
         match self.place.clone() {
             Place::New => self.begin(window, cx),
+            Place::Agent(to) => {
+                self.send_letter(&to, window, cx);
+                self.empty_composer(window, cx);
+            }
             Place::Talk(id) => {
                 let Some(talk) = self.chats.talk_mut(&id) else { return };
                 if talk.thread.draft.is_empty() {
@@ -814,7 +857,6 @@ impl Shell {
         if draft.making {
             return;
         }
-        let last = Last { folder: Some(folder.clone()), options: draft.options.clone(), worktree: draft.worktree };
         if !converses(&login) {
             let with = draft.login.clone();
             let args = arguments(with.as_ref(), &[]);
@@ -824,9 +866,7 @@ impl Shell {
         if words.is_empty() {
             return;
         }
-        if let Err(error) = self.chats.store.set_last(&last) {
-            self.say(false, format!("What you chose was not kept: {error:#}"));
-        }
+        self.keep_last();
         let draft = &mut self.chats.draft;
         let mut options = draft.options.clone();
         if login.provider.is_local() {
@@ -844,14 +884,15 @@ impl Shell {
         let made = cx.background_spawn(async move { store::worktree(&folder, &name) });
         cx.spawn_in(window, async move |this, cx| {
             let made = made.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            reach(&this, cx, |this, window, cx| {
                 this.chats.draft.making = false;
                 match made {
                     Ok(tree) => this.begun(Thread { worktree: Some(tree), ..thread }, ask, &words, window, cx),
                     Err(error) => this.say(false, format!("The worktree could not be made: {error:#}")),
                 }
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
         cx.notify();
@@ -1019,7 +1060,7 @@ impl Shell {
         let answer = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
-            let _ = this.update_in(cx, |this, _, cx| this.set_project(paths.into_iter().next(), cx));
+            reach(&this, cx, |this, _, cx| this.set_project(paths.into_iter().next(), cx)).await;
         })
         .detach();
     }
@@ -1066,16 +1107,30 @@ impl Shell {
             });
             cx.spawn(async move |this, cx| {
                 if let Err(tree) = removed.await {
-                    let _ = this.update(cx, |this, cx| {
+                    reach(&this, cx, |this, _, cx| {
                         this.say(true, format!("Its worktree stays, as there is work in it: {}", tree.path.display()));
                         cx.notify();
-                    });
+                    })
+                    .await;
                 }
             })
             .detach();
         }
-        if self.place == Place::Talk(id.into()) {
+        if self.leave(&Place::Talk(id.into()), window, cx) {
             self.new_session(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the open conversation can be followed from the Claude app, from now on.
+    pub(super) fn follow_talk(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        let Some(talk) = self.chats.talk_mut(id) else { return };
+        match &talk.orders {
+            Some(orders) => drop(orders.send(Order::Remote(on))),
+            None => self.say(false, "It is asleep. Write to it first, and it can be followed from then on".into()),
+        }
+        if let Some(talk) = self.chats.talk_mut(id).filter(|_| !on) {
+            talk.remote = None;
         }
         cx.notify();
     }
@@ -1107,9 +1162,8 @@ impl Shell {
                 talk.heard(News::Closed { problem: Some("You quit while it was at work".into()) });
             }
             talk.orders = None;
-            if changed || self.place == Place::Talk(talk.thread.id.clone()) {
-                let _ = self.chats.store.save(&talk.thread);
-            }
+            // What was only written, and never sent, is there again the next time.
+            let _ = self.chats.store.save(&talk.thread);
         }
     }
 
@@ -1173,7 +1227,9 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
         _ => {
             command.args(claude::arguments(&thread.options, thread.session.as_deref()));
             // As the agent names them, where the way to the project goes through a link.
-            Box::new(Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone())))
+            let talks = Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone()));
+            // A model on this computer has nothing to do with an account that could be followed from elsewhere.
+            Box::new(talks.with_remote(engine.remote && login.provider.is_claude() && !login.provider.is_local()))
         }
     };
     place(&mut command, &folder, path);

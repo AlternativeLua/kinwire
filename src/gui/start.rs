@@ -140,7 +140,7 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(parts::header(title, vec![close.into_any_element()]))
+            .child(parts::header(title, [close.into_any_element()].into_iter().chain(self.side_buttons(cx)).collect()))
             .child(match theme::is_glass() {
                 // Programs choose their own greys, which count on a calm ground.
                 true => {

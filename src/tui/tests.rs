@@ -35,7 +35,7 @@ fn agent(address: &str, room: &str, level: Level, says: &str) -> Seen {
         status: Default::default(),
         program: "claude".into(),
     };
-    Seen { steps: vec![], address: address.into(), person: None, agent }
+    Seen { steps: vec![], address: address.into(), person: None, agent, session: None }
 }
 
 fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str) -> Letter {

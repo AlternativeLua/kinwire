@@ -39,6 +39,20 @@ pub fn set_side(shown: bool) {
     SIDE.store(shown, Ordering::Relaxed);
 }
 
+static AT_CORNER: AtomicBool = AtomicBool::new(true);
+
+/// Whether what is drawn next is at the left edge of the window, once the sidebar is away.
+pub fn set_corner(there: bool) {
+    AT_CORNER.store(there, Ordering::Relaxed);
+}
+
+static AWAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether what is drawn next is the side the person is not in. Its title steps back then.
+pub fn set_away(away: bool) {
+    AWAY.store(away, Ordering::Relaxed);
+}
+
 /// How wide the sidebar is now.
 pub fn side() -> f32 {
     if side_shown() { SIDEBAR } else { 0.0 }
@@ -141,6 +155,7 @@ pub fn drags_window(strip: Div) -> Div {
 pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> impl IntoElement {
     // What can be pressed keeps the press, or the window would move with it.
     let actions = div().flex().flex_none().items_center().gap_1().occlude().children(actions);
+    let title = div().flex_1().min_w_0().truncate().text_size(px(15.0)).font_medium().child(title);
     let strip = drags_window(div())
         .flex()
         .flex_none()
@@ -149,10 +164,10 @@ pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> impl IntoEle
         .gap_4()
         .h(px(HEADER))
         .pr(px(EDGE - 6.0))
-        .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).font_medium().child(title))
+        .child(title.when(AWAY.load(Ordering::Relaxed), |title| title.text_color(theme::muted())))
         .child(actions);
     // It goes along with the sidebar, and leaves room for what stands at the corner of the window.
-    let away = if side_shown() { 0.0 } else { 1.0 };
+    let away = if side_shown() || !AT_CORNER.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
     motion::follow(strip, "header", away, None, |strip, away| strip.pl(px(EDGE + away * (CORNER + 32.0 - EDGE))))
 }
 

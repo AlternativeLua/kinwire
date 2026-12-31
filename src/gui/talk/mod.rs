@@ -271,6 +271,8 @@ pub enum News {
     Session(String),
     /// The account that was chosen for it.
     Login(String),
+    /// Where it can be followed from elsewhere, or that it no longer can.
+    Remote(Option<String>),
     Began,
     /// More of what it is writing.
     Text(String),
@@ -306,6 +308,8 @@ pub enum Order {
     Stop,
     Answer(Box<Ask>, Reply),
     Mode(Mode),
+    /// Whether it can be followed from the Claude app.
+    Remote(bool),
 }
 
 /// Translates one agent's own way to talk, a line of JSON at a time.
@@ -375,6 +379,8 @@ pub struct Talk {
     pub asks: Vec<Ask>,
     /// Messages for when the turn is over.
     pub queue: Vec<Words>,
+    /// Where it can be followed from elsewhere, while that is so.
+    pub remote: Option<String>,
     /// The person ended the turn, so that is no mistake.
     pub stopping: bool,
     pub orders: Option<tokio::sync::mpsc::UnboundedSender<Order>>,
@@ -477,7 +483,11 @@ impl Talk {
         // Another agent can wake it with a message, and then a turn begins that nobody here asked for.
         let works = matches!(news, News::Began | News::Text(_) | News::Said(_) | News::Step(_) | News::Ask(_));
         if works && !self.runs() {
-            let text = "Woken by a message from another agent".to_string();
+            let text = match self.remote {
+                Some(_) => "Someone wrote to it from elsewhere",
+                None => "Woken by a message from another agent",
+            };
+            let text = text.to_string();
             self.thread.items.push(Item::Note { text, bad: false });
             self.begin();
         }
@@ -493,6 +503,7 @@ impl Talk {
             }
             News::Session(id) => self.thread.session = Some(id),
             News::Login(login) => self.thread.login = login,
+            News::Remote(link) => self.remote = link,
             News::Text(more) => match items.last_mut().filter(|_| self.writes) {
                 Some(Item::Said { text }) => text.push_str(&more),
                 _ => {
@@ -540,6 +551,7 @@ impl Talk {
             }
             News::Closed { problem } => {
                 self.orders = None;
+                self.remote = None;
                 if runs {
                     let text = problem.unwrap_or_else(|| "The agent ended before it was done".into());
                     items.push(Item::Note { text, bad: true });

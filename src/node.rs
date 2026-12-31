@@ -193,6 +193,9 @@ pub struct Seen {
     pub person: Option<String>,
     /// `agent.level` is the say it has here, after what the person allowed its computer.
     pub agent: Agent,
+    /// What the agent itself calls this session, for those on this computer. Only for the overview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -920,6 +923,7 @@ impl Node {
                 address: format!("{}@{device}", s.name),
                 person: None,
                 agent: s.public(self.is_quiet(&s.id)),
+                session: None,
             })
             .collect();
         let (mut away, mut systems) = (Vec::new(), Vec::new());
@@ -941,6 +945,7 @@ impl Node {
                         address: format!("{}@{}", agent.name, peer.name),
                         person: (!peer.mine).then(|| peer.person.clone()),
                         agent: Agent { level: agent.level.min(trust), ..agent },
+                        session: None,
                     }));
                 }
                 _ => away.push(peer.name),
@@ -1904,6 +1909,7 @@ impl Node {
                 address: format!("{}@{device}", s.name),
                 person: None,
                 agent: s.public(self.is_quiet(&s.id)),
+                session: Some(s.id.clone()),
             })
             .collect();
         let peers = lock(&self.0.store).peers()?;
@@ -1915,6 +1921,7 @@ impl Node {
                 address: format!("{}@{}", agent.name, peer.name),
                 person: (!peer.mine).then(|| peer.person.clone()),
                 agent: Agent { level: agent.level.min(trust), ..agent },
+                session: None,
             }));
         }
         Ok(agents)

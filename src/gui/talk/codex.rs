@@ -233,7 +233,7 @@ impl Talks for Codex {
                 _ => Vec::new(),
             },
             // Counts from the next turn on, when it is started anew with it.
-            Order::Mode(_) => Vec::new(),
+            Order::Mode(_) | Order::Remote(_) => Vec::new(),
             Order::Answer(ask, reply) => {
                 let decision = match &reply {
                     Reply::Yes | Reply::Answers(_) => "accept",

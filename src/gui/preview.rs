@@ -50,7 +50,7 @@ fn agent(address: &str, room: &str, level: Level, program: &str, state: (&str, &
         program: program.into(),
         ..Agent::default()
     };
-    Seen { steps: steps.into(), address: address.into(), person: None, agent }
+    Seen { steps: steps.into(), address: address.into(), person: None, agent, session: None }
 }
 
 fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str, to_human: bool) -> Letter {
@@ -369,6 +369,7 @@ P='src/net/predict.rs'
 while read -r line; do case "$line" in
 *'"initialize"'*)
   say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}],"commands":[{"name":"compact","description":"Summarise what was said so far"},{"name":"code-review","description":"Look for mistakes in the changes"},{"name":"clear","description":"Begin with nothing in mind"}]}}}' ;;
+*'"remote_control"'*'true'*) say '{"type":"control_response","response":{"subtype":"success","response":{"session_url":"https://claude.ai/code/session_made_up"}}}' ;;
 *'"interrupt"'*) say '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
 *'"type":"user"'*)
   say '{"type":"system","subtype":"init","session_id":"s-1"}'
@@ -429,7 +430,7 @@ impl Preview {
         let tokio = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let (news, heard) = tokio::sync::mpsc::unbounded_channel();
         let (finishing, stand_in) = (Arc::default(), Some(talks));
-        let engine = Engine { home: None, tokio: tokio.handle().clone(), news, finishing, stand_in };
+        let engine = Engine { home: None, tokio: tokio.handle().clone(), news, finishing, remote: true, stand_in };
         let store = Store::at(folder.join("threads"));
         let game = project(&folder.join("game"))?;
         if !empty {
@@ -442,7 +443,7 @@ impl Preview {
             || -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> { gpui_platform::current_headless_renderer() },
         );
         cx.allow_parking();
-        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, glass };
+        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, glass, remote: true };
         cx.update(|cx| init(look, cx));
         let mut kept = None;
         let handle = cx.open_window(size(px(wide), px(high)), |window, cx| {
@@ -460,6 +461,7 @@ impl Preview {
                 shell.event(Event::Usage(if empty { Vec::new() } else { usage() }), window, cx);
                 shell.event(Event::Issues(issues()), window, cx);
                 shell.event(Event::Limits(Ok(!empty)), window, cx);
+                shell.go(crate::tui::Tab::Overview, window, cx);
             });
             kept = Some(shell.clone());
             let view: gpui_kit::AnyView = if desk { cx.new(|_| Desk(shell)).into() } else { shell.into() };
@@ -486,6 +488,17 @@ impl Preview {
     /// Every element that can be found, with what it says.
     pub fn ids(&mut self) -> Result<Vec<String>> {
         self.cx.update_window(self.window, |_, window, _| window.elements().iter().map(describe).collect())
+    }
+
+    /// The system holds the window, as it does while the person drags it, and work goes on all the while.
+    fn hold(&mut self, time: Duration) -> Result<()> {
+        self.cx.update_window(self.window, |_, _, cx| {
+            let until = Instant::now() + time;
+            while Instant::now() < until {
+                cx.background_executor().run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
     }
 
     /// Writes a file into the project, as somebody else would.
@@ -530,8 +543,14 @@ impl Preview {
     }
 
     /// One step, such as `click:page-Usage`, `type:hello`, `press:enter`, `read:api@studio` or `shot:name`.
-    /// With `early:` before it, only the beginning of what then moves is drawn.
+    /// With `early:` before it, only the beginning of what then moves is drawn. With `held:`, the system holds the window right
+    /// after it.
     pub fn step(&mut self, step: &str) -> Result<()> {
+        if let Some(step) = step.strip_prefix("held:") {
+            self.act(step)?;
+            self.hold(Duration::from_millis(400))?;
+            return self.settle();
+        }
         if let Some(step) = step.strip_prefix("early:") {
             self.act(step)?;
             for wait in [0, 45, 45] {

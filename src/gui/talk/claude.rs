@@ -39,11 +39,17 @@ pub fn only_asks() -> Vec<String> {
 pub struct Claude {
     place: PathBuf,
     count: u64,
+    remote: bool,
 }
 
 impl Claude {
     pub fn new(place: PathBuf) -> Self {
-        Self { place, count: 0 }
+        Self { place, count: 0, remote: false }
+    }
+
+    /// Shows the session in the Claude app as well, from where the person can go on with it.
+    pub fn with_remote(self, remote: bool) -> Self {
+        Self { remote, ..self }
     }
 
     fn control(&mut self, request: Value) -> Value {
@@ -189,7 +195,9 @@ pub fn picture(path: &std::path::Path) -> Option<&'static str> {
 
 impl Talks for Claude {
     fn hello(&mut self) -> Vec<Value> {
-        vec![self.control(json!({ "subtype": "initialize", "hooks": null }))]
+        let mut hello = vec![self.control(json!({ "subtype": "initialize", "hooks": null }))];
+        hello.extend(self.remote.then(|| self.order(Order::Remote(true))).into_iter().flatten());
+        hello
     }
 
     fn heard(&mut self, line: &Value) -> (Vec<News>, Vec<Value>) {
@@ -198,6 +206,11 @@ impl Talks for Claude {
         let news = match line["type"].as_str().unwrap_or_default() {
             "control_response" => {
                 let answer = &line["response"]["response"];
+                if let Some(link) = answer["session_url"].as_str() {
+                    // It is opened with a click, so it has to be what it says.
+                    let link = Some(link.to_string()).filter(|l| l.starts_with("https://claude.ai/"));
+                    return (vec![News::Remote(link)], Vec::new());
+                }
                 let (models, commands) = (models(answer), commands(answer));
                 let commands = (!commands.is_empty()).then_some(News::Commands(commands));
                 // The models last, as whoever only asks for them leaves then.
@@ -208,6 +221,7 @@ impl Talks for Claude {
                     let id = line["session_id"].as_str().unwrap_or_default().to_string();
                     vec![News::Session(id), News::Began]
                 }
+                "bridge_state" if matches!(line["state"].as_str(), Some("failed" | "disconnected")) => vec![News::Remote(None)],
                 "compact_boundary" => vec![News::Note { text: "What came before was summarised".into(), bad: false }],
                 _ => Vec::new(),
             },
@@ -283,6 +297,7 @@ impl Talks for Claude {
                 vec![json!({ "type": "user", "message": message, "parent_tool_use_id": null, "session_id": "" })]
             }
             Order::Stop => vec![self.control(json!({ "subtype": "interrupt" }))],
+            Order::Remote(on) => vec![self.control(json!({ "subtype": "remote_control", "enabled": on }))],
             Order::Mode(to) => vec![self.control(json!({ "subtype": "set_permission_mode", "mode": mode(to) }))],
             Order::Answer(ask, reply) => {
                 let input = &ask.raw["input"];

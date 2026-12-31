@@ -1,6 +1,6 @@
 //! How conversations look: their cards in the sidebar, the conversation itself, the place to write, and what was changed.
 
-use super::chat::{Chats, LOOKED, Row, looked_at};
+use super::chat::{LOOKED, Row, looked_at};
 use super::layers::small_icon;
 use super::parts::{self, Mark};
 use super::start::{converses, name_of, short};
@@ -20,7 +20,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         clipboard::Clipboard,
         input::Textarea,
-        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         text::TextView,
     },
     div, img, list,
@@ -92,133 +92,11 @@ impl Shell {
         self.room_of(folder).unwrap_or_else(|| name_of(folder))
     }
 
-    /// The cards of all conversations, and of the terminals that are open. The newest first, and what is settled below.
-    pub(super) fn cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut talks: Vec<&Talk> = self.chats.talks.iter().collect();
-        // Those that wait for the person come first.
-        talks.sort_by_key(|t| (t.asks.is_empty(), std::cmp::Reverse(t.thread.used)));
-        let (settled, open): (Vec<_>, Vec<_>) = talks.into_iter().partition(|t| t.thread.settled);
-        // Each comes once, when there is a new one or when those below are unfolded.
-        let come = |id: String, n: usize, card: AnyElement| {
-            let line = div().flex().flex_none().flex_col().child(card);
-            motion::come(line, SharedString::from(format!("come-{id}")), n).into_any_element()
-        };
-        let terminals = self.sessions.iter().enumerate();
-        let mut out: Vec<_> = terminals.map(|(n, s)| come(s.id.to_string(), n, self.terminal_card(s, cx))).collect();
-        out.extend(open.into_iter().enumerate().map(|(n, t)| come(t.thread.id.clone(), n, self.card_of(t, cx))));
-        if !settled.is_empty() {
-            let shown = self.chats.settled;
-            let head = parts::side_row(
-                "settled",
-                parts::lead(parts::chevron("settled-sign", shown)),
-                "Settled",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.chats.settled = !this.chats.settled;
-                    cx.notify();
-                }),
-            );
-            let head = head.tooltip(parts::tip("What you put aside. A new message brings it back"));
-            out.push(head.mt_2().child(parts::muted(settled.len().to_string())).test_support().into_any_element());
-            if shown {
-                // Not the same as above, or one that was just settled would not come here.
-                let name = |t: &Talk| format!("settled-{}", t.thread.id);
-                out.extend(settled.into_iter().enumerate().map(|(n, t)| come(name(t), n, self.card_of(t, cx))));
-            }
-        }
-        out
-    }
-
-    fn side_card(
-        id: SharedString,
-        chosen: bool,
-        (kind, project): (IconName, String),
-        right: AnyElement,
-        title: String,
-        branch: Option<String>,
-        icon: &'static str,
-    ) -> Stateful<Div> {
-        let small = |div: Div| div.text_size(px(12.0)).line_height(px(16.0));
-        let top = small(div()).flex().items_center().justify_between().gap_2();
-        let from = div().flex().items_center().gap_1().min_w_0().text_color(theme::muted());
-        let from = from.child(Icon::new(kind).size(px(12.0))).child(div().min_w_0().truncate().child(project));
-        let top = top.child(from).child(right);
-        let name = div().flex().items_center().gap_2().child(div().flex_1().min_w_0().truncate().child(title));
-        let sign = parts::agent_icon(icon);
-        // The sign of the agent ends the last line, whichever that is.
-        let (name, below) = match branch {
-            None => (name.child(sign), None),
-            Some(branch) => {
-                let below = small(div()).flex().items_center().gap_1().text_color(theme::muted());
-                let below = below.child(Icon::new(IconName::GitBranch).size(px(12.0)));
-                (name, Some(below.child(div().flex_1().min_w_0().truncate().child(branch)).child(sign)))
-            }
-        };
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .flex_col()
-            .gap(px(3.0))
-            .px_2()
-            .py_2()
-            .mb(px(2.0))
-            .rounded(px(8.0))
-            .map(|card| if chosen { card.bg(theme::selected()) } else { card.hover(|c| c.bg(theme::hover())) })
-            .active(|card| card.bg(theme::selected()))
-            .child(top)
-            .child(name)
-            .children(below)
-    }
-
-    fn terminal_card(&self, s: &super::Open, cx: &mut Context<Self>) -> AnyElement {
-        let id = s.id;
-        let right = match (s.calls, &s.over) {
-            (true, _) => parts::state(Mark::Waits, "Needs you"),
-            (_, Some(_)) => parts::state(Mark::Empty, "Ended"),
-            _ => parts::muted("Terminal"),
-        };
-        let title = if s.title.is_empty() { "Terminal".into() } else { s.title.clone() };
-        let project = (IconName::SquareTerminal, self.project_of(&s.launch.folder));
-        let chosen = self.place == Place::Terminal(id);
-        let about = format!("{title}\n{}", short(&s.launch.folder));
-        Self::side_card(format!("terminal-{id}").into(), chosen, project, right.into_any_element(), title, None, s.icon)
-            .tooltip(parts::tip(about))
-            .on_click(cx.listener(move |this, _, window, cx| this.go_to_session(id, window, cx)))
-            .test_support()
-            .into_any_element()
-    }
-
-    fn card_of(&self, talk: &Talk, cx: &mut Context<Self>) -> AnyElement {
-        let t = &talk.thread;
-        let id = t.id.clone();
-        let right = match Chats::state(talk) {
-            Some((sign, word)) => parts::state(sign, word).flex_none(),
-            None => parts::muted(view::ago(t.used)).flex_none(),
-        };
-        let icon = providers::parse(&t.login).map_or("", |l| l.provider.icon);
-        let branch = self.chats.branches.get(t.place()).cloned().or_else(|| t.worktree.as_ref().map(|w| w.branch.clone()));
-        let chosen = self.place == Place::Talk(id.clone());
-        let project = (IconName::Folder, self.project_of(&t.folder));
-        let agent = providers::parse(&t.login).map(|l| l.name()).unwrap_or_default();
-        let on = branch.as_ref().map(|b| format!("\nBranch {b}")).unwrap_or_default();
-        let whole = format!("{}\n{}{on}\n{agent}", t.title, short(&t.folder));
-        let (to, this, about) = (id.clone(), cx.weak_entity(), id.clone());
-        let settled = t.settled;
-        let has_session = t.session.is_some();
-        Self::side_card(id.into(), chosen, project, right.into_any_element(), t.title.clone(), branch, icon)
-            .tooltip(parts::tip(whole))
-            .on_click(cx.listener(move |this, _, window, cx| this.go_to_talk(&to, window, cx)))
-            .test_support()
-            .context_menu(move |menu, _, _| talk_menu(menu, &about, settled, has_session, &this))
-            .into_any_element()
-    }
-
     pub(super) fn talk_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(talk) = self.open_talk() else { return div().into_any_element() };
         let t = &talk.thread;
         let changes = talk.changes(0..t.items.len());
-        let wide = f32::from(window.viewport_size().width) - parts::side() >= 860.0;
+        let wide = self.wide(window).0 >= 860.0;
         let panel = self.chats.changes;
         let title = div()
             .flex()
@@ -231,8 +109,13 @@ impl Shell {
                 short(t.place()),
             ))
             .child(parts::muted("/").flex_none())
-            .child(div().min_w_0().truncate().child(t.title.clone()));
+            .child(div().min_w_0().truncate().child(t.title.clone()))
+            .children(talk.remote.is_some().then(|| {
+                let about = "Also in the Claude app and on claude.ai. Open it there under “More”";
+                parts::told("remote", parts::lead(small_icon(IconName::Radio)), about)
+            }));
         let (id, settled, has_session, this) = (t.id.clone(), t.settled, t.session.is_some(), cx.weak_entity());
+        let remote = talk.remote.clone();
         let mut actions = Vec::new();
         let drawer = self.chats.drawers.contains(&t.id);
         let terminal = parts::key_button("drawer", IconName::SquareTerminal, "Terminal in its folder", &super::Drawer);
@@ -251,11 +134,14 @@ impl Shell {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)));
         actions.extend([button.into_any_element(), terminal.into_any_element()]);
         let more = parts::icon_button("talk-more", IconName::Ellipsis, "More");
-        actions.push(more.dropdown_menu(move |menu, _, _| talk_menu(menu, &id, settled, has_session, &this)).into_any_element());
+        let more = more.dropdown_menu(move |menu, _, _| talk_menu(menu, &id, settled, has_session, remote.clone(), &this));
+        actions.push(more.into_any_element());
+        actions.extend(self.side_buttons(cx));
         let lines = {
-            let this = cx.weak_entity();
+            // Rows are only asked for later, when the person’s own side is the one that counts again.
+            let (this, left) = (cx.weak_entity(), self.left);
             list(self.chats.shown.list.clone(), move |n, _, cx| {
-                let row = this.update(cx, |this, cx| this.row_view(n, cx));
+                let row = this.update(cx, |this, cx| this.on_side(left, |this| this.row_view(n, cx)));
                 row.unwrap_or_else(|_| div().into_any_element())
             })
         };
@@ -646,13 +532,19 @@ impl Shell {
     }
 
     /// The place to write, with what counts for the next message, and above it what waits.
-    fn composer(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn composer(&self, cx: &mut Context<Self>) -> Div {
         let new = self.place == Place::New;
+        let to = if let Place::Agent(to) = &self.place { Some(to) } else { None };
         let talk = self.open_talk();
         let runs = talk.is_some_and(Talk::runs);
         let login = talk.map_or_else(|| Some(self.draft_login()), |t| providers::parse(&t.thread.login).ok());
         let options = talk.map_or(&self.chats.draft.options, |t| &t.thread.options);
-        let words: &Words = talk.map_or(&self.chats.draft.words, |t| &t.thread.draft);
+        let nothing = Words::default();
+        let words: &Words = match (talk, to) {
+            (Some(talk), _) => &talk.thread.draft,
+            (_, Some(to)) => self.chats.notes.get(to).unwrap_or(&nothing),
+            _ => &self.chats.draft.words,
+        };
         let empty = words.is_empty();
         let waiting = talk.into_iter().flat_map(|t| t.queue.iter().enumerate()).map(|(n, text)| {
             let sign = parts::lead(small_icon(IconName::Clock));
@@ -677,9 +569,10 @@ impl Shell {
         });
         let waiting: Vec<_> = waiting.collect();
 
-        let talks_here = login.as_ref().is_some_and(converses);
+        let talks_here = to.is_some() || login.as_ref().is_some_and(converses);
         let mode = self.mode_menu(options.mode, login.as_ref(), cx);
-        let model = login.as_ref().filter(|l| talks_here && !l.provider.is_local()).map(|l| self.model_menu(l, cx));
+        let model =
+            login.as_ref().filter(|l| to.is_none() && talks_here && !l.provider.is_local()).map(|l| self.model_menu(l, cx));
         let ready = match new {
             true => self.chats.draft.folder.is_some() && !self.chats.draft.making && (!empty || !talks_here),
             false => !empty,
@@ -707,7 +600,7 @@ impl Shell {
             let about = format!("{} of {} tokens in mind", view::short(used), view::short(size));
             parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tooltip(parts::tip(about))
         });
-        let bar = bar.when(talks_here, |bar| bar.child(add).child(mode)).child(div().flex_1());
+        let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add).child(mode)).child(div().flex_1());
         // One takes the place of the other while the agent works.
         let press = motion::fade(div().child(press), if runs && empty { "stop-comes" } else { "send-comes" });
         let bar = bar.children(context).children(model).child(press);
@@ -874,9 +767,11 @@ impl Shell {
             (_, true) => Some("This folder is in no room, so only your own computers can reach the session."),
             _ => None,
         };
+        let logo = div().flex().justify_center().pb_5().child(Icon::default().path(super::LOGO).size(px(44.0)));
         let title = div().text_size(px(22.0)).line_height(px(30.0)).font_medium().text_center().pb_6().child(head);
         let middle = column(
             div()
+                .child(motion::come(logo, "logo", 0))
                 .child(motion::come(title, "asks", 1))
                 .child(motion::come(self.composer(cx), "writes", 2))
                 .child(motion::come(where_to, "where", 3))
@@ -888,7 +783,7 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(parts::header("New session", Vec::new()))
+            .child(parts::header("New session", self.side_buttons(cx)))
             .child(div().flex().flex_col().flex_1().justify_center().pb(px(parts::HEADER * 2.0)).child(middle))
             .test_support()
             .into_any_element()
@@ -982,12 +877,19 @@ impl Shell {
 }
 
 /// Everything in the middle column.
-fn column(inside: Div) -> Div {
+pub(super) fn column(inside: Div) -> Div {
     let inside = inside.w_full().max_w(px(COLUMN));
     div().w_full().flex().justify_center().px(px(parts::EDGE)).child(inside)
 }
 
-fn talk_menu(menu: PopupMenu, id: &str, settled: bool, has_session: bool, this: &WeakEntity<Shell>) -> PopupMenu {
+pub(super) fn talk_menu(
+    menu: PopupMenu,
+    id: &str,
+    settled: bool,
+    has_session: bool,
+    remote: Option<String>,
+    this: &WeakEntity<Shell>,
+) -> PopupMenu {
     type Does = fn(&mut Shell, &str, &mut Window, &mut Context<Shell>);
     let item = |label: &'static str, icon: IconName, does: Does| {
         let (this, id) = (this.clone(), id.to_string());
@@ -997,16 +899,24 @@ fn talk_menu(menu: PopupMenu, id: &str, settled: bool, has_session: bool, this: 
     };
     let (settle, sign) = if settled { ("Bring back", IconName::Inbox) } else { ("Settle", IconName::Archive) };
     let terminal = item("Go on in a terminal", IconName::SquareTerminal, Shell::talk_in_terminal).disabled(!has_session);
-    menu.item(item("Commit…", IconName::GitCommitHorizontal, |this, id, window, cx| {
-        this.go_to_talk(id, window, cx);
-        this.ask_to_commit(window, cx);
-    }))
-    .separator()
-    .item(item("Rename…", IconName::Pencil, Shell::ask_name))
-    .item(item(settle, sign, |this, id, _, cx| this.settle_talk(id, cx)))
-    .item(terminal)
-    .separator()
-    .item(item("Delete…", IconName::Trash, Shell::ask_to_delete))
+    let menu = menu.item(item("Open beside", IconName::Columns2, Shell::open_beside)).separator();
+    let menu = match remote {
+        Some(link) => menu
+            .item(PopupMenuItem::new("Open in the Claude app").icon(IconName::Radio).on_click(move |_, _, cx| cx.open_url(&link)))
+            .item(item("Stop Remote Control", IconName::X, |this, id, _, cx| this.follow_talk(id, false, cx))),
+        None => menu.item(item("Remote Control", IconName::Radio, |this, id, _, cx| this.follow_talk(id, true, cx))),
+    };
+    menu.separator()
+        .item(item("Commit…", IconName::GitCommitHorizontal, |this, id, window, cx| {
+            this.go_to_talk(id, window, cx);
+            this.ask_to_commit(window, cx);
+        }))
+        .separator()
+        .item(item("Rename…", IconName::Pencil, Shell::ask_name))
+        .item(item(settle, sign, |this, id, _, cx| this.settle_talk(id, cx)))
+        .item(terminal)
+        .separator()
+        .item(item("Delete…", IconName::Trash, Shell::ask_to_delete))
 }
 
 /// The lines that came and went. What came stands on a ground, and what went steps back.

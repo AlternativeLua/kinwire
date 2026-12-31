@@ -2,7 +2,7 @@
 
 use super::layers::small_icon;
 use super::parts::{self, Mark};
-use super::{Shell, theme};
+use super::{Place, Shell, theme};
 use crate::wire::Piece;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _,
@@ -77,7 +77,7 @@ impl Shell {
                 ),
             )
             .child(div().min_w_0().truncate().child(address));
-        let actions = vec![
+        let mut actions = vec![
             parts::text_button("reader-whole", if whole { "Shorten results" } else { "Results in full" })
                 .icon(if whole { IconName::Minimize } else { IconName::Maximize })
                 .tooltip(if whole {
@@ -107,6 +107,7 @@ impl Shell {
                 }))
                 .into_any_element(),
         ];
+        actions.extend(self.side_buttons(cx));
         let this = cx.weak_entity();
         let pieces = list(self.reading.clone(), move |n, _, cx| {
             let piece = this.read_with(cx, |this, _| {
@@ -124,9 +125,12 @@ impl Shell {
     }
 
     /// Opens a session to read, from wherever its name is shown.
-    #[cfg(feature = "gui-preview")]
     pub(super) fn read(&mut self, address: &str, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
+        self.turn_to(&Place::Page);
+        self.place = Place::Page;
         self.act(|brain| brain.view_session(address.into()), window, cx);
+        self.focus_back(window, cx);
+        cx.notify();
     }
 }
 

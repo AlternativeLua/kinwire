@@ -7,14 +7,20 @@
 mod chat;
 mod chat_view;
 mod commit;
+mod env;
 mod layers;
+mod letters;
 mod motion;
+mod overview;
 mod pages;
+mod panes;
 mod parts;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
 mod search;
+mod settings;
+mod sidebar;
 mod signs;
 mod start;
 mod suggest;
@@ -27,14 +33,14 @@ use crate::ipc::{self, Request};
 use crate::tui::{self, Act, App as Brain, Event, Field, Layer, REFRESH, Row, Set, TOAST, Tab};
 use anyhow::Result;
 use gpui_kit::{
-    Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, AsyncApp, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState, Menu, MenuItem, OsAction,
-    ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions, actions,
+    ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString, Styled as _, Subscription, WeakEntity, Window,
+    WindowBounds, WindowOptions, actions,
     assets::{Assets, IconName, icon_assets},
     component::{
         TitleBar,
-        input::{self, InputEvent, InputState, TextareaState},
+        input::{self, InputEvent, InputState},
     },
     div, point,
     prelude::FluentBuilder as _,
@@ -56,7 +62,7 @@ use tokio::task::JoinSet;
 
 actions!(kinwire, [NewSession, CloseSession, Back, Quit, Hide, HideOthers, ShowAll, Minimize, Settings]);
 actions!(kinwire, [SuggestUp, SuggestDown, SuggestTake, SuggestAway, Drawer, Changes, Sidebar]);
-actions!(kinwire, [GoOverview, GoIssues, GoTests, GoMessages, GoUsage]);
+actions!(kinwire, [Overview, Usage, Split]);
 
 /// Goes to a conversation by its name.
 #[derive(Clone, PartialEq, gpui_kit::Action)]
@@ -65,6 +71,9 @@ struct GoToTalk(String);
 
 /// From the edge of the window to what is in the sidebar.
 const SIDE_EDGE: f32 = 12.0;
+
+/// How much is left of everything behind a dialog.
+const BACK: f32 = 0.35;
 
 const CONTEXT: &str = "Kinwire";
 static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -79,27 +88,9 @@ macro_rules! held {
         if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
     };
 }
-/// Pages in the sidebar.
-const PAGES: [(Tab, IconName); 6] = [
-    (Tab::Overview, IconName::LayoutDashboard),
-    (Tab::Issues, IconName::CircleDot),
-    (Tab::Tests, IconName::ListChecks),
-    (Tab::Messages, IconName::MessageCircle),
-    (Tab::Usage, IconName::Gauge),
-    (Tab::Settings, IconName::Settings),
-];
-
-/// What a key does for each of them, to say so in a tooltip.
-fn go_to(page: Tab) -> Box<dyn Action> {
-    match page {
-        Tab::Overview => Box::new(GoOverview),
-        Tab::Issues => Box::new(GoIssues),
-        Tab::Tests => Box::new(GoTests),
-        Tab::Messages => Box::new(GoMessages),
-        Tab::Usage => Box::new(GoUsage),
-        Tab::Settings => Box::new(Settings),
-    }
-}
+/// Places the search knows by their names.
+const PAGES: [(Tab, IconName); 3] =
+    [(Tab::Overview, IconName::LayoutDashboard), (Tab::Usage, IconName::Gauge), (Tab::Settings, IconName::Settings)];
 
 icon_assets!(
     MoreIcons,
@@ -152,15 +143,22 @@ icon_assets!(
         UserRound,
         Users,
         WandSparkles,
-        Wrench
+        Wrench,
+        Columns2
     ]
 );
+
+/// The sign of Kinwire: a K whose arms are wires to two others.
+const LOGO: &str = "icons/kinwire.svg";
 
 /// The icons of the kit, and those it does not bring along.
 struct Icons;
 
 impl gpui_kit::AssetSource for Icons {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == LOGO {
+            return Ok(Some(Cow::Borrowed(include_bytes!("logo.svg"))));
+        }
         match MoreIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => Assets.load(path),
@@ -208,6 +206,8 @@ enum Place {
     New,
     Talk(String),
     Terminal(u64),
+    /// Another agent, a person or a whole room, by its address.
+    Agent(String),
 }
 
 /// A session that runs in this window.
@@ -231,6 +231,7 @@ enum Front {
     Close(u64),
     Delete(String),
     Search(search::Palette),
+    Settings(settings::Sheet),
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
     Quit,
@@ -240,7 +241,6 @@ enum Front {
 struct Fields {
     of: String,
     lines: Vec<Entity<InputState>>,
-    text: Option<Entity<TextareaState>>,
     _changes: Vec<Subscription>,
 }
 
@@ -249,9 +249,18 @@ pub struct Shell {
     link: Option<Link>,
     look: Look,
     place: Place,
+    /// What is open on the other side, and whether the person is on the left one.
+    beside: Option<panes::Beside>,
+    left: bool,
     focus: FocusHandle,
     /// The person goes through the lists with the keyboard, so the chosen row is shown.
     keys: bool,
+    /// The row of the overview the keys are on, and all of them in the order they were drawn.
+    at: Option<Row>,
+    order: Vec<Row>,
+    letters: letters::Letters,
+    /// Quitting was asked for once already, over a message that was not sent.
+    leaving: bool,
     scroll: [ScrollHandle; 6],
     sessions: Vec<Open>,
     next: u64,
@@ -266,19 +275,49 @@ pub struct Shell {
     path: Option<String>,
 }
 
+/// Does this in the window, for work that ran beside it. The system can hold the window for a while, for example while the
+/// person drags it, and nothing can be changed in it then. So this waits, or what came in would be lost, and whoever listens
+/// would take the window for closed. Nothing comes back once it really is.
+async fn reach<T: 'static, R>(
+    this: &WeakEntity<T>,
+    cx: &mut AsyncApp,
+    what: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+) -> Option<R> {
+    let mut what = Some(what);
+    loop {
+        let done = this.update_in(cx, |this, window, cx| what.take().map(|what| what(this, window, cx)));
+        if let Ok(done) = done {
+            return done;
+        }
+        this.upgrade()?;
+        cx.background_executor().timer(Duration::from_millis(15)).await;
+    }
+}
+
 fn key(code: KeyCode) -> Event {
     Event::Input(Input::Key(KeyEvent::new(code, KeyModifiers::NONE)))
 }
 
 impl Shell {
     fn new(link: Option<Link>, chats: chat::Chats, look: Look, program: PathBuf, cx: &mut Context<Self>) -> Self {
+        let mut brain = Brain::new();
+        // Every room has a place of its own here, so none is left out.
+        brain.chosen = Some(Vec::new());
+        // The person goes on where they were last.
+        let place = chats.talks.iter().find(|t| !t.thread.settled).map(|t| Place::Talk(t.thread.id.clone()));
         Self {
-            brain: Brain::new(),
+            brain,
             link,
             look,
-            place: Place::Page,
+            place: place.unwrap_or(Place::New),
+            beside: None,
+            left: true,
             focus: cx.focus_handle(),
             keys: false,
+            at: None,
+            order: Vec::new(),
+            letters: letters::Letters::default(),
+            leaving: false,
             scroll: Default::default(),
             sessions: Vec::new(),
             next: 0,
@@ -297,14 +336,14 @@ impl Shell {
     fn listen(&mut self, mut events: UnboundedReceiver<Event>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.recv().await {
-                if this.update_in(cx, |this, window, cx| this.event(event, window, cx)).is_err() {
+                if reach(&this, cx, |this, window, cx| this.event(event, window, cx)).await.is_none() {
                     break;
                 }
             }
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            while this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_ok() {
+            while reach(&this, cx, |this, window, cx| this.tick(window, cx)).await.is_some() {
                 cx.background_executor().timer(REFRESH).await;
             }
         })
@@ -325,7 +364,7 @@ impl Shell {
         let work = link.tokio.spawn(work);
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
             if let Ok(answer) = work.await {
-                let _ = this.update_in(cx, |this, window, cx| then(this, answer, window, cx));
+                reach(&this, cx, |this, window, cx| then(this, answer, window, cx)).await;
             }
         })
         .detach();
@@ -362,7 +401,7 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let path = found.await;
-            let _ = this.update(cx, |this, _| this.path = path);
+            reach(&this, cx, |this, _, _| this.path = path).await;
         })
         .detach();
     }
@@ -378,8 +417,16 @@ impl Shell {
             reader.at_top(self.reading.logical_scroll_top().item_ix < 4);
         }
         self.act(|_| Vec::new(), window, cx);
+        if self.shows(&Place::Page) && self.brain.tab == Tab::Overview {
+            // GitHub is only asked while someone looks at issues, which are a part of this page here.
+            let acts = self.on_tab(Tab::Issues, |brain| brain.with(|_| Vec::new()));
+            self.perform(acts, window, cx);
+        }
+        self.read_letters(window, cx);
         // The time it has worked for goes on.
-        if self.open_talk().is_some_and(talk::Talk::runs) {
+        let mut runs = false;
+        self.on_each_side(|this| runs |= this.open_talk().is_some_and(talk::Talk::runs));
+        if runs {
             cx.notify();
         }
         self.fetch();
@@ -393,6 +440,9 @@ impl Shell {
     }
 
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.letter_came(&event, window, cx) {
+            return;
+        }
         let mut changed = false;
         let mut page = None;
         match &event {
@@ -427,6 +477,14 @@ impl Shell {
         self.brain.session.as_ref().map_or(0, |r| r.pieces.len())
     }
 
+    /// The overview in the terminal has more pages than there are here, and what a row does depends on its page.
+    fn on_tab<R>(&mut self, tab: Tab, what: impl FnOnce(&mut Brain) -> R) -> R {
+        let before = std::mem::replace(&mut self.brain.tab, tab);
+        let done = what(&mut self.brain);
+        self.brain.tab = before;
+        done
+    }
+
     /// Changes something and does what follows from it.
     fn act(&mut self, what: impl FnOnce(&mut Brain) -> Vec<Act>, window: &mut Window, cx: &mut Context<Self>) {
         let acts = self.brain.with(what);
@@ -455,6 +513,11 @@ impl Shell {
                 None => drop(act),
             }
         }
+        // Writing to someone is a place here, and no dialog.
+        if let Some(Layer::Write { to, .. }) = self.brain.layers.last() {
+            let to = to.clone();
+            self.go_to_agent(&to, window, cx);
+        }
         self.show_fields(window, cx);
     }
 
@@ -477,14 +540,13 @@ impl Shell {
     fn show_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let of = match self.brain.layers.last() {
             Some(Layer::Ask { form, .. }) => format!("ask {form:?}"),
-            Some(Layer::Write { to, .. }) => format!("write {to}"),
             _ => String::new(),
         };
         if self.fields.as_ref().map_or("", |f| &f.of) == of {
             return;
         }
         let had = self.fields.take().is_some();
-        let (mut lines, mut text, mut changes) = (Vec::new(), None, Vec::new());
+        let (mut lines, mut changes) = (Vec::new(), Vec::new());
         match self.brain.layers.last() {
             Some(Layer::Ask { fields, .. }) => {
                 for (n, field) in fields.iter().enumerate() {
@@ -513,24 +575,6 @@ impl Shell {
                     lines.push(line);
                 }
             }
-            Some(Layer::Write { text: field, .. }) => {
-                let value: String = field.text.iter().collect();
-                let area =
-                    cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).submit_on_enter(true).default_value(value));
-                changes.push(cx.subscribe_in(&area, window, |this, area, event, window, cx| match event {
-                    InputEvent::Change => {
-                        let value = area.read(cx).value();
-                        if let Some(Layer::Write { text, problem, .. }) = this.brain.layers.last_mut() {
-                            problem.clear();
-                            *text = Field::new("", &value);
-                        }
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                    _ => {}
-                }));
-                text = Some(area);
-            }
             _ => {
                 if had {
                     self.focus_back(window, cx);
@@ -541,10 +585,7 @@ impl Shell {
         if let Some(first) = lines.first() {
             first.update(cx, |line, cx| line.focus(window, cx));
         }
-        if let Some(area) = &text {
-            area.update(cx, |area, cx| area.focus(window, cx));
-        }
-        self.fields = Some(Fields { of, lines, text, _changes: changes });
+        self.fields = Some(Fields { of, lines, _changes: changes });
     }
 
     /// Lets the person point at a folder or a file, instead of typing where it is.
@@ -555,7 +596,7 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
+            reach(&this, cx, |this, window, cx| {
                 // Another form can be open by now.
                 if this.fields.as_ref().is_some_and(|f| f.of == of) {
                     let path = path.display().to_string();
@@ -566,38 +607,42 @@ impl Shell {
                     }
                     cx.notify();
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
 
     /// Sends the form or the message on top.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.brain.layers.last_mut() {
-            Some(Layer::Ask { sent: None, .. }) => self.act(|brain| brain.submit(), window, cx),
-            Some(Layer::Write { on_tick, .. }) => {
-                *on_tick = false;
-                self.press(KeyCode::Enter, window, cx);
-            }
-            _ => {}
+        if let Some(Layer::Ask { sent: None, .. }) = self.brain.layers.last() {
+            self.act(|brain| brain.submit(), window, cx);
         }
         cx.notify();
     }
 
     fn focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(Front::Settings(sheet)), None) = (&self.front, self.layer()) {
+            return sheet.search.clone().update(cx, |search, cx| search.focus(window, cx));
+        }
         if self.front.is_some() || self.layer().is_some() {
             return window.focus(&self.focus, cx);
         }
         let terminal = match &self.place {
             Place::Terminal(id) => self.sessions.iter().find(|s| s.id == *id).map(|s| s.view.focus_handle(cx)),
-            Place::New | Place::Talk(_) => self.chats.composer.as_ref().map(|c| c.area.focus_handle(cx)),
+            Place::New | Place::Talk(_) | Place::Agent(_) => self.chats.composer.as_ref().map(|c| c.area.focus_handle(cx)),
             Place::Page => None,
         };
         window.focus(&terminal.unwrap_or_else(|| self.focus.clone()), cx);
     }
 
     fn go(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab == Tab::Settings {
+            return self.open_settings(window, cx);
+        }
+        self.turn_to(&Place::Page);
         self.place = Place::Page;
+        self.front = None;
         self.keys = false;
         self.act(
             |brain| {
@@ -613,6 +658,7 @@ impl Shell {
     }
 
     fn go_to_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(&Place::Terminal(id));
         self.place = Place::Terminal(id);
         if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
             session.calls = false;
@@ -624,18 +670,22 @@ impl Shell {
     /// Opens what a row stands for.
     fn open_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         self.keys = false;
-        self.act(
-            |brain| {
-                let tab = brain.tab as usize;
-                brain.row[tab] = Some(row);
-                brain.settle();
-                brain.open()
-            },
-            window,
-            cx,
-        );
+        self.on_row(row, Brain::open, window, cx);
         self.focus_front(window, cx);
         cx.notify();
+    }
+
+    /// Does something with a row, as if the person was on its page in the terminal.
+    fn on_row(&mut self, row: Row, does: impl FnOnce(&mut Brain) -> Vec<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = row.tab();
+        let acts = self.on_tab(tab, |brain| {
+            brain.with(|brain| {
+                brain.row[tab as usize] = Some(row);
+                brain.settle();
+                does(brain)
+            })
+        });
+        self.perform(acts, window, cx);
     }
 
     /// Dialogs without fields take the arrows and enter through the window itself.
@@ -655,21 +705,23 @@ impl Shell {
         if by == 0 {
             return;
         }
-        self.act(
-            |brain| {
-                brain.row[Tab::Settings as usize] = Some(Row::Set(set));
-                brain.settle();
-                brain.change(by)
-            },
-            window,
-            cx,
-        );
+        self.on_row(Row::Set(set), |brain| brain.change(by), window, cx);
         self.focus_front(window, cx);
         cx.notify();
     }
 
+    /// Opens what the window begins with, once there is one.
+    fn begin_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.place.clone() {
+            Place::Talk(id) => self.go_to_talk(&id, window, cx),
+            _ => self.new_session(window, cx),
+        }
+    }
+
     fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.look = look;
+        // For sessions that start from now on.
+        self.chats.engine.remote = look.remote;
         look.show(cx);
         if let Some(Err(error)) = self.link.as_ref().map(|l| look.save(&l.home)) {
             self.brain.toast = Some((false, format!("Not kept: {error:#}"), Instant::now()));
@@ -692,10 +744,10 @@ impl Shell {
     fn end_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.sessions.iter().position(|s| s.id == id);
         self.sessions.retain(|s| s.id != id);
-        if self.place == Place::Terminal(id) {
+        if self.leave(&Place::Terminal(id), window, cx) {
             // The one that took its place, or the last.
             let next = at.and_then(|at| self.sessions.get(at).or(self.sessions.last())).map(|s| s.id);
-            self.place = next.map_or(Place::Page, Place::Terminal);
+            self.place = next.map_or(Place::New, Place::Terminal);
         }
         self.focus_back(window, cx);
         cx.notify();
@@ -709,10 +761,13 @@ impl Shell {
             window.focus(&self.focus, cx);
             return false;
         }
-        self.brain.leave();
-        if let Some((_, text, _)) = self.brain.toast.as_mut().filter(|_| !self.brain.quit) {
-            *text = text.replace("Press esc again to quit without it", "Quit again to leave without it");
+        let unsent = self.chats.notes.iter().find(|(_, words)| !words.is_empty()).map(|(to, _)| to.clone());
+        if let Some(to) = unsent.filter(|_| !std::mem::replace(&mut self.leaving, true)) {
+            let who = self.brain.data.as_ref().map_or(to.clone(), |d| tui::view::name_of(d, &to));
+            self.say(false, format!("Your message to {who} is not sent. Quit again to leave without it"));
+            return false;
         }
+        self.brain.quit = true;
         if self.brain.quit {
             self.leave_talks();
             self.sessions.clear();
@@ -734,7 +789,9 @@ impl Shell {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.front.take().is_some() {
+        // What was opened from the settings lies on top of them.
+        let below = matches!(self.front, Some(Front::Settings(_))) && self.layer().is_some();
+        if !below && self.front.take().is_some() {
             self.focus_back(window, cx);
         } else if !self.brain.layers.is_empty() {
             self.press(KeyCode::Esc, window, cx);
@@ -746,10 +803,13 @@ impl Shell {
     /// says so, and whoever types without looking would start things they never meant.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let held = event.keystroke.modifiers;
-        if !self.focus.is_focused(window) || held.platform || held.control || held.alt || self.front.is_some() {
+        if !self.focus.is_focused(window) || held.platform || held.control || held.alt {
             return;
         }
         let asks = self.layer().is_some();
+        if self.front.is_some() && !(asks && matches!(self.front, Some(Front::Settings(_)))) {
+            return;
+        }
         if self.is_reading() && !asks {
             if event.keystroke.key == "end" {
                 self.reading.scroll_to_end();
@@ -768,11 +828,27 @@ impl Shell {
             "end" => KeyCode::End,
             "pageup" => KeyCode::PageUp,
             "pagedown" => KeyCode::PageDown,
-            "left" if self.brain.tab == Tab::Settings => KeyCode::Left,
-            "right" if self.brain.tab == Tab::Settings => KeyCode::Right,
             _ => return,
         };
         self.keys = true;
+        if !asks && self.brain.tab == Tab::Overview {
+            match code {
+                KeyCode::Up => self.move_mark(-1),
+                KeyCode::Down => self.move_mark(1),
+                KeyCode::PageUp => self.move_mark(-10),
+                KeyCode::PageDown => self.move_mark(10),
+                KeyCode::Home => self.move_mark(isize::MIN + 1),
+                KeyCode::End => self.move_mark(isize::MAX),
+                _ => {
+                    if let Some(row) = self.at.clone() {
+                        self.open_row(row, window, cx);
+                        self.keys = true;
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
         self.press(code, window, cx);
         self.focus_front(window, cx);
         cx.stop_propagation();
@@ -788,6 +864,7 @@ impl Shell {
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Search(palette)) => palette.state(),
             Some(Front::Commit(c)) => c.state(),
+            Some(Front::Settings(sheet)) => format!("{}, {:?}", sheet.state(), self.brain.layers.last()),
             None => format!("{:?}", self.brain.layers.last()),
         };
         let place = match self.place.clone() {
@@ -803,11 +880,13 @@ impl Shell {
                     let queue = t.queue.iter().map(|w| w.text.as_str()).collect::<Vec<_>>();
                     let pictures = t.thread.draft.images.len();
                     format!(
-                        "talk {title:?}, runs: {runs}, asks: {asks:?}, queue: {queue:?}, pictures: {pictures}, {options:?}, {items}"
+                        "talk {title:?}, followed: {}, runs: {runs}, asks: {asks:?}, queue: {queue:?}, pictures: {pictures}, {options:?}, {items}",
+                        t.remote.is_some()
                     )
                 }
                 None => "a talk that is gone".into(),
             },
+            Place::Agent(to) => format!("agent {to}, {:?}", self.chats.notes.get(&to).map(|w| &w.text)),
         };
         let sessions = self.sessions.iter().map(|s| format!("{} {:?} {:?}", s.id, s.title, s.over)).collect::<Vec<_>>();
         let said = self.brain.toast.as_ref().map(|(_, text, _)| text);
@@ -820,96 +899,63 @@ impl Shell {
         let left = self.chats.uncommitted.values().flatten().flatten().map(|c| c.path.as_str()).collect::<Vec<_>>();
         let (offers, drawers) = (format!("offers: {offers:?}"), format!("drawers: {}", self.chats.drawers.len()));
         format!(
-            "{offers}\n{drawers}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            "{offers}\n{drawers}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            self.unread_from(),
+            self.beside.as_ref().map(|b| &b.place),
             sessions.join(", ")
         )
-    }
-
-    fn side(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let on_page = self.place == Place::Page;
-        let tab = self.brain.tab;
-        // The conversations have the room, and the pages wait below as signs.
-        let pages = PAGES.map(|(page, icon)| {
-            let news = page == Tab::Messages && self.brain.news();
-            let about = if news { "Messages, with one for you to read" } else { page.name() };
-            let does = go_to(page);
-            div()
-                .id(format!("page-{}", page.name()))
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded(px(8.0))
-                .hover(|sign| sign.bg(theme::hover()))
-                .child(parts::icon(icon))
-                .when(news, |sign| sign.child(div().absolute().top(px(1.0)).right(px(1.0)).child(parts::mark(Mark::Full))))
-                .aria_label(page.name())
-                .tooltip(parts::key_tip(about, does))
-                .on_click(cx.listener(move |this, _, window, cx| this.go(page, window, cx)))
-                .test_support()
-        });
-        let new = parts::side_row(
-            "new-session",
-            parts::icon(IconName::SquarePen),
-            "New session",
-            self.place == Place::New,
-            cx.listener(|this, _, window, cx| this.new_session(window, cx)),
-        )
-        .child(parts::muted(if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl N" }).text_size(px(12.0)))
-        .test_support();
-        let find = parts::side_row(
-            "search",
-            parts::icon(IconName::Search),
-            "Search",
-            false,
-            cx.listener(|this, _, window, cx| this.search(window, cx)),
-        )
-        .child(parts::muted(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }).text_size(px(12.0)))
-        .test_support();
-        // One ground for all of them, which goes to the page that is open.
-        const PLACE: f32 = 32.0;
-        let far = (parts::SIDEBAR - 2.0 * SIDE_EDGE - PLACE) / (PAGES.len() - 1) as f32;
-        let at = PAGES.iter().position(|(page, _)| *page == tab).unwrap_or_default() as f32;
-        let ground = div().absolute().top(px(8.0)).size(px(PLACE)).rounded(px(8.0)).bg(theme::selected());
-        let ground = motion::follow(ground, "page-ground", at, None, move |g, at| g.left(px(SIDE_EDGE + at * far)));
-        let ground = div().absolute().inset_0().child(ground);
-        let ground = motion::follow(ground, "on-page", if on_page { 1.0 } else { 0.0 }, None, |g, t| g.opacity(t));
-        let cards = self.cards(cx);
-        // It has no ground and no edge of its own: the window is one surface, and space keeps things apart.
-        let side = div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .w(px(parts::SIDEBAR))
-            .h_full()
-            .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER)))
-            .child(div().flex_none().px(px(SIDE_EDGE)).pb_3().child(new).child(find))
-            .child(
-                div()
-                    .id("sessions")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(SIDE_EDGE))
-                    .when(cards.is_empty(), |list| list.child(parts::muted("No sessions yet").px_2()))
-                    .children(cards),
-            )
-            .child(div().relative().flex().flex_none().justify_between().px(px(SIDE_EDGE)).py_2().child(ground).children(pages));
-        // Slides out at the edge, and is not there at all once it is out.
-        let shown = if parts::side_shown() { 1.0 } else { 0.0 };
-        let clip = div().flex().flex_none().justify_end().h_full().overflow_hidden().child(side);
-        motion::follow(clip, "side", shown, None, |clip, t| match t < 0.001 {
-            true => clip.hidden(),
-            false => clip.w(px(parts::SIDEBAR * t)).opacity(t.min(1.0)),
-        })
     }
 
     fn toggle_side(&mut self, cx: &mut Context<Self>) {
         parts::set_side(!parts::side_shown());
         cx.notify();
+    }
+
+    /// One half of the window, or all of it.
+    fn one_side(&mut self, both: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let left = self.left;
+        // Only what is at the left edge has to leave room for what stands at that corner.
+        parts::set_corner(!both || left);
+        let page = match self.place.clone() {
+            Place::Terminal(id) => self.session_page(id, cx),
+            Place::New => self.new_page(cx),
+            Place::Talk(_) => self.talk_page(window, cx),
+            Place::Agent(to) => self.agent_page(&to, cx),
+            Place::Page if self.is_reading() => self.reader_page(cx),
+            Place::Page => self.page(window, cx),
+        };
+        // What comes rises a little, once for each place. The lines of a page do so one after the other, by themselves.
+        let page = match &self.place {
+            Place::Page if !self.is_reading() => page,
+            place => {
+                let id = SharedString::from(format!("come-{place:?}"));
+                motion::come(div().flex().flex_col().flex_1().min_h_0().child(page), id, 0).into_any_element()
+            }
+        };
+        div()
+            .id(if left { "left-side" } else { "right-side" })
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when(both, |side| {
+                side.when(!left, |side| side.border_l_1().border_color(theme::line()))
+                    // Before anything in it takes the press, so that it counts for this side.
+                    .capture_any_mouse_down(cx.listener(move |this, _, window, cx| this.go_to_side(left, window, cx)))
+            })
+            .child(page)
+            .into_any_element()
+    }
+
+    /// Opens a second side, or closes this one.
+    fn side_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (icon, name) = match self.beside.is_some() {
+            true => (IconName::X, "Close this side"),
+            false => (IconName::Columns2, "Open another session beside this"),
+        };
+        let button = parts::key_button("split", icon, name, &Split);
+        vec![button.on_click(cx.listener(|this, _, window, cx| this.split(window, cx))).into_any_element()]
     }
 
     /// Says what is wrong with the background program, and offers the way out.
@@ -936,7 +982,7 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .mx(px(parts::EDGE))
-                .mb_3()
+                .my_3()
                 .px_3()
                 .py_2()
                 .rounded(px(8.0))
@@ -971,27 +1017,34 @@ impl Shell {
             .child(parts::mark(sign))
             .child(div().min_w_0().child(text.clone()));
         let card = motion::come(card, SharedString::from(text), 0);
-        Some(div().absolute().bottom_6().left_0().right_0().flex().justify_center().child(card).into_any_element())
+        // Below the header, as people write at the bottom.
+        Some(
+            div()
+                .absolute()
+                .top(px(parts::HEADER + 4.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(card)
+                .into_any_element(),
+        )
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = match self.place.clone() {
-            Place::Terminal(id) => self.session_page(id, cx),
-            Place::New => self.new_page(cx),
-            Place::Talk(_) => self.talk_page(window, cx),
-            Place::Page if self.is_reading() => self.reader_page(cx),
-            Place::Page => self.page(window, cx),
+        let ((_, both), here) = (self.wide(window), self.left);
+        let sides: Vec<AnyElement> = match both {
+            true => [true, false]
+                .map(|left| {
+                    parts::set_away(left != here);
+                    self.on_side(left, |this| this.one_side(true, window, cx))
+                })
+                .into(),
+            false => vec![self.one_side(false, window, cx)],
         };
-        // What comes rises a little, once for each place. The lines of a page do so one after the other, by themselves.
-        let page = match &self.place {
-            Place::Page if !self.is_reading() => page,
-            place => {
-                let id = SharedString::from(format!("come-{place:?}"));
-                motion::come(div().flex().flex_col().flex_1().min_h_0().child(page), id, 0).into_any_element()
-            }
-        };
+        parts::set_away(false);
         // Always at the same place, whether the sidebar is there or not.
         let name = if parts::side_shown() { "Hide the sidebar" } else { "Show the sidebar" };
         let corner = parts::key_button("sidebar", IconName::PanelLeft, name, &Sidebar)
@@ -1003,8 +1056,10 @@ impl Render for Shell {
             .flex()
             .items_center()
             .child(div().occlude().child(corner));
-        let trouble = self.trouble(cx).filter(|_| matches!(self.place, Place::Page | Place::New));
+        // At the bottom, where nothing else of the window ever is.
+        let trouble = self.trouble(cx);
         let front = self.front_layer(window, cx);
+        let back = if front.is_empty() { 1.0 } else { BACK };
         div()
             .id("kinwire")
             .key_context(CONTEXT)
@@ -1015,9 +1070,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| match this.place {
                 Place::Terminal(id) => this.close_session(id, window, cx),
-                Place::Page => this.quit(window, cx),
-                Place::New | Place::Talk(_) => this.go(Tab::Overview, window, cx),
+                _ if this.beside.is_some() => this.close_side(window, cx),
+                Place::New => this.quit(window, cx),
+                Place::Page | Place::Talk(_) | Place::Agent(_) => this.new_session(window, cx),
             }))
+            .on_action(cx.listener(|this, _: &Split, window, cx| this.split(window, cx)))
             .on_action(cx.listener(|this, _: &search::Search, window, cx| this.search(window, cx)))
             .on_action(cx.listener(|this, _: &Drawer, window, cx| this.toggle_drawer(window, cx)))
             .on_action(cx.listener(|this, _: &Changes, _, cx| {
@@ -1033,44 +1090,45 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &Settings, window, cx| this.go(Tab::Settings, window, cx)))
-            .on_action(cx.listener(|this, _: &GoOverview, window, cx| this.go(Tab::Overview, window, cx)))
-            .on_action(cx.listener(|this, _: &GoIssues, window, cx| this.go(Tab::Issues, window, cx)))
-            .on_action(cx.listener(|this, _: &GoTests, window, cx| this.go(Tab::Tests, window, cx)))
-            .on_action(cx.listener(|this, _: &GoMessages, window, cx| this.go(Tab::Messages, window, cx)))
-            .on_action(cx.listener(|this, _: &GoUsage, window, cx| this.go(Tab::Usage, window, cx)))
-            .flex()
+            .on_action(cx.listener(|this, _: &Overview, window, cx| this.go(Tab::Overview, window, cx)))
+            .on_action(cx.listener(|this, _: &Usage, window, cx| this.go(Tab::Usage, window, cx)))
+            .relative()
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
             .font_family(theme::TEXT)
             .text_size(px(14.0))
             .line_height(px(20.0))
-            .child(self.side(cx))
-            .child(
+            .child(motion::follow(
                 div()
                     .relative()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .children(trouble.map(|t| div().flex().flex_col().pt_3().child(t)))
-                    .child(page)
-                    .children(self.notice()),
-            )
-            .child(corner)
+                    .size_full()
+                    .child(self.side(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex().flex_1().min_h_0().children(sides))
+                            .children(trouble),
+                    )
+                    .child(corner),
+                "everything",
+                back,
+                None,
+                // What is in front stands out by this, instead of by something dark between them.
+                |all, t| all.opacity(t),
+            ))
             .children(front)
+            .children(self.notice())
     }
 }
 
 fn menus() -> Vec<Menu> {
-    let pages = [
-        MenuItem::action("Overview", GoOverview),
-        MenuItem::action("Issues", GoIssues),
-        MenuItem::action("Tests", GoTests),
-        MenuItem::action("Messages", GoMessages),
-        MenuItem::action("Usage", GoUsage),
-    ];
+    let pages = [MenuItem::action("Overview", Overview), MenuItem::action("Usage", Usage)];
     vec![
         Menu::new("Kinwire").items([
             MenuItem::action("Settings…", Settings),
@@ -1097,6 +1155,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Show or Hide Changes", Changes),
             MenuItem::action("Show or Hide Terminal", Drawer),
             MenuItem::action("Show or Hide Sidebar", Sidebar),
+            MenuItem::action("Open or Close Second Side", Split),
         ])),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
     ]
@@ -1116,11 +1175,9 @@ fn init(look: Look, cx: &mut App) {
         KeyBinding::new(held!("\\"), Sidebar, bound),
         KeyBinding::new(held!("q"), Quit, bound),
         KeyBinding::new(held!(","), Settings, bound),
-        KeyBinding::new(held!("1"), GoOverview, bound),
-        KeyBinding::new(held!("2"), GoIssues, bound),
-        KeyBinding::new(held!("3"), GoTests, bound),
-        KeyBinding::new(held!("4"), GoMessages, bound),
-        KeyBinding::new(held!("5"), GoUsage, bound),
+        KeyBinding::new(held!("shift-s"), Split, bound),
+        KeyBinding::new(held!("1"), Overview, bound),
+        KeyBinding::new(held!("2"), Usage, bound),
     ]);
     // Elsewhere, ctrl-w deletes a word in the terminal.
     if cfg!(target_os = "macos") {
@@ -1175,12 +1232,19 @@ pub async fn open(home: Home) -> Result<()> {
     let link = Link { home: home.clone(), tokio: Handle::current(), events, finishing: finishing.clone() };
     let (look, program) = (Look::load(&home), std::env::current_exe()?);
     let (news, heard) = unbounded_channel();
-    let engine =
-        chat::Engine { home: Some(home.clone()), tokio: Handle::current(), news, finishing: finishing.clone(), stand_in: None };
+    let engine = chat::Engine {
+        home: Some(home.clone()),
+        tokio: Handle::current(),
+        news,
+        finishing: finishing.clone(),
+        remote: look.remote,
+        stand_in: None,
+    };
     let chats = chat::Chats::new(engine, talk::store::Store::new(&home));
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         cx.set_app_identity("kinwire", "Kinwire");
         init(look, cx);
+        theme::show_icon();
         cx.set_menus(menus());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         // Whoever presses the notice wants to see that session.
@@ -1196,6 +1260,7 @@ pub async fn open(home: Home) -> Result<()> {
                 shell.listen(received, window, cx);
                 shell.hear(heard, window, cx);
                 window.focus(&shell.focus, cx);
+                shell.begin_here(window, cx);
                 shell
             });
             let (closing, turned) = (shell.downgrade(), shell.downgrade());

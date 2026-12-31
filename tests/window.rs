@@ -15,7 +15,7 @@ fn go(window: &mut Preview, steps: &[&str]) {
     }
 }
 
-const PAGES: [&str; 6] = ["Overview", "Issues", "Tests", "Messages", "Usage", "Settings"];
+const PAGES: [&str; 2] = ["Overview", "Usage"];
 
 fn everything_is_grey() {
     for light in [false, true] {
@@ -26,6 +26,10 @@ fn everything_is_grey() {
         }
         go(&mut window, &["click:page-Overview", "click:agent-api@studio"]);
         assert_eq!(window.colour().unwrap(), 0, "a dialog, light {light}");
+        for kind in ["Window", "Computers", "Agents"] {
+            go(&mut window, &["press:escape", "press:cmd-,", &format!("click:kind-{kind}")]);
+            assert_eq!(window.colour().unwrap(), 0, "settings, {kind}, light {light}");
+        }
         go(&mut window, &["press:escape", "click:new-session", "type:Hide the lag", "press:enter", "wait:Needs you"]);
         assert_eq!(window.colour().unwrap(), 0, "a question, light {light}");
         go(&mut window, &["picture:", "click:allow", "wait:14 passed", "click:changes"]);
@@ -36,7 +40,9 @@ fn everything_is_grey() {
         assert_eq!(window.colour().unwrap(), 0, "a search, light {light}");
         go(&mut window, &["press:escape", "type:@", "wait:README.md"]);
         assert_eq!(window.colour().unwrap(), 0, "files to choose, light {light}");
-        go(&mut window, &["click:talk-more", "click:Go on in a terminal", "wait:inverse"]);
+        go(&mut window, &["press:escape", "press:cmd-shift-s"]);
+        assert_eq!(window.colour().unwrap(), 0, "two sessions, light {light}");
+        go(&mut window, &["press:cmd-w", "click:talk-more", "click:Go on in a terminal", "wait:inverse"]);
         assert_eq!(window.colour().unwrap(), 0, "a terminal, light {light}");
     }
 }
@@ -65,7 +71,7 @@ fn a_terminal_keeps_its_colours_only_when_asked() {
 fn a_session_works_asks_and_shows_what_it_changed() {
     let mut window = window();
     go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Change this file?"]);
-    has(&mut window, "place: talk \"Hide the lag\", runs: true");
+    has(&mut window, "place: talk \"Hide the lag\", followed: true, runs: true");
     go(&mut window, &["click:allow", "wait:14 passed"]);
     has(&mut window, "runs: false");
     has(&mut window, "+    self.past.push(place);");
@@ -153,7 +159,7 @@ fn what_was_begun_is_not_lost() {
     has(&mut window, "You { text: \"And the other half\"");
 
     let mut window = self::window();
-    go(&mut window, &["click:page-Messages", "click:letter-58", "click:reply", "type:Merge it", "press:escape"]);
+    go(&mut window, &["click:side-net@arch", "type:Merge it", "click:page-Overview"]);
     // Quitting says so first.
     go(&mut window, &["press:cmd-q"]);
     has(&mut window, "is not sent. Quit again to leave without it");
@@ -170,42 +176,69 @@ fn quitting_asks_while_an_agent_works() {
 
 fn messages_are_read_and_answered() {
     let mut window = window();
-    go(&mut window, &["click:page-Messages", "click:letter-58"]);
-    has(&mut window, "Shall I merge it");
-    go(&mut window, &["click:reply", "press:enter"]);
-    has(&mut window, "Write something first");
+    has(&mut window, "unread: [\"net@arch\"]");
+    // They are in a place like any session, and looking at them is reading them.
+    go(&mut window, &["click:side-net@arch"]);
+    has(&mut window, "place: agent net@arch, None");
+    has(&mut window, "unread: []");
+    go(&mut window, &["press:enter"]);
+    has(&mut window, "said: None");
     go(&mut window, &["type:Merge it", "press:enter"]);
+    has(&mut window, "net@arch: delivered");
+    has(&mut window, "place: agent net@arch, None");
+    // From the dialog about an agent one gets to the same place.
+    go(&mut window, &["click:page-Overview", "click:agent-api@studio", "click:option-1"]);
+    has(&mut window, "place: agent api@studio");
     has(&mut window, "front: None");
-    has(&mut window, "The answer: delivered");
 }
 
 fn computers_are_paired_and_forms_say_what_is_wrong() {
     let mut window = window();
-    go(&mut window, &["click:add-computer", "click:option-0"]);
+    go(&mut window, &["press:cmd-,", "click:kind-Computers", "click:set-add-computer", "click:option-0"]);
     has(&mut window, "k7f2-9qxm-4wtr");
-    go(&mut window, &["press:escape", "click:add-computer", "click:option-2", "press:enter"]);
+    // Only the dialog goes, and the settings below it stay.
+    go(&mut window, &["press:escape"]);
+    has(&mut window, "front: settings: Computers, None");
+    go(&mut window, &["click:set-add-computer", "click:option-2", "press:enter"]);
     has(&mut window, "This cannot be empty");
     go(&mut window, &["type:k7f2-9qxm-4wtr", "press:enter"]);
     has(&mut window, "no computer answers to that code");
 }
 
+fn computers_are_renamed_from_wherever_they_are_shown() {
+    let mut window = window();
+    for steps in [
+        &["click:rename-#game-arch"][..],
+        &["press:cmd-,", "click:kind-Computers", "click:set-rename-arch"],
+        &["press:cmd-,", "click:kind-This computer", "click:set-Device"],
+    ] {
+        go(&mut window, steps);
+        has(&mut window, "Ask { form: ");
+        go(&mut window, &["type:2", "press:escape", "press:escape"]);
+        has(&mut window, "front: None");
+    }
+}
+
 fn settings_change_where_they_stand() {
-    // High enough for all of them, as only what is in sight can be clicked.
-    let mut window = Preview::new(1180.0, 2200.0, false, false, false).unwrap();
-    go(&mut window, &["press:cmd-,", "click:set-Level", "click:Lead"]);
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Agents", "click:set-Level", "click:Lead"]);
     has(&mut window, "New sessions here start as lead");
-    go(&mut window, &["click:set-Person", "type:!", "press:enter"]);
+    go(&mut window, &["click:kind-This computer", "click:set-Person", "type:!", "press:enter"]);
     has(&mut window, "Use letters, digits");
-    go(&mut window, &["press:escape", "click:set-KeepDays", "click:1 day"]);
+    // The search goes through all kinds of them.
+    go(&mut window, &["press:escape", "type:keep them", "click:set-KeepDays", "click:1 day"]);
     // What deletes something asks first.
     has(&mut window, "Older ones are deleted from this computer now");
     // Solid instead of glass, and back.
+    go(&mut window, &["press:escape", "click:kind-Window"]);
     if cfg!(target_os = "macos") {
         for _ in 0..2 {
             go(&mut window, &["click:set-glass"]);
             assert_eq!(window.colour().unwrap(), 0);
         }
     }
+    go(&mut window, &["press:cmd-,"]);
+    has(&mut window, "front: None");
 }
 
 fn everything_can_be_done_with_the_keyboard() {
@@ -214,12 +247,14 @@ fn everything_can_be_done_with_the_keyboard() {
     go(&mut window, &["press:down", "press:enter"]);
     has(&mut window, "Agent { address: \"api@studio\"");
     go(&mut window, &["press:down", "press:enter"]);
-    has(&mut window, "Write { to: \"api@studio\"");
+    has(&mut window, "place: agent api@studio");
     // What is typed there is text, also where a page has keys of its own.
-    go(&mut window, &["type:jmq", "press:escape", "press:cmd-5"]);
+    go(&mut window, &["type:jmq"]);
+    has(&mut window, "Some(\"jmq\")");
+    go(&mut window, &["press:cmd-2"]);
     has(&mut window, "place: Usage\nfront: None");
     // Typing into nothing does nothing.
-    for page in ["press:cmd-1", "press:cmd-4"] {
+    for page in ["press:cmd-1", "press:cmd-2"] {
         go(&mut window, &[page, "type:amndrvfq", "press:a", "press:m", "press:d", "press:n", "press:q"]);
         has(&mut window, "front: None");
     }
@@ -246,9 +281,11 @@ fn search_finds_sessions_pages_and_what_was_said() {
     go(&mut window, &["press:enter"]);
     has(&mut window, "place: talk \"Hide the lag\"");
     go(&mut window, &["press:cmd-k", "press:up", "press:enter"]);
-    has(&mut window, "place: Settings");
+    has(&mut window, "place: agent net@arch");
+    go(&mut window, &["press:cmd-k", "type:usage", "press:enter"]);
+    has(&mut window, "place: Usage");
     go(&mut window, &["press:cmd-k", "type:nothing like this", "press:enter", "press:escape"]);
-    has(&mut window, "place: Settings\nfront: None");
+    has(&mut window, "place: Usage\nfront: None");
 }
 
 fn commands_files_and_pictures_go_into_a_message() {
@@ -311,7 +348,7 @@ fn a_session_has_a_terminal_and_the_sidebar_hides() {
 fn lines_come_one_after_the_other_and_stay() {
     let mut window = window();
     // Once everything has come, the same page looks the same, however often it is drawn.
-    go(&mut window, &["click:page-Tests", "click:page-Overview"]);
+    go(&mut window, &["click:page-Usage", "click:page-Overview"]);
     let ids = window.ids().unwrap();
     window.settle().unwrap();
     assert_eq!(window.ids().unwrap(), ids);
@@ -327,12 +364,54 @@ fn lines_come_one_after_the_other_and_stay() {
 
 fn an_issue_begins_a_session() {
     let mut window = window();
-    go(&mut window, &["click:page-Issues"]);
+    go(&mut window, &["click:page-Overview"]);
     let ids = window.ids().unwrap();
     let start = ids.iter().find(|id| id.starts_with("start-")).and_then(|id| id.split(' ').next()).expect("no free issue");
     go(&mut window, &[&format!("click:{start}")]);
     has(&mut window, "place: new, \"Take issue ");
     has(&mut window, "`claim`");
+}
+
+fn nothing_is_lost_while_the_system_holds_the_window() {
+    let mut window = window();
+    // It answers while the window is dragged, for example, and nothing can be changed then.
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "held:press:enter", "wait:Needs you"]);
+    go(&mut window, &["held:click:allow", "wait:14 passed"]);
+    has(&mut window, "runs: false");
+}
+
+fn two_sessions_are_open_side_by_side() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:split"]);
+    has(&mut window, "place: talk \"Rewrite the quickstart guide\"");
+    has(&mut window, "beside: Some(Talk(");
+    // What is written goes to the side it is written in, and the other one goes on by itself.
+    go(&mut window, &["type:On the right", "at:480,690"]);
+    has(&mut window, "place: talk \"Hide the lag\"");
+    go(&mut window, &["click:allow", "wait:14 passed", "type:On the left", "at:940,690"]);
+    has(&mut window, "place: talk \"Rewrite the quickstart guide\"");
+    go(&mut window, &["press:cmd-w"]);
+    has(&mut window, "beside: None");
+    has(&mut window, "place: talk \"Hide the lag\"");
+    // Nothing is open twice: going to what is on the other side goes to that side.
+    go(&mut window, &["press:cmd-shift-s", "click:side-api@studio", "press:cmd-1"]);
+    has(&mut window, "beside: Some(Talk(");
+    go(&mut window, &["press:cmd-n", "press:cmd-1", "press:cmd-w"]);
+    has(&mut window, "beside: None");
+    // What is deleted leaves its side.
+    go(&mut window, &["click:t-done", "press:cmd-shift-s", "click:t-done", "press:cmd-w", "click:t-done"]);
+    go(&mut window, &["press:cmd-shift-s", "click:t-done"]);
+    let more = window.ids().unwrap().iter().filter(|id| id.starts_with("talk-more")).count();
+    assert_eq!(more, 2);
+}
+
+fn environments_fold_and_stay_folded() {
+    let mut window = window();
+    go(&mut window, &["click:env-#game"]);
+    assert!(window.step("click:side-api@studio").is_err());
+    go(&mut window, &["click:env-#game", "click:side-api@studio"]);
+    go(&mut window, &["click:new-in-site"]);
+    has(&mut window, "place: new");
 }
 
 fn main() {
@@ -360,6 +439,10 @@ fn main() {
         ("commands_files_and_pictures_go_into_a_message", commands_files_and_pictures_go_into_a_message),
         ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
         ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),
+        ("computers_are_renamed_from_wherever_they_are_shown", computers_are_renamed_from_wherever_they_are_shown),
+        ("nothing_is_lost_while_the_system_holds_the_window", nothing_is_lost_while_the_system_holds_the_window),
+        ("two_sessions_are_open_side_by_side", two_sessions_are_open_side_by_side),
+        ("environments_fold_and_stay_folded", environments_fold_and_stay_folded),
         ("lines_come_one_after_the_other_and_stay", lines_come_one_after_the_other_and_stay),
         ("an_issue_begins_a_session", an_issue_begins_a_session),
     ];

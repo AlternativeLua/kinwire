@@ -61,11 +61,13 @@ pub struct Look {
     /// Red, green and the rest in sessions. Off, they are greys like everything else.
     pub colored: bool,
     pub glass: bool,
+    /// Whether sessions can be followed from the Claude app.
+    pub remote: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { shade: Shade::default(), colored: false, glass: true }
+        Self { shade: Shade::default(), colored: false, glass: true, remote: true }
     }
 }
 
@@ -91,6 +93,21 @@ fn wants_solid() -> bool {
 fn wants_still() -> bool {
     false
 }
+
+/// Puts the icon in the Dock. The app has its own there, but a program that is started in a terminal has none.
+#[cfg(target_os = "macos")]
+pub fn show_icon() {
+    use objc2::{AnyThread as _, MainThreadMarker};
+    let Some(main) = MainThreadMarker::new() else { return };
+    let data = objc2_foundation::NSData::with_bytes(include_bytes!("icon.png"));
+    if let Some(image) = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data) {
+        // SAFETY: this is the main thread, and the image is whole.
+        unsafe { objc2_app_kit::NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_icon() {}
 
 impl Look {
     pub fn load(home: &Home) -> Self {
@@ -191,11 +208,12 @@ fn knob() -> Hsla {
 
 /// A pane in front of everything, which catches the light from above.
 pub fn pane() -> Background {
-    let color = floating();
+    // A little shows through it, as the page behind steps back while it is there.
+    let color = if is_glass() { floating().alpha(if is_dark() { 0.9 } else { 0.96 }) } else { floating() };
     if !is_glass() {
         return color.into();
     }
-    let lit = color.blend(white().opacity(if is_dark() { 0.05 } else { 1.0 }));
+    let lit = floating().blend(white().opacity(if is_dark() { 0.05 } else { 1.0 })).alpha(color.a);
     linear_gradient(180.0, linear_color_stop(lit, 0.0), linear_color_stop(color, 0.3))
 }
 

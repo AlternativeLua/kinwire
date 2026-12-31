@@ -3,9 +3,15 @@
 ## Unreleased
 
 ### Features
-- `kinwire app` opens Kinwire in a window: every page of the overview, its settings, and whole sessions to read. It is left out unless built with `--features gui`.
+- `kinwire app` opens Kinwire in a window, with its sessions, an overview, usage and settings. It is left out unless built with `--features gui`.
+- The sidebar lists your environments. Each project unfolds into its sessions, and into the computers that take part with their agents. A sign says who works, who is online and who needs you.
+- The overview has one card for each environment, with its sessions, issues, tests and locked files, and one for your computers, where you can rename them.
+- Two sessions can be open side by side, with Cmd+Shift+S or a Cmd-click in the sidebar.
+- Write to agents on other computers, and to their people, in the same place as your own sessions.
+- Claude sessions of the window connect to Remote Control by themselves, so you can go on with them in the Claude app. The settings can turn that off.
+- The settings are a window of their own, sorted by kind, with a search.
 - Sessions in that window are conversations. Say what should happen, allow or decline each step where it asks, answer its questions, and see what it changed. Choose the model, the effort and how much it may do for every message.
-- Several sessions work side by side, each in the project itself or in a git worktree of its own. The sidebar says which one needs you. They stay when you quit, and you can settle, rename or delete them, or go on in a terminal.
+- Several sessions work side by side, each in the project itself or in a git worktree of its own. They stay when you quit, and you can settle, rename or delete them, or go on in a terminal.
 - Search with Cmd+K finds sessions by their name or by what was said in them, projects and pages.
 - While you write, `/` offers the agent's commands and `@` the files of the project. Pictures can be pasted, dropped or chosen.
 - See what a session changed next to everything that is not committed. Choose files, write a message and commit, and push it or open a pull request if you want.

@@ -86,6 +86,20 @@ pub enum Row {
     Set(Set),
 }
 
+#[cfg(feature = "gui")]
+impl Row {
+    /// The page it is on in the terminal, which also says what opening it does.
+    pub(crate) fn tab(&self) -> Tab {
+        match self {
+            Row::Here | Row::Computer(_) | Row::Agent(_) | Row::Lock(_) => Tab::Overview,
+            Row::Issue(..) => Tab::Issues,
+            Row::Run(_) | Row::Check(..) => Tab::Tests,
+            Row::Letter(_) => Tab::Messages,
+            Row::Set(_) => Tab::Settings,
+        }
+    }
+}
+
 /// An issue as the overview shows it.
 pub struct IssueLine {
     pub room: String,
@@ -587,8 +601,12 @@ impl App {
     }
 
     pub fn rows(&self) -> Vec<Row> {
+        self.rows_of(self.tab)
+    }
+
+    pub(crate) fn rows_of(&self, tab: Tab) -> Vec<Row> {
         let Some(d) = &self.data else { return Vec::new() };
-        match self.tab {
+        match tab {
             Tab::Overview => {
                 let agents = |at: &str| {
                     let end = format!("@{at}");
