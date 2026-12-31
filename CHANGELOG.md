@@ -4,7 +4,8 @@
 
 ### Features
 - `kinwire app` opens Kinwire in a window: every page of the overview, its settings, and whole sessions to read. It is left out unless built with `--features gui`.
-- Start sessions in that window. Choose the project, the agent or account, and a first message, and follow each in a terminal of its own.
+- Sessions in that window are conversations. Say what should happen, allow or decline each step where it asks, answer its questions, and see what it changed. Choose the model, the effort and how much it may do for every message.
+- Several sessions work side by side, each in the project itself or in a git worktree of its own. The sidebar says which one needs you. They stay when you quit, and you can settle, rename or delete them, or go on in a terminal.
 - The window is grey, dark or light, and so is what agents draw in it. Their own colours can be turned on in the settings.
 
 ## 0.10.0

@@ -8,6 +8,7 @@ pub mod gui;
 pub mod home;
 pub mod ipc;
 pub mod issues;
+pub mod launch;
 pub mod locks;
 pub mod mcp;
 pub mod net;

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// Of the agent that may have started this window, and not for those it starts.
-const NOT_PASSED_ON: [&str; 6] = [
+pub const NOT_PASSED_ON: [&str; 6] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SSE_PORT",

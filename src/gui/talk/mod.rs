@@ -1,0 +1,566 @@
+//! Conversations with agents, as the window keeps them. An agent's own way to talk is translated in `claude` and `codex`, and
+//! everything else only knows what is here.
+
+pub mod claude;
+pub mod codex;
+pub mod process;
+pub mod store;
+
+use crate::wire::now;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What an agent may do without asking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Supervised,
+    Edits,
+    Auto,
+    Plan,
+    Full,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 5] = [Mode::Supervised, Mode::Edits, Mode::Auto, Mode::Plan, Mode::Full];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Supervised => "Supervised",
+            Mode::Edits => "Accept edits",
+            Mode::Auto => "Auto",
+            Mode::Plan => "Plan first",
+            Mode::Full => "Full access",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Mode::Supervised => "asks before commands and changes",
+            Mode::Edits => "changes files, asks before commands",
+            Mode::Auto => "asks only about risky steps",
+            Mode::Plan => "makes a plan and changes nothing",
+            Mode::Full => "never asks",
+        }
+    }
+}
+
+/// What a person chooses for a conversation, and can change between two messages.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    /// Empty for the usual one of the agent.
+    pub model: String,
+    pub effort: String,
+    pub mode: Mode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hunk {
+    pub old: u64,
+    pub new: u64,
+    /// Each begins with a space, a plus or a minus.
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub path: String,
+    pub hunks: Vec<Hunk>,
+}
+
+impl Change {
+    /// How many lines came and went.
+    pub fn count(&self) -> (usize, usize) {
+        let begins = |sign: char| self.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.starts_with(sign)).count();
+        (begins('+'), begins('-'))
+    }
+
+    /// A file that is new.
+    pub fn whole(path: &str, text: &str, sign: char) -> Self {
+        let lines = text.lines().map(|l| format!("{sign}{l}")).collect();
+        Self { path: path.into(), hunks: vec![Hunk { old: 1, new: 1, lines }] }
+    }
+
+    /// What `diff -u` writes, without needing its first lines.
+    pub fn unified(path: &str, text: &str) -> Self {
+        let mut hunks: Vec<Hunk> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("@@ -") {
+                let at = |part: Option<&str>| part.and_then(|p| p.split([',', ' ']).next()?.parse().ok()).unwrap_or(1);
+                let mut parts = rest.split(" +");
+                hunks.push(Hunk { old: at(parts.next()), new: at(parts.next()), lines: Vec::new() });
+            } else if let Some(hunk) = hunks.last_mut().filter(|_| line.starts_with([' ', '+', '-'])) {
+                hunk.lines.push(line.into());
+            }
+        }
+        Self { path: path.into(), hunks }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Runs,
+    Done,
+    Failed,
+}
+
+/// Something the agent did, such as a command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub id: String,
+    /// In words, such as "Ran" or "Edited".
+    pub verb: String,
+    pub what: String,
+    #[serde(default)]
+    pub output: String,
+    pub state: State,
+    #[serde(default)]
+    pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Item {
+    You {
+        text: String,
+        at: i64,
+    },
+    Said {
+        text: String,
+    },
+    Step(Step),
+    Note {
+        text: String,
+        bad: bool,
+    },
+    /// The end of a turn, and how long it took.
+    End {
+        ms: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub several: bool,
+    /// Its words, and what they mean.
+    pub options: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wants {
+    /// To do this. `always` is there where it can be allowed for the whole session.
+    Leave {
+        always: bool,
+    },
+    Answers(Vec<Question>),
+    /// To begin with this plan.
+    Plan(String),
+}
+
+/// Something the agent waits for the person with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    /// As the agent named it, which can be a number.
+    pub id: Value,
+    pub title: String,
+    pub detail: String,
+    pub wants: Wants,
+    /// What the agent sent, for the answer.
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    Yes,
+    Always,
+    /// With what the person wrote, if anything.
+    No(String),
+    /// One for each question.
+    Answers(Vec<String>),
+}
+
+/// What comes from an agent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum News {
+    Models(Vec<Model>),
+    /// What the agent calls this conversation, to go on with it later.
+    Session(String),
+    /// The account that was chosen for it.
+    Login(String),
+    Began,
+    /// More of what it is writing.
+    Text(String),
+    /// All of it, in place of the parts.
+    Said(String),
+    Step(Step),
+    /// How a step went. It keeps its words.
+    Went {
+        id: String,
+        output: String,
+        failed: bool,
+        changes: Vec<Change>,
+    },
+    Ask(Box<Ask>),
+    /// It no longer waits for this answer.
+    Gone(Value),
+    Note {
+        text: String,
+        bad: bool,
+    },
+    Ended {
+        problem: Option<String>,
+    },
+    /// The program is gone.
+    Closed {
+        problem: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Order {
+    Say(String),
+    Stop,
+    Answer(Box<Ask>, Reply),
+    Mode(Mode),
+}
+
+/// Translates one agent's own way to talk, a line of JSON at a time.
+pub trait Talks: Send {
+    /// What to send at first.
+    fn hello(&mut self) -> Vec<Value>;
+    /// What a line means, and what has to be sent back.
+    fn heard(&mut self, line: &Value) -> (Vec<News>, Vec<Value>);
+    fn order(&mut self, order: Order) -> Vec<Value>;
+}
+
+/// A worktree made for one conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub path: std::path::PathBuf,
+    pub branch: String,
+}
+
+/// What is kept of a conversation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    /// The project.
+    pub folder: std::path::PathBuf,
+    pub worktree: Option<Worktree>,
+    /// As `providers` writes it. It stays the same, as only this account knows the conversation.
+    pub login: String,
+    pub options: Options,
+    pub session: Option<String>,
+    pub used: i64,
+    pub settled: bool,
+    /// It has ended a turn that the person has not looked at.
+    pub news: bool,
+    pub draft: String,
+    pub items: Vec<Item>,
+}
+
+impl Thread {
+    pub fn place(&self) -> &std::path::Path {
+        self.worktree.as_ref().map_or(&self.folder, |w| &w.path)
+    }
+}
+
+/// A short name from a message: its first line, up to the end of a word.
+pub fn title_of(text: &str) -> String {
+    const MOST: usize = 60;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New session");
+    if line.chars().count() <= MOST {
+        return line.into();
+    }
+    let cut: String = line.chars().take(MOST).collect();
+    format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(words, _)| words))
+}
+
+/// A conversation, and what goes on in it now.
+#[derive(Default)]
+pub struct Talk {
+    pub thread: Thread,
+    /// When the turn began that runs now.
+    pub began: Option<i64>,
+    /// Some of what it said is here, and the rest is on its way.
+    pub writes: bool,
+    pub asks: Vec<Ask>,
+    /// Messages for when the turn is over.
+    pub queue: Vec<String>,
+    /// The person ended the turn, so that is no mistake.
+    pub stopping: bool,
+    pub orders: Option<tokio::sync::mpsc::UnboundedSender<Order>>,
+    /// What the program was started with.
+    pub runs_with: Options,
+    /// Which program it is, as news of an earlier one can still come.
+    pub run: u64,
+    /// Held by the program that runs, so that the next one waits for its end.
+    pub one_at_a_time: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Talk {
+    /// One from before. Whatever it did then is over.
+    pub fn kept(mut thread: Thread) -> Self {
+        for item in &mut thread.items {
+            if let Item::Step(step) = item
+                && step.state == State::Runs
+            {
+                step.state = State::Failed;
+            }
+        }
+        Self { thread, ..Self::default() }
+    }
+
+    pub fn runs(&self) -> bool {
+        self.began.is_some()
+    }
+
+    fn begin(&mut self) {
+        self.began = Some(now());
+        self.thread.news = false;
+        self.thread.settled = false;
+    }
+
+    /// Writes the person's message down. The caller sends it.
+    pub fn say(&mut self, text: &str) {
+        if self.thread.items.is_empty() {
+            self.thread.title = title_of(text);
+        }
+        self.thread.used = now();
+        self.thread.items.push(Item::You { text: text.into(), at: now() });
+        self.stopping = false;
+        self.begin();
+    }
+
+    pub fn stop(&mut self) {
+        self.stopping = true;
+        self.asks.clear();
+        if let Some(orders) = &self.orders {
+            let _ = orders.send(Order::Stop);
+        }
+    }
+
+    pub fn answer(&mut self, reply: Reply) {
+        if self.asks.is_empty() {
+            return;
+        }
+        let ask = self.asks.remove(0);
+        // The plan is what it goes on with, and then it asks as usual.
+        if matches!((&ask.wants, &reply), (Wants::Plan(_), Reply::Yes)) {
+            self.thread.options.mode = Mode::Supervised;
+            self.runs_with.mode = Mode::Supervised;
+        }
+        if let Wants::Answers(questions) = &ask.wants
+            && let Reply::Answers(answers) = &reply
+        {
+            let said = questions.iter().zip(answers).map(|(q, a)| format!("{} {a}", q.text)).collect::<Vec<_>>();
+            self.thread.items.push(Item::Note { text: said.join("\n"), bad: false });
+        }
+        if let Reply::No(words) = &reply
+            && !words.is_empty()
+        {
+            self.thread.items.push(Item::You { text: words.clone(), at: now() });
+        }
+        if let Some(orders) = &self.orders {
+            let _ = orders.send(Order::Answer(Box::new(ask), reply));
+        }
+    }
+
+    fn end(&mut self) {
+        for item in &mut self.thread.items {
+            if let Item::Step(step) = item
+                && step.state == State::Runs
+            {
+                step.state = State::Failed;
+            }
+        }
+        self.asks.clear();
+        self.writes = false;
+        self.stopping = false;
+        if let Some(began) = self.began.take() {
+            self.thread.items.push(Item::End { ms: (now() - began).max(0) });
+            self.thread.used = now();
+            self.thread.news = true;
+        }
+    }
+
+    /// Whether a turn has ended by it.
+    pub fn heard(&mut self, news: News) -> bool {
+        // Another agent can wake it with a message, and then a turn begins that nobody here asked for.
+        let works = matches!(news, News::Began | News::Text(_) | News::Said(_) | News::Step(_) | News::Ask(_));
+        if works && !self.runs() {
+            let text = "Woken by a message from another agent".to_string();
+            self.thread.items.push(Item::Note { text, bad: false });
+            self.begin();
+        }
+        let runs = self.runs();
+        let items = &mut self.thread.items;
+        // An agent can name its steps anew in each turn.
+        let turn = items.iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |end| end + 1);
+        match news {
+            News::Models(_) | News::Began => {}
+            News::Session(id) => self.thread.session = Some(id),
+            News::Login(login) => self.thread.login = login,
+            News::Text(more) => match items.last_mut().filter(|_| self.writes) {
+                Some(Item::Said { text }) => text.push_str(&more),
+                _ => {
+                    items.push(Item::Said { text: more });
+                    self.writes = true;
+                }
+            },
+            News::Said(all) => {
+                match items.last_mut().filter(|_| self.writes) {
+                    Some(Item::Said { text }) => *text = all,
+                    _ if all.trim().is_empty() => {}
+                    _ => items.push(Item::Said { text: all }),
+                }
+                self.writes = false;
+            }
+            News::Step(step) => {
+                self.writes = false;
+                let known = items[turn..].iter_mut().rev().find(|i| matches!(i, Item::Step(s) if s.id == step.id));
+                match known {
+                    Some(item) => *item = Item::Step(step),
+                    None => items.push(Item::Step(step)),
+                }
+            }
+            News::Went { id, output, failed, changes } => {
+                let step = items[turn..].iter_mut().rev().find_map(|i| match i {
+                    Item::Step(s) if s.id == id => Some(s),
+                    _ => None,
+                });
+                if let Some(step) = step {
+                    step.state = if failed { State::Failed } else { State::Done };
+                    (step.output, step.changes) = (output, changes);
+                }
+            }
+            News::Ask(ask) => self.asks.push(*ask),
+            News::Gone(id) => self.asks.retain(|a| a.id != id),
+            News::Note { text, bad } => items.push(Item::Note { text, bad }),
+            News::Ended { problem } => {
+                match (self.stopping, problem) {
+                    (true, _) => items.push(Item::Note { text: "You stopped it".into(), bad: false }),
+                    (_, Some(text)) => items.push(Item::Note { text, bad: true }),
+                    _ => {}
+                }
+                self.end();
+                return true;
+            }
+            News::Closed { problem } => {
+                self.orders = None;
+                if runs {
+                    let text = problem.unwrap_or_else(|| "The agent ended before it was done".into());
+                    items.push(Item::Note { text, bad: true });
+                    self.end();
+                }
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Everything it changed in these items, file by file and in the order it did.
+    pub fn changes(&self, items: std::ops::Range<usize>) -> Vec<Change> {
+        let mut all: Vec<Change> = Vec::new();
+        for item in self.thread.items.get(items).unwrap_or_default() {
+            let Item::Step(step) = item else { continue };
+            for change in &step.changes {
+                match all.iter_mut().find(|c| c.path == change.path) {
+                    Some(known) => known.hunks.extend(change.hunks.iter().cloned()),
+                    None => all.push(change.clone()),
+                }
+            }
+        }
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(id: &str) -> News {
+        let step = Step {
+            id: id.into(),
+            verb: "Ran".into(),
+            what: "ls".into(),
+            output: String::new(),
+            state: State::Runs,
+            changes: vec![],
+        };
+        News::Step(step)
+    }
+
+    #[test]
+    fn what_is_written_grows_and_is_then_replaced_by_all_of_it() {
+        let mut talk = Talk::default();
+        talk.say("Fix the lobby\nand more");
+        assert_eq!(talk.thread.title, "Fix the lobby");
+        talk.heard(News::Text("Hel".into()));
+        talk.heard(News::Text("lo".into()));
+        talk.heard(News::Said("Hello.".into()));
+        talk.heard(step("a"));
+        talk.heard(News::Said("Bye.".into()));
+        assert!(talk.heard(News::Ended { problem: None }));
+        let kinds: Vec<_> = talk.thread.items.iter().skip(1).collect();
+        assert!(matches!(&kinds[0], Item::Said { text } if text == "Hello."));
+        // A step without an answer did not go well.
+        assert!(matches!(&kinds[1], Item::Step(s) if s.state == State::Failed));
+        assert!(matches!(&kinds[2], Item::Said { text } if text == "Bye.") && matches!(kinds[3], Item::End { .. }));
+        assert!(talk.thread.news && !talk.runs());
+        // The same name in another turn is another step.
+        talk.say("Again");
+        talk.heard(step("a"));
+        talk.heard(News::Went { id: "a".into(), output: String::new(), failed: false, changes: vec![] });
+        let states: Vec<_> =
+            talk.thread.items.iter().filter_map(|i| if let Item::Step(s) = i { Some(s.state) } else { None }).collect();
+        assert_eq!(states, [State::Failed, State::Done]);
+    }
+
+    #[test]
+    fn a_message_from_another_agent_wakes_it() {
+        let mut talk = Talk::default();
+        talk.heard(News::Session("s".into()));
+        assert!(!talk.runs());
+        talk.heard(News::Began);
+        assert!(talk.runs() && matches!(&talk.thread.items[0], Item::Note { bad: false, .. }));
+    }
+
+    #[test]
+    fn stopping_and_dying_are_told_apart() {
+        let mut talk = Talk::default();
+        talk.say("Go");
+        talk.stop();
+        talk.heard(News::Ended { problem: Some("aborted".into()) });
+        assert!(talk.thread.items.contains(&Item::Note { text: "You stopped it".into(), bad: false }));
+        talk.say("Again");
+        talk.heard(News::Closed { problem: Some("It crashed".into()) });
+        assert!(talk.thread.items.contains(&Item::Note { text: "It crashed".into(), bad: true }) && !talk.runs());
+        // One that ends while nothing runs says nothing.
+        let before = talk.thread.items.len();
+        talk.heard(News::Closed { problem: None });
+        assert_eq!(talk.thread.items.len(), before);
+    }
+
+    #[test]
+    fn differences_are_read_and_counted() {
+        let change = Change::unified("a.rs", "--- a\n+++ b\n@@ -3,2 +4,3 @@ fn x\n one\n-two\n+three\n+four\n@@ -9 +11 @@\n-x\n");
+        assert_eq!((change.hunks[0].old, change.hunks[0].new, change.hunks[1].old), (3, 4, 9));
+        assert_eq!(change.count(), (2, 2));
+        assert_eq!(Change::whole("b", "one\ntwo\n", '+').count(), (2, 0));
+        assert!(title_of(&"word ".repeat(40)).chars().count() <= 61);
+    }
+}

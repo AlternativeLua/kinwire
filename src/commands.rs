@@ -6,6 +6,7 @@ use kinwire::credit::{self, CreditView};
 use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
 use kinwire::issues;
+use kinwire::launch;
 use kinwire::locks::{LockView, issue_key, issue_name};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
@@ -236,9 +237,9 @@ async fn chosen(home: &Home) -> Result<Opening> {
         println!("#{room} uses {}.", providers::said(&open.preferred));
     }
     if let Some(why) = &open.why {
-        println!("{}", switched(&open, why));
+        println!("{}", launch::switched(&open, why));
     } else if open.blocked {
-        println!("{}", stuck(&open));
+        println!("{}", launch::stuck(&open));
     }
     Ok(open)
 }
@@ -320,57 +321,17 @@ fn claude_account(home: &Home, login: &Login, claude: &mut std::process::Command
     Ok(())
 }
 
-/// How many tokens Ollama recommends for agents that write code.
-const ENOUGH: u64 = 64_000;
-
 /// Claude Code with a model on this computer. It has the usual settings and plugins, and none of the login.
 fn local_model(login: &Login, start: &str, claude: &mut std::process::Command) -> Result<()> {
-    let provider = login.provider;
-    let address = provider.address().context("it has no address")?;
-    let models = provider.models().map_err(|error| anyhow::anyhow!("{error:#}. Start it, for example with: {start}"))?;
-    let model = match (login.account.as_str(), &models[..]) {
-        (_, []) => bail!("{} has no models yet; get one there first", provider.name),
-        ("", [only]) => only.clone(),
-        ("", _) => bail!("say which model: kinwire open --with {}/{}\nThere are: {}", provider.id, models[0], models.join(", ")),
-        // Ollama also takes a name without its tag, which is then the latest.
-        (name, _) if models.iter().any(|m| m == name || m.strip_suffix(":latest") == Some(name)) => name.to_string(),
-        (name, _) => bail!("{} has no model {name}. There are: {}", provider.name, models.join(", ")),
-    };
-    println!("Claude Code uses {model} on {}, and not your Claude account. Loading it…", provider.name);
-    if let Some(size) = provider.context(&model) {
-        if size < ENOUGH {
-            println!(
-                "Note: Ollama gives this model {size} tokens, and Claude Code needs {ENOUGH} or more. What does not fit is forgotten \
-                 without a word. Set a larger context length in Ollama’s settings, or start it with: \
-                 OLLAMA_CONTEXT_LENGTH={ENOUGH} ollama serve"
-            );
-            ensure!(size >= ENOUGH / 2 || confirm("Open it anyway?")?, "it was not opened");
-        }
-        // Claude Code cannot know this about a model that is not from Anthropic, and takes it for far more.
-        claude.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", size.to_string());
+    const ENOUGH: u64 = launch::ENOUGH;
+    let model = launch::model_of(login, start)?;
+    println!("Claude Code uses {model} on {}, and not your Claude account. Loading it…", login.provider.name);
+    let size = login.provider.context(&model);
+    if let Some(size) = size.filter(|size| *size < ENOUGH) {
+        println!("Note: {}", launch::too_small(size));
+        ensure!(size >= ENOUGH / 2 || confirm("Open it anyway?")?, "it was not opened");
     }
-    // Whatever would lead to Anthropic or another service is taken out, so that nothing goes there by accident.
-    let others = [
-        "ANTHROPIC_API_KEY",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "ANTHROPIC_CUSTOM_HEADERS",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ];
-    for key in others {
-        claude.env_remove(key);
-    }
-    let token = std::env::var("LLAMA_API_KEY").ok().filter(|_| provider.id == "llamacpp").unwrap_or_else(|| provider.id.into());
-    claude
-        .env("ANTHROPIC_BASE_URL", address)
-        .env("ANTHROPIC_AUTH_TOKEN", token)
-        .env("CLAUDE_CODE_ATTRIBUTION_HEADER", "0")
-        .env(providers::LOGIN, Login { provider, account: model.clone() }.key());
-    // Small tasks and helpers ask for models by these names, which only Anthropic has.
-    for size in ["OPUS", "SONNET", "HAIKU"] {
-        claude.env(format!("ANTHROPIC_DEFAULT_{size}_MODEL"), &model);
-    }
+    launch::use_local(login.provider, &model, size, claude)?;
     claude.args(["--model", &model]);
     Ok(())
 }
@@ -425,29 +386,6 @@ pub fn connect(agent: &str, remove: bool) -> Result<()> {
     connect::connect(&login)?;
     println!("Kinwire is now part of {}. It counts for new sessions.", login.said());
     Ok(())
-}
-
-fn capital(text: &str) -> String {
-    let mut rest = text.chars();
-    rest.next().map(|c| c.to_uppercase().chain(rest).collect()).unwrap_or_default()
-}
-
-fn switched(open: &Opening, why: &str) -> String {
-    let preferred = capital(&providers::said(&open.preferred));
-    let used = providers::said(&open.login);
-    match why {
-        "hit" => format!("{preferred} is at its limit, so this session uses {used}."),
-        "near" => format!("{preferred} is near its limit, so this session uses {used}."),
-        "missing" => format!("The folder of {preferred} is missing, so this session uses {used}."),
-        amount => format!("{preferred} is at {amount}% or more, so this session uses {used}."),
-    }
-}
-
-fn stuck(open: &Opening) -> String {
-    format!(
-        "{} has reached the amount for switching, and no other account can be used. Opening it anyway.",
-        capital(&providers::said(&open.preferred))
-    )
 }
 
 fn plan_limits(home: &Home, value: &str) -> Result<()> {

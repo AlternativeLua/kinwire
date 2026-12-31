@@ -2,6 +2,8 @@
 //!
 //!     cargo run --features gui-preview --example window -- shot:overview click:page-Messages shot:messages
 
+use super::chat::{Chats, Engine};
+use super::talk::{Item, Thread, Worktree, store::Store};
 use super::{Icons, Shell, init, theme::Look, theme::Shade};
 use crate::credit::CreditView;
 use crate::issues::{Issue, Issues};
@@ -252,6 +254,32 @@ fn conversation() -> Page {
     Page { start: 0, end: 900, pieces }
 }
 
+/// Conversations from before, in every state one can be in.
+fn earlier() -> Vec<Thread> {
+    let thread = |id: &str, title: &str, folder: PathBuf, login: &str, ago: i64| Thread {
+        id: id.into(),
+        title: title.into(),
+        folder,
+        login: login.into(),
+        session: Some("s-0".into()),
+        used: now() - ago * MINUTE,
+        ..Thread::default()
+    };
+    let game = std::env::temp_dir;
+    let mut done = thread("t-done", "Rewrite the quickstart guide", "/work/site".into(), "codex", 24);
+    done.items = vec![
+        Item::You { text: "Rewrite the quickstart guide".into(), at: now() },
+        Item::Said { text: "It is half as long now.".into() },
+        Item::End { ms: 134_000 },
+    ];
+    done.news = true;
+    let mut tree = thread("t-tree", "Cache search results", game(), "", 190);
+    tree.worktree = Some(Worktree { path: game().join("not-there"), branch: "kinwire/cache-search-3f2a".into() });
+    let mut settled = thread("t-old", "Upgrade to Rust 1.100", game(), "", 2000);
+    settled.settled = true;
+    vec![done, tree, settled]
+}
+
 /// What the background program would say, for the little that is tried here. Everything else it would just do.
 pub(super) fn answer(act: &Act) -> Option<Event> {
     match act {
@@ -287,12 +315,51 @@ printf '  \033[31m⏵⏵ red\033[0m \033[33myellow\033[0m \033[34mblue\033[0m \0
 while read -r line; do printf 'you said: %s\n' "$line"; [ "$line" = stop ] && exit 3; done
 "#;
 
+/// Talks as Claude Code does with programs. What it is asked decides what it does: `ask` has it ask a question, `plan` make a
+/// plan, `slow` go on until it is stopped, and everything else change a file after asking.
+const TALKS: &str = r##"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+text() { say '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
+ends() { say '{"type":"result","subtype":"success","is_error":false,"result":""}'; }
+wants() { say '{"type":"control_request","request_id":"'"$1"'","request":{"subtype":"can_use_tool","tool_name":"'"$2"'","input":'"$3"',"permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}}'; }
+P='src/net/predict.rs'
+while read -r line; do case "$line" in
+*'"initialize"'*)
+  say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}]}}}' ;;
+*'"interrupt"'*) say '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
+*'"type":"user"'*)
+  say '{"type":"system","subtype":"init","session_id":"s-1"}'
+  case "$line" in
+  *slow*) say '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"This takes a while"}}}' ;;
+  *"which drink"*) wants q AskUserQuestion '{"questions":[{"question":"Tea or coffee?","multiSelect":false,"options":[{"label":"Tea","description":"Calm"},{"label":"Coffee","description":"Quick"}]}]}' ;;
+  *"make a plan"*) wants p ExitPlanMode '{"plan":"1. **Look** at the netcode\n2. Guess where players go\n3. Try it with 200 ms of lag"}' ;;
+  *fail*) say '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}' ;;
+  *)
+    text 'I’ll look at how players move first.'
+    say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"'$P'"}}]}}'
+    say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"fn step(&mut self) {\n    self.place = place;\n}"}]}}'
+    say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":"Edit","input":{"file_path":"'$P'"}}]}}'
+    wants a Edit '{"file_path":"'$P'"}' ;;
+  esac ;;
+*'"allow"'*'"questions"'*) text 'Good choice.'; ends ;;
+*'"allow"'*'"plan"'*) text 'Then I begin.'; ends ;;
+*'"allow"'*)
+  say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"ok"}]},"tool_use_result":{"filePath":"'$P'","structuredPatch":[{"oldStart":12,"newStart":12,"lines":[" fn step(&mut self) {","-    self.place = place;","+    self.past.push(place);","+    self.place = self.guess();"," }"]}]}}'
+  say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"command":"cargo test net"}}]}}'
+  say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"running 14 tests\ntest result: ok. 14 passed"}]}}'
+  text 'Players no longer jump when lag spikes.\n\n- **Guess first.** Each step guesses the next place from the last ones.\n- **Then correct.** The real place comes in over 80 ms, in `predict.rs`.\n\n| Check | Result |\n|---|---|\n| Unit tests | 14 passed |\n| By hand | 200 ms of lag, no jumps |'
+  ends ;;
+*'"deny"'*) text 'Then I leave the file as it is.'; ends ;;
+esac; done
+"##;
+
 pub struct Preview {
     pub cx: HeadlessAppContext,
     pub window: AnyWindowHandle,
     shell: Entity<Shell>,
     shots: PathBuf,
     _folder: PathBuf,
+    _tokio: tokio::runtime::Runtime,
 }
 
 impl Preview {
@@ -302,6 +369,18 @@ impl Preview {
         let program = folder.join("stand-in");
         std::fs::write(&program, STAND_IN)?;
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        let talks = folder.join("talks");
+        std::fs::write(&talks, TALKS)?;
+        std::fs::set_permissions(&talks, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        let tokio = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        let (news, heard) = tokio::sync::mpsc::unbounded_channel();
+        let (finishing, stand_in) = (Arc::default(), Some(talks));
+        let engine = Engine { home: None, tokio: tokio.handle().clone(), news, finishing, stand_in };
+        let store = Store::at(folder.join("threads"));
+        if !empty {
+            earlier().iter().try_for_each(|thread| store.save(thread))?;
+        }
+        let chats = Chats::new(engine, store);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Icons),
@@ -312,9 +391,10 @@ impl Preview {
         cx.update(|cx| init(look, cx));
         let mut kept = None;
         let handle = cx.open_window(size(px(wide), px(high)), |window, cx| {
-            let shell = cx.new(|cx| Shell::new(None, look, program, cx));
+            let shell = cx.new(|cx| Shell::new(None, chats, look, program, cx));
             shell.update(cx, |shell, cx| {
                 window.focus(&shell.focus, cx);
+                shell.hear(heard, window, cx);
                 let mut data = sample();
                 if empty {
                     (data.agents, data.peers, data.rooms, data.locks) = Default::default();
@@ -331,7 +411,7 @@ impl Preview {
         let shots = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/shots");
         std::fs::create_dir_all(&shots)?;
         let shell = kept.context("the window did not open")?;
-        let mut preview = Self { cx, window: handle.into(), shell, shots, _folder: folder };
+        let mut preview = Self { cx, window: handle.into(), shell, shots, _folder: folder, _tokio: tokio };
         preview.cx.update_window(preview.window, |_, window, _| window.activate_window())?;
         preview.settle()?;
         Ok(preview)
@@ -359,7 +439,7 @@ impl Preview {
     /// What is in front, what was said, and where the person is.
     pub fn state(&mut self) -> String {
         let shell = self.shell.clone();
-        self.cx.update(|cx| shell.read(cx).state(cx))
+        self.cx.update(|cx| shell.read(cx).state())
     }
 
     /// How far any point of the picture is from being grey, from 0 to 255.
@@ -372,9 +452,9 @@ impl Preview {
     /// Waits until the session shows this.
     pub fn wait_for(&mut self, text: &str) -> Result<()> {
         let until = Instant::now() + Duration::from_secs(10);
-        while !self.session_text().contains(text) {
+        while !self.session_text().contains(text) && !self.state().contains(text) {
             if Instant::now() > until {
-                bail!("{text:?} never came:\n{}", self.session_text());
+                bail!("{text:?} never came:\n{}\n{}", self.session_text(), self.state());
             }
             std::thread::sleep(Duration::from_millis(20));
             self.settle()?;

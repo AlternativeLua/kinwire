@@ -31,8 +31,10 @@ both and ask one of them: *"Who is on kinwire?"*
 
 ## As a window
 
-`kinwire app` shows the same overview in a window, and opens sessions in it: choose a project, an agent and what it should do
-first. It is grey all over, dark or light. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
+`kinwire app` shows the same overview in a window, and has sessions in it as conversations: say what should happen in which
+project, allow or decline each step, see what was changed, and go on tomorrow. Each can work in a git worktree of its own.
+Claude Code, Codex and models on your computer talk this way; Grok Build and Antigravity open in a terminal there.
+Conversations are kept in `~/.kinwire/threads` until you delete them. The window is grey all over, dark or light. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
 
 ```bash
 cargo install --locked --features gui --git https://github.com/AlternativeLua/kinwire

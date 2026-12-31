@@ -43,9 +43,6 @@ struct Card {
 impl Shell {
     pub(super) fn front_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = match &self.front {
-            Some(Front::Start(start)) => {
-                Card { title: "New session".into(), body: vec![self.start_dialog(start, cx).into_any_element()], wide: 480.0 }
-            }
             Some(Front::Close(id)) => {
                 let id = *id;
                 let end = parts::primary_button("end", "End it").on_click(cx.listener(move |this, _, window, cx| {
@@ -54,8 +51,29 @@ impl Shell {
                 }));
                 self.sure("End this session?", "The agent stops what it is doing. What it changed so far stays.", end, cx)
             }
+            Some(Front::Delete(id)) => {
+                let id = id.clone();
+                let tree = self.chats.talk(&id).is_some_and(|t| t.thread.worktree.is_some());
+                let text = match tree {
+                    true => "The conversation is gone then. Its branch stays, and its worktree as well if there is work in it.",
+                    false => "The conversation is gone then. What it changed in the project stays.",
+                };
+                let yes = parts::primary_button("delete-it", "Delete it").on_click(cx.listener(move |this, _, window, cx| {
+                    this.front = None;
+                    this.delete_talk(&id, window, cx);
+                }));
+                self.sure("Delete this session?", text, yes, cx)
+            }
+            Some(Front::Name(id, line)) => {
+                let id = id.clone();
+                let done = parts::primary_button("name-it", "Rename")
+                    .on_click(cx.listener(move |this, _, window, cx| this.name_talk(&id, window, cx)));
+                let field = Input::new(line).id("name").aria_label("Name").into_any_element();
+                let foot = div().flex().justify_end().pt_6().child(done).into_any_element();
+                Card { title: "Rename".into(), body: vec![field, foot], wide: 420.0 }
+            }
             Some(Front::Quit) => {
-                let running = self.sessions.iter().filter(|s| s.over.is_none()).count();
+                let running = self.running();
                 let title = match running {
                     1 => "End the running session?".to_string(),
                     n => format!("End {n} running sessions?"),

@@ -4,6 +4,8 @@
 //! How it looks follows a few rules. Everything is grey, and what something means is said by a shape and a word. Space groups
 //! things, not boxes and lines. There is one primary button at most, and an empty page says in one line what to do.
 
+mod chat;
+mod chat_view;
 mod layers;
 mod pages;
 mod parts;
@@ -11,6 +13,7 @@ mod parts;
 pub mod preview;
 mod reader;
 mod start;
+mod talk;
 mod terminal;
 mod theme;
 
@@ -55,16 +58,35 @@ macro_rules! held {
         if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
     };
 }
-/// Pages in the sidebar. The settings have their place below.
-const PAGES: [(Tab, IconName); 5] = [
+/// Pages in the sidebar.
+const PAGES: [(Tab, IconName); 6] = [
     (Tab::Overview, IconName::LayoutDashboard),
     (Tab::Issues, IconName::CircleDot),
     (Tab::Tests, IconName::ListChecks),
     (Tab::Messages, IconName::MessageCircle),
     (Tab::Usage, IconName::Gauge),
+    (Tab::Settings, IconName::Settings),
 ];
 
-icon_assets!(MoreIcons, [CircleDot, ListChecks, MessageCircle, Gauge, SquarePen, ListFilter, Lock, X]);
+icon_assets!(
+    MoreIcons,
+    [
+        CircleDot,
+        ListChecks,
+        MessageCircle,
+        Gauge,
+        SquarePen,
+        ListFilter,
+        Lock,
+        LockOpen,
+        X,
+        GitBranch,
+        FileDiff,
+        Pencil,
+        Archive,
+        Trash
+    ]
+);
 
 /// The icons of the kit, and those it does not bring along.
 struct Icons;
@@ -111,10 +133,13 @@ impl Link {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 enum Place {
     Page,
-    Session(u64),
+    /// Where the next conversation begins.
+    New,
+    Talk(String),
+    Terminal(u64),
 }
 
 /// A session that runs in this window.
@@ -135,8 +160,9 @@ struct Open {
 
 /// What only this window asks. Everything else is a layer of the overview.
 enum Front {
-    Start(start::Start),
     Close(u64),
+    Delete(String),
+    Name(String, Entity<InputState>),
     Quit,
 }
 
@@ -160,9 +186,7 @@ pub struct Shell {
     sessions: Vec<Open>,
     next: u64,
     front: Option<Front>,
-    /// A first message that was begun and not sent.
-    begun: String,
-    last_folder: Option<PathBuf>,
+    chats: chat::Chats,
     fields: Option<Fields>,
     reading: ListState,
     fetching: bool,
@@ -177,7 +201,7 @@ fn key(code: KeyCode) -> Event {
 }
 
 impl Shell {
-    fn new(link: Option<Link>, look: Look, program: PathBuf, cx: &mut Context<Self>) -> Self {
+    fn new(link: Option<Link>, chats: chat::Chats, look: Look, program: PathBuf, cx: &mut Context<Self>) -> Self {
         Self {
             brain: Brain::new(),
             link,
@@ -189,8 +213,7 @@ impl Shell {
             sessions: Vec::new(),
             next: 0,
             front: None,
-            begun: String::new(),
-            last_folder: None,
+            chats,
             fields: None,
             reading: ListState::new(0, ListAlignment::Bottom, px(600.0)),
             fetching: false,
@@ -285,6 +308,10 @@ impl Shell {
             reader.at_top(self.reading.logical_scroll_top().item_ix < 4);
         }
         self.act(|_| Vec::new(), window, cx);
+        // The time it has worked for goes on.
+        if self.open_talk().is_some_and(talk::Talk::runs) {
+            cx.notify();
+        }
         self.fetch();
     }
 
@@ -488,14 +515,15 @@ impl Shell {
     }
 
     fn focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let session = match self.place {
-            Place::Session(id) => self.sessions.iter().find(|s| s.id == id),
+        if self.front.is_some() || self.layer().is_some() {
+            return window.focus(&self.focus, cx);
+        }
+        let terminal = match &self.place {
+            Place::Terminal(id) => self.sessions.iter().find(|s| s.id == *id).map(|s| s.view.focus_handle(cx)),
+            Place::New | Place::Talk(_) => self.chats.composer.as_ref().map(|c| c.area.focus_handle(cx)),
             Place::Page => None,
         };
-        match session {
-            Some(session) => window.focus(&session.view.focus_handle(cx), cx),
-            None => window.focus(&self.focus, cx),
-        }
+        window.focus(&terminal.unwrap_or_else(|| self.focus.clone()), cx);
     }
 
     fn go(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -515,7 +543,7 @@ impl Shell {
     }
 
     fn go_to_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.place = Place::Session(id);
+        self.place = Place::Terminal(id);
         if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
             session.calls = false;
         }
@@ -594,10 +622,10 @@ impl Shell {
     fn end_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.sessions.iter().position(|s| s.id == id);
         self.sessions.retain(|s| s.id != id);
-        if self.place == Place::Session(id) {
+        if self.place == Place::Terminal(id) {
             // The one that took its place, or the last.
             let next = at.and_then(|at| self.sessions.get(at).or(self.sessions.last())).map(|s| s.id);
-            self.place = next.map_or(Place::Page, Place::Session);
+            self.place = next.map_or(Place::Page, Place::Terminal);
         }
         self.focus_back(window, cx);
         cx.notify();
@@ -606,7 +634,7 @@ impl Shell {
     /// Asks before running sessions or an unsent message are lost. Returns whether the window may close now.
     fn may_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        if self.sessions.iter().any(|s| s.over.is_none()) && !matches!(self.front, Some(Front::Quit)) {
+        if self.running() > 0 && !matches!(self.front, Some(Front::Quit)) {
             self.front = Some(Front::Quit);
             window.focus(&self.focus, cx);
             return false;
@@ -615,21 +643,26 @@ impl Shell {
         if let Some((_, text, _)) = self.brain.toast.as_mut().filter(|_| !self.brain.quit) {
             *text = text.replace("Press esc again to quit without it", "Quit again to leave without it");
         }
+        if self.brain.quit {
+            self.leave_talks();
+            self.sessions.clear();
+        }
         self.brain.quit
+    }
+
+    /// How many agents work here right now.
+    fn running(&self) -> usize {
+        self.sessions.iter().filter(|s| s.over.is_none()).count() + self.chats.talks.iter().filter(|t| t.runs()).count()
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.may_quit(window, cx) {
-            self.sessions.clear();
             cx.quit();
         }
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(front) = self.front.take() {
-            if let Front::Start(start) = front {
-                self.begun = start.text(cx);
-            }
+        if self.front.take().is_some() {
             self.focus_back(window, cx);
         } else if !self.brain.layers.is_empty() {
             self.press(KeyCode::Esc, window, cx);
@@ -675,82 +708,73 @@ impl Shell {
 
     /// For tests, in words.
     #[cfg(feature = "gui-preview")]
-    fn state(&self, cx: &App) -> String {
+    fn state(&self) -> String {
         let front = match &self.front {
-            Some(Front::Start(start)) => format!("start a session: {:?}", start.text(cx)),
             Some(Front::Close(id)) => format!("close {id}?"),
             Some(Front::Quit) => "quit?".into(),
+            Some(Front::Delete(id)) => format!("delete {id}?"),
+            Some(Front::Name(..)) => "name?".into(),
             None => format!("{:?}", self.brain.layers.last()),
         };
-        let place = match self.place {
+        let place = match self.place.clone() {
             Place::Page => self.brain.tab.name().to_string(),
-            Place::Session(id) => format!("session {id}"),
+            Place::Terminal(id) => format!("terminal {id}"),
+            Place::New => format!("new, {:?} in {:?}", self.chats.draft.text, self.chats.draft.options),
+            Place::Talk(id) => match self.chats.talk(&id) {
+                Some(t) => {
+                    let (t, items) = (t, format!("{:?}", t.thread.items));
+                    let asks = t.asks.iter().map(|a| a.title.as_str()).collect::<Vec<_>>();
+                    let (runs, options) = (t.runs(), &t.thread.options);
+                    let title = &t.thread.title;
+                    format!("talk {title:?}, runs: {runs}, asks: {asks:?}, queue: {:?}, {options:?}, {items}", t.queue)
+                }
+                None => "a talk that is gone".into(),
+            },
         };
         let sessions = self.sessions.iter().map(|s| format!("{} {:?} {:?}", s.id, s.title, s.over)).collect::<Vec<_>>();
         let said = self.brain.toast.as_ref().map(|(_, text, _)| text);
-        format!("place: {place}\nfront: {front}\nsaid: {said:?}\nsessions: {}", sessions.join(", "))
+        let talks = self.chats.talks.iter().map(|t| {
+            let word = chat::Chats::state(t).map_or("", |(_, word)| word);
+            format!("{:?} {word} {}", t.thread.title, if t.thread.settled { "settled" } else { "" })
+        });
+        let talks = talks.collect::<Vec<_>>().join(", ");
+        format!("place: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}", sessions.join(", "))
     }
 
     fn side(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on_page = self.place == Place::Page;
         let tab = self.brain.tab;
+        // The conversations have the room, and the pages wait below as signs.
         let pages = PAGES.map(|(page, icon)| {
             let news = page == Tab::Messages && self.brain.news();
-            parts::side_row(
-                format!("page-{}", page.name()),
-                parts::icon(icon),
-                page.name(),
-                on_page && tab == page,
-                cx.listener(move |this, _, window, cx| this.go(page, window, cx)),
-            )
-            .when(news, |row| row.child(parts::mark(Mark::Full)).tooltip(parts::tip("Something waits for you to read it")))
-            .test_support()
+            let chosen = on_page && tab == page;
+            let about = if news { "Messages, with one for you to read" } else { page.name() };
+            div()
+                .id(format!("page-{}", page.name()))
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded(px(8.0))
+                .map(|sign| if chosen { sign.bg(theme::selected()) } else { sign.hover(|s| s.bg(theme::hover())) })
+                .child(parts::icon(icon))
+                .when(news, |sign| sign.child(div().absolute().top(px(1.0)).right(px(1.0)).child(parts::mark(Mark::Full))))
+                .aria_label(page.name())
+                .tooltip(parts::tip(about))
+                .on_click(cx.listener(move |this, _, window, cx| this.go(page, window, cx)))
+                .test_support()
         });
-        let sessions = self.sessions.iter().map(|s| {
-            let id = s.id;
-            let chosen = self.place == Place::Session(id);
-            let label = if s.title.is_empty() { s.name.clone() } else { s.title.clone() };
-            let sign = match (s.calls, &s.over) {
-                (true, _) => Mark::Full,
-                (_, Some(_)) => Mark::Empty,
-                _ => Mark::None,
-            };
-            let about = match (s.calls, &s.over) {
-                (true, _) => format!("{} wants you", s.name),
-                (_, Some(why)) => format!("{}: {why}", s.name),
-                _ => format!("In {}", s.launch.folder.display()),
-            };
-            parts::side_row(
-                ("session", id),
-                parts::agent_icon(s.icon),
-                label,
-                chosen,
-                cx.listener(move |this, _, window, cx| this.go_to_session(id, window, cx)),
-            )
-            .when(sign != Mark::None, |row| row.child(parts::mark(sign)))
-            .tooltip(parts::tip(about))
-            .test_support()
-            .into_any_element()
-        });
-        let sessions: Vec<AnyElement> = sessions.collect();
         let new = parts::side_row(
             "new-session",
             parts::icon(IconName::SquarePen),
             "New session",
-            false,
+            self.place == Place::New,
             cx.listener(|this, _, window, cx| this.new_session(window, cx)),
         )
         .child(parts::muted(if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl N" }).text_size(px(12.0)))
         .test_support();
-        let settings = parts::side_row(
-            "page-Settings",
-            parts::icon(IconName::Settings),
-            "Settings",
-            on_page && tab == Tab::Settings,
-            cx.listener(|this, _, window, cx| this.go(Tab::Settings, window, cx)),
-        )
-        .test_support();
-        let some = !sessions.is_empty();
+        let cards = self.cards(cx);
         div()
             .flex()
             .flex_none()
@@ -759,7 +783,7 @@ impl Shell {
             .h_full()
             .bg(theme::sidebar())
             .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER)))
-            .child(div().flex().flex_col().flex_none().px_2().child(new).child(div().h_3()).children(pages))
+            .child(div().flex_none().px_2().pb_3().child(new))
             .child(
                 div()
                     .id("sessions")
@@ -769,10 +793,10 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_2()
-                    .pt_6()
-                    .when(some, |list| list.child(parts::muted("Sessions").px_2().pb_1().text_size(px(12.0))).children(sessions)),
+                    .when(cards.is_empty(), |list| list.child(parts::muted("No sessions yet").px_2()))
+                    .children(cards),
             )
-            .child(div().flex_none().p_2().child(settings))
+            .child(div().flex().flex_none().justify_between().px_2().py_2().children(pages))
     }
 
     /// Says what is wrong with the background program, and offers the way out.
@@ -839,12 +863,14 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = match self.place {
-            Place::Session(id) => self.session_page(id, cx),
+        let page = match self.place.clone() {
+            Place::Terminal(id) => self.session_page(id, cx),
+            Place::New => self.new_page(cx),
+            Place::Talk(_) => self.talk_page(window, cx),
             Place::Page if self.is_reading() => self.reader_page(cx),
             Place::Page => self.page(window, cx),
         };
-        let trouble = self.trouble(cx).filter(|_| self.place == Place::Page);
+        let trouble = self.trouble(cx).filter(|_| matches!(self.place, Place::Page | Place::New));
         let front = self.front_layer(window, cx);
         div()
             .id("kinwire")
@@ -854,8 +880,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| match this.place {
-                Place::Session(id) => this.close_session(id, window, cx),
+                Place::Terminal(id) => this.close_session(id, window, cx),
                 Place::Page => this.quit(window, cx),
+                Place::New | Place::Talk(_) => this.go(Tab::Overview, window, cx),
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
             .on_action(cx.listener(|this, _: &Settings, window, cx| this.go(Tab::Settings, window, cx)))
@@ -979,6 +1006,10 @@ pub async fn open(home: Home) -> Result<()> {
     let finishing: Arc<Mutex<JoinSet<()>>> = Arc::default();
     let link = Link { home: home.clone(), tokio: Handle::current(), events, finishing: finishing.clone() };
     let (look, program) = (Look::load(&home), std::env::current_exe()?);
+    let (news, heard) = unbounded_channel();
+    let engine =
+        chat::Engine { home: Some(home.clone()), tokio: Handle::current(), news, finishing: finishing.clone(), stand_in: None };
+    let chats = chat::Chats::new(engine, talk::store::Store::new(&home));
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         cx.set_app_identity("kinwire", "Kinwire");
         init(look, cx);
@@ -986,8 +1017,9 @@ pub async fn open(home: Home) -> Result<()> {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         gpui_kit::open_window(window_options(cx), cx, move |window, cx| {
             let shell = cx.new(|cx| {
-                let mut shell = Shell::new(Some(link), look, program, cx);
+                let mut shell = Shell::new(Some(link), chats, look, program, cx);
                 shell.listen(received, window, cx);
+                shell.hear(heard, window, cx);
                 window.focus(&shell.focus, cx);
                 shell
             });

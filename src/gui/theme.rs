@@ -173,6 +173,8 @@ fn paint_kit(cx: &mut App) {
         (c.popover, c.popover_foreground) = (floating(), text());
         (c.link, c.link_hover, c.link_active) = (text(), text(), text());
         (c.list, c.list_hover, c.list_active) = (bg(), hover(), selected());
+        (c.table, c.table_even, c.table_hover, c.table_active) = (bg(), bg(), hover(), selected());
+        (c.table_head, c.table_head_foreground, c.table_row_border) = (bg(), muted(), line());
         (c.success, c.warning, c.danger, c.info) = (text(), text(), text(), text());
         (c.success_foreground, c.warning_foreground) = (on_fill(), on_fill());
         (c.danger_foreground, c.info_foreground) = (on_fill(), on_fill());

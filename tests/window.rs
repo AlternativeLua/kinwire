@@ -26,16 +26,13 @@ fn everything_is_grey() {
         }
         go(&mut window, &["click:page-Overview", "click:agent-api@studio"]);
         assert_eq!(window.colour().unwrap(), 0, "a dialog, light {light}");
-        go(&mut window, &["press:escape", "click:new-session", "click:start", "wait:inverse"]);
+        go(&mut window, &["press:escape", "click:new-session", "type:Hide the lag", "press:enter", "wait:Needs you"]);
+        assert_eq!(window.colour().unwrap(), 0, "a question, light {light}");
+        go(&mut window, &["click:allow", "wait:14 passed", "click:changes"]);
         assert_eq!(window.colour().unwrap(), 0, "a session, light {light}");
+        go(&mut window, &["click:talk-more", "click:Go on in a terminal", "wait:inverse"]);
+        assert_eq!(window.colour().unwrap(), 0, "a terminal, light {light}");
     }
-}
-
-fn a_session_keeps_its_colours_only_when_asked() {
-    let mut window = Preview::new(1180.0, 760.0, false, true, false).unwrap();
-    assert_eq!(window.colour().unwrap(), 0);
-    go(&mut window, &["click:new-session", "click:start", "wait:inverse"]);
-    assert!(window.colour().unwrap() > 60);
 }
 
 #[track_caller]
@@ -44,37 +41,110 @@ fn has(window: &mut Preview, words: &str) {
     assert!(state.contains(words), "{words:?} is not in:\n{state}");
 }
 
-fn a_session_starts_with_its_first_message_and_can_be_started_again() {
-    let mut window = window();
-    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:open Hide the lag"]);
-    // Its name is what the agent calls its work.
-    has(&mut window, "place: session 1");
-    has(&mut window, "sessions: 1 \"Hiding lag behind prediction\" None");
-    // Escape and letters are for the agent, and not for the window.
-    go(&mut window, &["type:jkq?", "press:enter", "wait:you said: jkq?"]);
-    go(&mut window, &["press:cmd-w"]);
-    has(&mut window, "front: close 1?");
-    go(&mut window, &["press:escape"]);
-    has(&mut window, "front: None");
-    go(&mut window, &["type:stop", "press:enter", "wait:you said: stop"]);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !window.state().contains("It stopped with an error") {
-        assert!(std::time::Instant::now() < until, "{}", window.state());
-        window.settle().unwrap();
-    }
-    // Again, but nobody wants the first message done twice.
-    go(&mut window, &["press:enter", "wait:> open"]);
-    assert!(!window.session_text().contains("Hide the lag"), "{}", window.session_text());
-    has(&mut window, "place: session 2");
-    go(&mut window, &["press:cmd-w", "click:end"]);
-    has(&mut window, "place: Overview");
-    assert!(window.state().ends_with("sessions: "), "{}", window.state());
+#[track_caller]
+fn has_not(window: &mut Preview, words: &str) {
+    let state = window.state();
+    assert!(!state.contains(words), "{words:?} is in:\n{state}");
 }
 
-fn a_message_that_was_begun_is_not_lost() {
+fn a_terminal_keeps_its_colours_only_when_asked() {
+    let mut window = Preview::new(1180.0, 760.0, false, true, false).unwrap();
+    go(&mut window, &["click:new-session", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow"]);
+    go(&mut window, &["wait:14 passed"]);
+    assert_eq!(window.colour().unwrap(), 0);
+    go(&mut window, &["click:talk-more", "click:Go on in a terminal", "wait:inverse"]);
+    assert!(window.colour().unwrap() > 60);
+}
+
+fn a_session_works_asks_and_shows_what_it_changed() {
     let mut window = window();
-    go(&mut window, &["click:new-session", "type:Half a thought", "press:escape", "click:new-session"]);
-    has(&mut window, "start a session: \"Half a thought\"");
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Change this file?"]);
+    has(&mut window, "place: talk \"Hide the lag\", runs: true");
+    go(&mut window, &["click:allow", "wait:14 passed"]);
+    has(&mut window, "runs: false");
+    has(&mut window, "+    self.past.push(place);");
+    // Looked at while it ended, so there is nothing new in it.
+    has(&mut window, "\"Hide the lag\"  ");
+    // The next message goes on with it.
+    go(&mut window, &["type:Once more", "press:enter", "wait:Needs you", "click:decline", "wait:leave the file as it is"]);
+    has(&mut window, "runs: false");
+}
+
+fn writing_answers_what_it_asks() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:which drink", "press:enter", "wait:Needs you", "click:answer-0-1"]);
+    go(&mut window, &["wait:Good choice"]);
+    has(&mut window, "Tea or coffee? Coffee");
+    go(&mut window, &["type:which drink", "press:enter", "wait:Needs you", "type:Water", "press:enter"]);
+    go(&mut window, &["wait:Tea or coffee? Water"]);
+    go(&mut window, &["type:make a plan", "press:enter", "wait:Go on with this plan?", "type:Smaller", "press:enter"]);
+    go(&mut window, &["wait:leave the file as it is"]);
+    has(&mut window, "You { text: \"Smaller\"");
+}
+
+fn messages_wait_while_it_works_and_come_back_when_it_is_stopped() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:something slow", "press:enter", "wait:takes a while"]);
+    go(&mut window, &["type:And then this", "press:enter"]);
+    has(&mut window, "queue: [\"And then this\"]");
+    go(&mut window, &["click:stop", "wait:You stopped it"]);
+    has(&mut window, "queue: []");
+    // It is where it was written, and goes when the person sends it.
+    go(&mut window, &["press:enter", "wait:Change this file?"]);
+    has(&mut window, "You { text: \"And then this\"");
+}
+
+fn what_goes_wrong_is_said_where_it_happened() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:please fail", "press:enter", "wait:Please run /login"]);
+    has(&mut window, "runs: false");
+}
+
+fn sessions_are_settled_renamed_and_deleted() {
+    let mut window = window();
+    has(&mut window, "\"Rewrite the quickstart guide\" Done");
+    go(&mut window, &["click:t-done"]);
+    has_not(&mut window, "\"Rewrite the quickstart guide\" Done");
+    go(&mut window, &["click:talk-more", "click:Settle"]);
+    has(&mut window, "\"Rewrite the quickstart guide\"  settled");
+    go(&mut window, &["click:talk-more", "click:Rename…", "press:cmd-a", "type:Quickstart", "press:enter"]);
+    has(&mut window, "place: talk \"Quickstart\"");
+    go(&mut window, &["click:talk-more", "click:Delete…"]);
+    has(&mut window, "front: delete t-done?");
+    go(&mut window, &["click:delete-it"]);
+    has_not(&mut window, "Quickstart");
+    has(&mut window, "place: new");
+}
+
+fn a_choice_counts_for_the_next_message() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    go(&mut window, &["click:model", "click:Haiku 5.5"]);
+    has(&mut window, "model: \"haiku\"");
+    go(&mut window, &["type:Again", "press:enter", "wait:Needs you"]);
+}
+
+fn a_terminal_runs_ends_and_starts_again() {
+    let mut window = window();
+    go(&mut window, &["click:t-tree", "click:talk-more", "click:Go on in a terminal"]);
+    // Its worktree is gone, which is said instead of a terminal in some other place.
+    go(&mut window, &["wait:is not there any more"]);
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    go(&mut window, &["click:talk-more", "click:Go on in a terminal", "wait:--resume s-1"]);
+    // Escape and letters are for the agent, and not for the window.
+    go(&mut window, &["type:jkq?", "press:enter", "wait:you said: jkq?", "press:cmd-w"]);
+    has(&mut window, "front: close 2?");
+    go(&mut window, &["press:escape", "type:stop", "press:enter", "wait:It stopped with an error"]);
+    go(&mut window, &["press:enter", "wait:place: terminal 3", "wait:--resume s-1", "press:cmd-w", "click:end"]);
+    has_not(&mut window, "place: terminal 3");
+}
+
+fn what_was_begun_is_not_lost() {
+    let mut window = window();
+    go(&mut window, &["click:new-session", "type:Half a thought", "click:page-Overview", "click:new-session"]);
+    has(&mut window, "place: new, \"Half a thought\"");
+    go(&mut window, &["click:t-done", "type:And the other half", "click:new-session", "click:t-done", "press:enter"]);
+    has(&mut window, "You { text: \"And the other half\"");
 
     let mut window = self::window();
     go(&mut window, &["click:page-Messages", "click:letter-58", "click:reply", "type:Merge it", "press:escape"]);
@@ -83,13 +153,13 @@ fn a_message_that_was_begun_is_not_lost() {
     has(&mut window, "is not sent. Quit again to leave without it");
 }
 
-fn quitting_asks_while_a_session_runs() {
+fn quitting_asks_while_an_agent_works() {
     let mut window = window();
-    go(&mut window, &["click:new-session", "click:start", "wait:inverse", "press:cmd-q"]);
+    go(&mut window, &["press:cmd-n", "type:something slow", "press:enter", "wait:takes a while", "press:cmd-q"]);
     has(&mut window, "front: quit?");
     go(&mut window, &["click:no"]);
     has(&mut window, "front: None");
-    has(&mut window, "place: session 1");
+    has(&mut window, "runs: true");
 }
 
 fn messages_are_read_and_answered() {
@@ -149,19 +219,25 @@ fn nothing_there_and_little_room_are_fine() {
     }
     // Without a project there is nothing to start in yet, so enter does nothing.
     go(&mut window, &["click:page-Overview", "click:first-session", "type:Hello", "press:enter"]);
-    has(&mut window, "start a session: \"Hello\"");
+    has(&mut window, "place: new, \"Hello\"");
 }
 
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
-        ("a_session_keeps_its_colours_only_when_asked", a_session_keeps_its_colours_only_when_asked),
+        ("a_terminal_keeps_its_colours_only_when_asked", a_terminal_keeps_its_colours_only_when_asked),
+        ("a_session_works_asks_and_shows_what_it_changed", a_session_works_asks_and_shows_what_it_changed),
+        ("writing_answers_what_it_asks", writing_answers_what_it_asks),
         (
-            "a_session_starts_with_its_first_message_and_can_be_started_again",
-            a_session_starts_with_its_first_message_and_can_be_started_again,
+            "messages_wait_while_it_works_and_come_back_when_it_is_stopped",
+            messages_wait_while_it_works_and_come_back_when_it_is_stopped,
         ),
-        ("a_message_that_was_begun_is_not_lost", a_message_that_was_begun_is_not_lost),
-        ("quitting_asks_while_a_session_runs", quitting_asks_while_a_session_runs),
+        ("what_goes_wrong_is_said_where_it_happened", what_goes_wrong_is_said_where_it_happened),
+        ("sessions_are_settled_renamed_and_deleted", sessions_are_settled_renamed_and_deleted),
+        ("a_choice_counts_for_the_next_message", a_choice_counts_for_the_next_message),
+        ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),
+        ("what_was_begun_is_not_lost", what_was_begun_is_not_lost),
+        ("quitting_asks_while_an_agent_works", quitting_asks_while_an_agent_works),
         ("messages_are_read_and_answered", messages_are_read_and_answered),
         ("computers_are_paired_and_forms_say_what_is_wrong", computers_are_paired_and_forms_say_what_is_wrong),
         ("settings_change_where_they_stand", settings_change_where_they_stand),

@@ -22,7 +22,7 @@ use std::sync::Arc;
 pub const HEADER: f32 = 52.0;
 /// From the edge of a page to what is on it.
 pub const EDGE: f32 = 24.0;
-pub const SIDEBAR: f32 = 232.0;
+pub const SIDEBAR: f32 = 256.0;
 /// The widest a column of text gets.
 pub const READING: f32 = 720.0;
 
