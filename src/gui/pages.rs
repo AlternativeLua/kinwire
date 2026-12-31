@@ -8,7 +8,7 @@ use crate::node::{Overview, Seen};
 use crate::providers;
 use crate::runs::{self, Standing};
 use crate::tui::view::{self, Setting};
-use crate::tui::{Row, Set, Tab, limits_menu};
+use crate::tui::{IssueLine, Row, Set, Tab, limits_menu};
 use crate::wire::{Level, now};
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
@@ -73,7 +73,7 @@ fn time(text: impl Into<SharedString>) -> Div {
 impl Shell {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.brain.tab;
-        let wide = f32::from(window.viewport_size().width) - parts::SIDEBAR >= 760.0;
+        let wide = f32::from(window.viewport_size().width) - parts::side() >= 760.0;
         let lines = match &self.brain.data {
             None if self.brain.problem.is_none() => vec![note("Connecting to the background program…")],
             None => Vec::new(),
@@ -289,6 +289,23 @@ impl Shell {
         lines
     }
 
+    /// Begins a session about an issue, with what to say already written down.
+    fn start_on(&self, line: &IssueLine, cx: &mut Context<Self>) -> Div {
+        let folder = self.rooms().into_iter().find(|(name, _)| *name == line.room).map(|(_, path)| path);
+        let name = issue_name(&line.key);
+        // The title is a stranger’s text, so it stands there for the person to read before they send it.
+        let text = format!(
+            "Take issue {name}: {}\n\nCall the kinwire `claim` tool for it first, so that nobody else starts on it.",
+            line.title
+        );
+        let button = parts::text_button(format!("start-{}-{}", line.room, line.key), "Start a session");
+        let button = button.on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.write_about(folder.clone(), &text, window, cx);
+        }));
+        div().flex_none().invisible().group_hover(format!("issue-{}", line.key), |b| b.visible()).child(button)
+    }
+
     fn issues(&self, d: &Overview, wide: bool, cx: &mut Context<Self>) -> Vec<Line> {
         if d.rooms.is_empty() {
             return vec![note("Issues belong to a project. Link its folder first, under Settings.")];
@@ -315,8 +332,10 @@ impl Shell {
                 let row = Row::Issue(l.room.clone(), l.key.clone(), l.nth);
                 let line = self
                     .row(format!("issue-{}-{}-{}", l.room, l.key, l.nth), &row, cx)
+                    .group(format!("issue-{}", l.key))
                     .child(parts::figures(quiet_column(52.0, issue_name(&l.key))))
                     .child(rest(l.title.clone()))
+                    .children(l.claim.is_none().then(|| self.start_on(l, cx)))
                     .child(parts::state(sign, words).w(px(if wide { 240.0 } else { 170.0 })))
                     .child(time(l.claim.as_ref().map(|c| view::ago(c.since)).unwrap_or_default()).w(px(52.0)).text_right());
                 Self::line(row, line)
@@ -499,6 +518,14 @@ impl Shell {
             colored.on_click(cx.listener(|this, on: &bool, _, cx| this.set_look(theme::Look { colored: *on, ..this.look }, cx)));
         let about = "Shows what agents draw in their own colours. Off, it is grey like everything else.";
         lines.push(plain(Self::setting_line(parts::row("look-colored", false), "Colours in sessions".into(), about, colored)));
+
+        if theme::HAS_GLASS {
+            let glass = Switch::new("set-glass").small().checked(look.glass).accessibility_label("Glass");
+            let glass =
+                glass.on_click(cx.listener(|this, on: &bool, _, cx| this.set_look(theme::Look { glass: *on, ..this.look }, cx)));
+            let about = "What is behind the window shows through, blurred. The Mac’s “Reduce transparency” turns it off too.";
+            lines.push(plain(Self::setting_line(parts::row("look-glass", false), "Glass".into(), about, glass)));
+        }
 
         for row in self.brain.rows() {
             let Some(Setting { heading, label, value, .. }) = self.setting_of(&row) else { continue };

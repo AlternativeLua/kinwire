@@ -3,6 +3,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod git;
 pub mod process;
 pub mod store;
 
@@ -61,6 +62,68 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub efforts: Vec<String>,
+}
+
+/// Something an agent does when a message begins with its name, such as `/compact`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Command {
+    pub name: String,
+    pub about: String,
+}
+
+/// What the person sends: words, and pictures by where they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Kept")]
+pub struct Words {
+    pub text: String,
+    pub images: Vec<std::path::PathBuf>,
+}
+
+/// Drafts from before there were pictures are only a text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Text(String),
+    Words {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        images: Vec<std::path::PathBuf>,
+    },
+}
+
+impl From<Kept> for Words {
+    fn from(kept: Kept) -> Self {
+        match kept {
+            Kept::Text(text) => Self { text, images: Vec::new() },
+            Kept::Words { text, images } => Self { text, images },
+        }
+    }
+}
+
+impl Words {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.images.is_empty()
+    }
+
+    /// Everything that is there of several, in one.
+    pub fn joined(all: impl IntoIterator<Item = Words>) -> Self {
+        let mut one = Self::default();
+        for words in all {
+            if !one.text.is_empty() && !words.text.is_empty() {
+                one.text.push_str("\n\n");
+            }
+            one.text.push_str(&words.text);
+            one.images.extend(words.images);
+        }
+        one
+    }
+}
+
+impl From<&str> for Words {
+    fn from(text: &str) -> Self {
+        Self { text: text.into(), images: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -134,6 +197,8 @@ pub enum Item {
     You {
         text: String,
         at: i64,
+        #[serde(default)]
+        images: Vec<std::path::PathBuf>,
     },
     Said {
         text: String,
@@ -143,9 +208,11 @@ pub enum Item {
         text: String,
         bad: bool,
     },
-    /// The end of a turn, and how long it took.
+    /// The end of a turn, how long it took, and when that was.
     End {
         ms: i64,
+        #[serde(default)]
+        at: i64,
     },
 }
 
@@ -194,6 +261,12 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
     Models(Vec<Model>),
+    Commands(Vec<Command>),
+    /// How much the agent has in mind, and how much fits.
+    Context {
+        used: u64,
+        size: Option<u64>,
+    },
     /// What the agent calls this conversation, to go on with it later.
     Session(String),
     /// The account that was chosen for it.
@@ -229,7 +302,7 @@ pub enum News {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
-    Say(String),
+    Say(Words),
     Stop,
     Answer(Box<Ask>, Reply),
     Mode(Mode),
@@ -268,7 +341,9 @@ pub struct Thread {
     pub settled: bool,
     /// It has ended a turn that the person has not looked at.
     pub news: bool,
-    pub draft: String,
+    pub draft: Words,
+    /// Tokens the agent has in mind, and how many fit.
+    pub context: Option<(u64, u64)>,
     pub items: Vec<Item>,
 }
 
@@ -299,7 +374,7 @@ pub struct Talk {
     pub writes: bool,
     pub asks: Vec<Ask>,
     /// Messages for when the turn is over.
-    pub queue: Vec<String>,
+    pub queue: Vec<Words>,
     /// The person ended the turn, so that is no mistake.
     pub stopping: bool,
     pub orders: Option<tokio::sync::mpsc::UnboundedSender<Order>>,
@@ -335,12 +410,12 @@ impl Talk {
     }
 
     /// Writes the person's message down. The caller sends it.
-    pub fn say(&mut self, text: &str) {
+    pub fn say(&mut self, words: &Words) {
         if self.thread.items.is_empty() {
-            self.thread.title = title_of(text);
+            self.thread.title = title_of(&words.text);
         }
         self.thread.used = now();
-        self.thread.items.push(Item::You { text: text.into(), at: now() });
+        self.thread.items.push(Item::You { text: words.text.clone(), at: now(), images: words.images.clone() });
         self.stopping = false;
         self.begin();
     }
@@ -372,7 +447,7 @@ impl Talk {
         if let Reply::No(words) = &reply
             && !words.is_empty()
         {
-            self.thread.items.push(Item::You { text: words.clone(), at: now() });
+            self.thread.items.push(Item::You { text: words.clone(), at: now(), images: Vec::new() });
         }
         if let Some(orders) = &self.orders {
             let _ = orders.send(Order::Answer(Box::new(ask), reply));
@@ -391,7 +466,7 @@ impl Talk {
         self.writes = false;
         self.stopping = false;
         if let Some(began) = self.began.take() {
-            self.thread.items.push(Item::End { ms: (now() - began).max(0) });
+            self.thread.items.push(Item::End { ms: (now() - began).max(0), at: now() });
             self.thread.used = now();
             self.thread.news = true;
         }
@@ -411,7 +486,11 @@ impl Talk {
         // An agent can name its steps anew in each turn.
         let turn = items.iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |end| end + 1);
         match news {
-            News::Models(_) | News::Began => {}
+            News::Models(_) | News::Commands(_) | News::Began => {}
+            News::Context { used, size } => {
+                let known = self.thread.context.map(|(_, size)| size);
+                self.thread.context = size.or(known).filter(|size| *size > 0).map(|size| (used, size));
+            }
             News::Session(id) => self.thread.session = Some(id),
             News::Login(login) => self.thread.login = login,
             News::Text(more) => match items.last_mut().filter(|_| self.writes) {
@@ -507,7 +586,7 @@ mod tests {
     #[test]
     fn what_is_written_grows_and_is_then_replaced_by_all_of_it() {
         let mut talk = Talk::default();
-        talk.say("Fix the lobby\nand more");
+        talk.say(&"Fix the lobby\nand more".into());
         assert_eq!(talk.thread.title, "Fix the lobby");
         talk.heard(News::Text("Hel".into()));
         talk.heard(News::Text("lo".into()));
@@ -522,7 +601,7 @@ mod tests {
         assert!(matches!(&kinds[2], Item::Said { text } if text == "Bye.") && matches!(kinds[3], Item::End { .. }));
         assert!(talk.thread.news && !talk.runs());
         // The same name in another turn is another step.
-        talk.say("Again");
+        talk.say(&"Again".into());
         talk.heard(step("a"));
         talk.heard(News::Went { id: "a".into(), output: String::new(), failed: false, changes: vec![] });
         let states: Vec<_> =
@@ -542,17 +621,28 @@ mod tests {
     #[test]
     fn stopping_and_dying_are_told_apart() {
         let mut talk = Talk::default();
-        talk.say("Go");
+        talk.say(&"Go".into());
         talk.stop();
         talk.heard(News::Ended { problem: Some("aborted".into()) });
         assert!(talk.thread.items.contains(&Item::Note { text: "You stopped it".into(), bad: false }));
-        talk.say("Again");
+        talk.say(&"Again".into());
         talk.heard(News::Closed { problem: Some("It crashed".into()) });
         assert!(talk.thread.items.contains(&Item::Note { text: "It crashed".into(), bad: true }) && !talk.runs());
         // One that ends while nothing runs says nothing.
         let before = talk.thread.items.len();
         talk.heard(News::Closed { problem: None });
         assert_eq!(talk.thread.items.len(), before);
+    }
+
+    #[test]
+    fn conversations_from_before_can_still_be_read() {
+        let old = r#"{"id":"t-abc","draft":"Half","items":[{"kind":"you","text":"Go","at":1},{"kind":"end","ms":5}]}"#;
+        let thread: Thread = serde_json::from_str(old).unwrap();
+        assert_eq!((thread.draft.text.as_str(), thread.items.len()), ("Half", 2));
+        let again: Thread = serde_json::from_str(&serde_json::to_string(&thread).unwrap()).unwrap();
+        assert_eq!(again, thread);
+        let all = Words::joined(["a".into(), Words::default(), "b".into()]);
+        assert_eq!(all.text, "a\n\nb");
     }
 
     #[test]

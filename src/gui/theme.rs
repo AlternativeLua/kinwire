@@ -4,9 +4,9 @@
 use crate::home::{Home, private};
 use anyhow::Result;
 use gpui_kit::{
-    App, BoxShadow, Hsla, WindowAppearance, black,
+    App, Background, BoxShadow, Hsla, WindowAppearance, WindowBackgroundAppearance, black,
     component::{Theme as Kit, ThemeMode},
-    px, rgba,
+    linear_color_stop, linear_gradient, px, rgba, white,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -27,6 +27,10 @@ static FACES: [&[u8]; 5] = [
 static DARK: AtomicBool = AtomicBool::new(true);
 /// Whether programs in the terminal keep their own colours.
 static COLORED: AtomicBool = AtomicBool::new(false);
+/// Whether what lies behind the window shows through it.
+static GLASS: AtomicBool = AtomicBool::new(false);
+/// Only there does the system surely blur what is behind. Without that, nothing could be read.
+pub const HAS_GLASS: bool = cfg!(target_os = "macos");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,12 +54,42 @@ impl Shade {
 }
 
 /// What the person chose for this window. Kept beside Kinwire's own files, as it is about this computer only.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
     pub shade: Shade,
     /// Red, green and the rest in sessions. Off, they are greys like everything else.
     pub colored: bool,
+    pub glass: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { shade: Shade::default(), colored: false, glass: true }
+    }
+}
+
+/// Whether the person told the system that they want to see through less.
+#[cfg(target_os = "macos")]
+fn wants_solid() -> bool {
+    let space = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    space.accessibilityDisplayShouldReduceTransparency() || space.accessibilityDisplayShouldIncreaseContrast()
+}
+
+/// The same for things that move.
+#[cfg(target_os = "macos")]
+fn wants_still() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wants_solid() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wants_still() -> bool {
+    false
 }
 
 impl Look {
@@ -77,7 +111,15 @@ impl Look {
         };
         DARK.store(dark, Ordering::Relaxed);
         COLORED.store(self.colored, Ordering::Relaxed);
+        GLASS.store(HAS_GLASS && self.glass && !wants_solid(), Ordering::Relaxed);
+        cx.set_reduce_motion(wants_still());
         paint_kit(cx);
+        // A window that is drawing right now cannot be reached before it is done.
+        cx.defer(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.set_background_appearance(ground()));
+            }
+        });
         cx.refresh_windows();
     }
 }
@@ -86,40 +128,93 @@ pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
 }
 
+pub fn is_glass() -> bool {
+    GLASS.load(Ordering::Relaxed)
+}
+
+/// What the system does with what lies behind the window.
+pub fn ground() -> WindowBackgroundAppearance {
+    if is_glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
+}
+
 pub fn is_colored() -> bool {
     COLORED.load(Ordering::Relaxed)
 }
 
 macro_rules! greys {
-    ($($(#[$doc:meta])* $name:ident: $dark:literal, $light:literal;)*) => {
-        $($(#[$doc])* pub fn $name() -> Hsla { rgba(if is_dark() { $dark } else { $light }).into() })*
+    ($($(#[$doc:meta])* $name:ident: $dark:literal, $light:literal, $dark_glass:literal, $light_glass:literal;)*) => {
+        $($(#[$doc])* pub fn $name() -> Hsla {
+            rgba(match (is_glass(), is_dark()) {
+                (false, true) => $dark,
+                (false, false) => $light,
+                (true, true) => $dark_glass,
+                (true, false) => $light_glass,
+            }).into()
+        })*
 
         #[cfg(test)]
-        const GREYS: &[(&str, u32, u32)] = &[$((stringify!($name), $dark, $light),)*];
+        const GREYS: &[(&str, [u32; 4])] = &[$((stringify!($name), [$dark, $light, $dark_glass, $light_glass]),)*];
     };
 }
 
+// Dark and light, and then both as glass. There the window is one tinted pane, and everything on it only adds a little light.
+// What floats is solid, as the toolkit blurs what is behind the window, but not what is behind a part of it.
 greys! {
     /// The page.
-    bg: 0x151515ff, 0xffffffff;
-    /// The sidebar, a step below the page.
-    sidebar: 0x0e0e0eff, 0xf4f4f4ff;
+    bg: 0x151515ff, 0xffffffff, 0x141414cc, 0xf7f7f7cc;
+    /// The sidebar, a step below the page. As glass it lies on the page.
+    sidebar: 0x0e0e0eff, 0xf4f4f4ff, 0xffffff08, 0xffffff59;
     /// The one raised surface: fields and what stands on the page.
-    raised: 0x1f1f1fff, 0xf4f4f4ff;
+    raised: 0x1f1f1fff, 0xf4f4f4ff, 0xffffff0b, 0xffffff73;
+    /// Behind a terminal, where programs choose their own greys.
+    well: 0x151515ff, 0xffffffff, 0x0000004d, 0xffffff80;
     /// What stands in front of everything: dialogs, menus, notices.
-    floating: 0x222222ff, 0xffffffff;
-    hover: 0xffffff0f, 0x0000000a;
-    selected: 0xffffff1c, 0x00000014;
-    line: 0xffffff1f, 0x00000021;
-    text: 0xedededff, 0x1a1a1aff;
+    floating: 0x222222ff, 0xffffffff, 0x282828ff, 0xfcfcfcff;
+    hover: 0xffffff0f, 0x0000000a, 0xffffff0d, 0x00000009;
+    selected: 0xffffff1c, 0x00000014, 0xffffff17, 0x00000012;
+    line: 0xffffff1f, 0x00000021, 0xffffff29, 0x00000024;
+    /// The edge of a pane, where glass catches the light.
+    rim: 0xffffff1f, 0x00000021, 0xffffff33, 0xffffffb3;
+    text: 0xedededff, 0x1a1a1aff, 0xfafafaff, 0x111111ff;
     /// Everything that supports the text. There is no third text colour.
-    muted: 0xa6a6a6ff, 0x616161ff;
+    muted: 0xa6a6a6ff, 0x616161ff, 0xd6d6d6ff, 0x474747ff;
     /// Behind `on_fill`: the one primary button on a screen.
-    fill: 0xedededff, 0x1f1f1fff;
-    fill_hover: 0xffffffff, 0x3d3d3dff;
-    on_fill: 0x151515ff, 0xffffffff;
-    selection: 0xffffff33, 0x00000029;
-    clear: 0x00000000, 0x00000000;
+    fill: 0xedededff, 0x1f1f1fff, 0xf5f5f5ff, 0x1a1a1aff;
+    fill_hover: 0xffffffff, 0x3d3d3dff, 0xffffffff, 0x3d3d3dff;
+    on_fill: 0x151515ff, 0xffffffff, 0x151515ff, 0xffffffff;
+    selection: 0xffffff33, 0x00000029, 0xffffff33, 0x00000029;
+    clear: 0x00000000, 0x00000000, 0x00000000, 0x00000000;
+}
+
+/// Seen on the dark way of a switch and on the bright one.
+fn knob() -> Hsla {
+    rgba(0x858585ff).into()
+}
+
+/// How much more light a pane has at its upper edge.
+const LIT: f32 = 1.5;
+
+/// A pane that catches the light from above.
+pub fn pane(color: Hsla) -> Background {
+    if !is_glass() {
+        return color.into();
+    }
+    let lit = if color.a < 1.0 {
+        color.alpha((color.a * LIT).min(1.0))
+    } else {
+        color.blend(white().opacity(if is_dark() { 0.05 } else { 1.0 }))
+    };
+    linear_gradient(180.0, linear_color_stop(lit, 0.0), linear_color_stop(color, 0.3))
+}
+
+/// Below a table.
+fn sheet() -> Hsla {
+    if is_glass() { raised() } else { bg() }
+}
+
+/// The page where it is not drawn once more on top of itself, as glass would get thicker by that.
+fn page() -> Hsla {
+    if is_glass() { clear() } else { bg() }
 }
 
 /// Darkens what lies behind a dialog.
@@ -155,7 +250,7 @@ fn paint_kit(cx: &mut App) {
         theme.radius_lg = px(12.0);
         theme.focus_ring = false;
         let c = &mut theme.colors;
-        (c.background, c.foreground) = (bg(), text());
+        (c.background, c.foreground) = (page(), text());
         (c.muted, c.muted_foreground) = (raised(), muted());
         (c.border, c.input, c.window_border) = (line(), line(), line());
         (c.ring, c.caret, c.selection) = (muted(), text(), selection());
@@ -172,27 +267,21 @@ fn paint_kit(cx: &mut App) {
         (c.button_secondary_hover, c.button_secondary_active) = (selected(), selected());
         (c.popover, c.popover_foreground) = (floating(), text());
         (c.link, c.link_hover, c.link_active) = (text(), text(), text());
-        (c.list, c.list_hover, c.list_active) = (bg(), hover(), selected());
-        (c.table, c.table_even, c.table_hover, c.table_active) = (bg(), bg(), hover(), selected());
-        (c.table_head, c.table_head_foreground, c.table_row_border) = (bg(), muted(), line());
+        (c.list, c.list_hover, c.list_active) = (page(), hover(), selected());
+        (c.table, c.table_even, c.table_hover, c.table_active) = (sheet(), sheet(), hover(), selected());
+        (c.table_head, c.table_head_foreground, c.table_row_border) = (sheet(), muted(), line());
         (c.success, c.warning, c.danger, c.info) = (text(), text(), text(), text());
         (c.success_foreground, c.warning_foreground) = (on_fill(), on_fill());
         (c.danger_foreground, c.info_foreground) = (on_fill(), on_fill());
-        (c.switch, c.switch_thumb) = (line(), if is_dark() { text() } else { floating() });
+        (c.switch, c.switch_thumb) = (line(), if is_dark() { knob() } else { floating() });
         (c.scrollbar, c.scrollbar_thumb, c.scrollbar_thumb_hover) = (clear(), line(), selection());
-        (c.overlay, c.title_bar, c.title_bar_border) = (behind(), bg(), bg());
+        (c.overlay, c.title_bar, c.title_bar_border) = (behind(), page(), page());
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn over(color: u32, ground: u32) -> f64 {
-        let part = (color & 0xff) as f64 / 255.0;
-        let channel = |c: u32| (c >> 8 & 0xff) as f64 / 255.0;
-        channel(color) * part + channel(ground) * (1.0 - part)
-    }
 
     fn contrast(a: f64, b: f64) -> f64 {
         let light = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
@@ -202,8 +291,8 @@ mod tests {
 
     #[test]
     fn there_is_no_colour() {
-        for (name, dark, light) in GREYS {
-            for color in [dark, light] {
+        for (name, all) in GREYS {
+            for color in all {
                 assert!(color >> 24 == color >> 16 & 0xff && color >> 24 == color >> 8 & 0xff, "{name} is not a grey");
             }
         }
@@ -211,22 +300,30 @@ mod tests {
 
     #[test]
     fn everything_can_be_read() {
-        let get = |name: &str, dark: bool| {
-            let (_, d, l) = GREYS.iter().find(|(n, ..)| *n == name).unwrap();
-            if dark { *d } else { *l }
-        };
-        for dark in [true, false] {
-            for ground in ["bg", "sidebar", "raised", "floating"] {
-                let ground = get(ground, dark);
+        for (n, dark, glass) in [(0, true, false), (1, false, false), (2, true, true), (3, false, true)] {
+            let get = |name: &str| GREYS.iter().find(|(n, _)| *n == name).unwrap().1[n];
+            let on = |color: u32, ground: f64| {
+                let part = (color & 0xff) as f64 / 255.0;
+                (color >> 8 & 0xff) as f64 / 255.0 * part + ground * (1.0 - part)
+            };
+            // The worst that can be behind glass: a white window behind the dark one, and a black one behind the light one.
+            let page = on(get("bg"), if dark { 1.0 } else { 0.0 });
+            for name in ["bg", "sidebar", "raised", "floating", "well"] {
+                let lit = |color: u32| color & !0xff | (f64::from(color & 0xff) * f64::from(LIT)).min(255.0) as u32;
+                let ground = match name {
+                    "bg" => page,
+                    "sidebar" if glass => on(lit(get(name)), page),
+                    _ => on(get(name), page),
+                };
                 for behind in ["clear", "hover", "selected"] {
-                    let behind = over(get(behind, dark), ground);
+                    let behind = on(get(behind), ground);
                     for words in ["text", "muted"] {
-                        let found = contrast(over(get(words, dark), ground), behind);
-                        assert!(found >= 4.5, "{words} on {ground:x}, dark {dark}: {found:.2}");
+                        let found = contrast(on(get(words), ground), behind);
+                        assert!(found >= 4.5, "{words} on {name}, dark {dark}, glass {glass}: {found:.2}");
                     }
                 }
             }
-            assert!(contrast(over(get("on_fill", dark), 0), over(get("fill", dark), 0)) >= 7.0);
+            assert!(contrast(on(get("on_fill"), 0.0), on(get("fill"), 0.0)) >= 7.0);
         }
     }
 }

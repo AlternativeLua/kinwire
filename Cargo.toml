@@ -31,13 +31,17 @@ alacritty_terminal = { version = "0.26", optional = true }
 # Pins the matching GPUI version; upgrade both together on purpose.
 gpui-kit = { version = "=1.1.0", optional = true }
 gpui_platform = { version = "=0.3.0", features = ["bench-support", "runtime_shaders"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 portable-pty = { version = "0.9", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"], optional = true }
 
 [features]
 # The window: `kinwire app`. Off by default, as it brings a lot that the command line does not need.
-gui = ["dep:alacritty_terminal", "dep:gpui-kit", "dep:portable-pty"]
+gui = ["dep:alacritty_terminal", "dep:gpui-kit", "dep:objc2-app-kit", "dep:portable-pty"]
 # Draws that window with made-up content into pictures, for tests and for looking at it.
-gui-preview = ["gui", "gpui-kit/test-support", "dep:gpui_platform"]
+gui-preview = ["gui", "gpui-kit/test-support", "dep:gpui_platform", "dep:image"]
 
 [dev-dependencies]
 rusqlite = { version = "0.44", features = ["bundled"] }

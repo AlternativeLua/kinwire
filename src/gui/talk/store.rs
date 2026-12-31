@@ -1,5 +1,6 @@
 //! Where conversations are kept: a file for each in Kinwire's own folder, which only this person can read.
 
+use super::git::git;
 use super::{Options, Thread};
 use crate::home::{Home, private};
 use anyhow::{Context, Result, ensure};
@@ -67,6 +68,20 @@ impl Store {
         all
     }
 
+    /// Keeps a picture that was pasted, and says where.
+    pub fn keep_picture(&self, bytes: &[u8], ending: &str) -> Result<PathBuf> {
+        let folder = self.0.join("pictures");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+        let path = folder.join(format!("{}.{ending}", crate::wire::new_id("p")));
+        private().create_new(true).write(true).open(&path)?.write_all(bytes)?;
+        Ok(path)
+    }
+
+    /// Whether this is one of those, which nobody else needs.
+    pub fn is_ours(&self, path: &Path) -> bool {
+        path.starts_with(self.0.join("pictures"))
+    }
+
     pub fn last(&self) -> Last {
         fs::read(self.0.join("last.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
@@ -74,15 +89,6 @@ impl Store {
     pub fn set_last(&self, last: &Last) -> Result<()> {
         self.write("last.json", last)
     }
-}
-
-fn git(folder: &Path, args: &[&str]) -> Result<String> {
-    let mut command = std::process::Command::new("git");
-    // What git asks for would be asked of nobody.
-    command.arg("-C").arg(folder).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
-    let out = command.output().context("git is needed for this")?;
-    ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("fatal: "));
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The branch this folder is on, or nothing where there is no git.

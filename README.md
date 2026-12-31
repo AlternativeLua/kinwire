@@ -34,7 +34,8 @@ both and ask one of them: *"Who is on kinwire?"*
 `kinwire app` shows the same overview in a window, and has sessions in it as conversations: say what should happen in which
 project, allow or decline each step, see what was changed, and go on tomorrow. Each can work in a git worktree of its own.
 Claude Code, Codex and models on your computer talk this way; Grok Build and Antigravity open in a terminal there.
-Conversations are kept in `~/.kinwire/threads` until you delete them. The window is grey all over, dark or light. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
+Type `/` for the agent's commands and `@` for a file, paste or drop pictures, and press Cmd+K (Ctrl+K on Linux) to find a session by its name or by what was said. What a session changed can be committed, pushed and opened as a pull request from there, and each session has a terminal of its own.
+Conversations are kept in `~/.kinwire/threads` until you delete them. The window is grey all over, dark or light, and on a Mac it is glass with your desktop blurred behind it, which the settings can turn off. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
 
 ```bash
 cargo install --locked --features gui --git https://github.com/AlternativeLua/kinwire

@@ -6,6 +6,13 @@
 - `kinwire app` opens Kinwire in a window: every page of the overview, its settings, and whole sessions to read. It is left out unless built with `--features gui`.
 - Sessions in that window are conversations. Say what should happen, allow or decline each step where it asks, answer its questions, and see what it changed. Choose the model, the effort and how much it may do for every message.
 - Several sessions work side by side, each in the project itself or in a git worktree of its own. The sidebar says which one needs you. They stay when you quit, and you can settle, rename or delete them, or go on in a terminal.
+- Search with Cmd+K finds sessions by their name or by what was said in them, projects and pages.
+- While you write, `/` offers the agent's commands and `@` the files of the project. Pictures can be pasted, dropped or chosen.
+- See what a session changed next to everything that is not committed. Choose files, write a message and commit, and push it or open a pull request if you want.
+- Each session has a terminal of your own shell in its folder, with Cmd+J. The sidebar hides with Cmd+\.
+- A notice from the system says when a session needs you or is done while you are in another program. This needs `Kinwire.app`.
+- A free issue can begin a session, with the first message already written for you to check.
+- On a Mac the window is glass: what lies behind it shows through, blurred, below grey panels. It stays readable over anything, turns solid when the Mac is set to reduce transparency, and can be switched off in the settings.
 - The window is grey, dark or light, and so is what agents draw in it. Their own colours can be turned on in the settings.
 
 ## 0.10.0

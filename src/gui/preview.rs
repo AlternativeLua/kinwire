@@ -3,7 +3,7 @@
 //!     cargo run --features gui-preview --example window -- shot:overview click:page-Messages shot:messages
 
 use super::chat::{Chats, Engine};
-use super::talk::{Item, Thread, Worktree, store::Store};
+use super::talk::{Item, Thread, Worktree, git, store::Store};
 use super::{Icons, Shell, init, theme::Look, theme::Shade};
 use crate::credit::CreditView;
 use crate::issues::{Issue, Issues};
@@ -15,10 +15,11 @@ use crate::tui::{Act, Event};
 use crate::wire::{Agent, Check, Computer, Credit, Level, Mark, Page, Piece, Plan, Run, Spent, Status, Usage, Window, now};
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, MouseButton, PlatformHeadlessRenderer, px, size,
+    AnyWindowHandle, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, HeadlessAppContext, Image, ImageFormat,
+    IntoElement, MouseButton, ParentElement as _, PlatformHeadlessRenderer, Render, Styled as _, div, px, relative, size,
     test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -254,8 +255,51 @@ fn conversation() -> Page {
     Page { start: 0, end: 900, pieces }
 }
 
+/// A project with a few files, as its agents find it.
+fn project(folder: &Path) -> Result<PathBuf> {
+    let predict = "// Where players are, and where they will be.\nfn step(&mut self) {\n    self.place = place;\n}\n";
+    let files = [("src/net/predict.rs", predict), ("src/net/mod.rs", "mod predict;\n"), ("README.md", "# Game\n")];
+    for (name, text) in files {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().context("no folder")?)?;
+        std::fs::write(path, text)?;
+    }
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Ann"],
+        &["config", "user.email", "ann@example.com"],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "First"],
+    ] {
+        git::git(folder, args)?;
+    }
+    Ok(folder.canonicalize()?)
+}
+
+/// Something like a blurred desktop with a bright window on it, to see glass in a picture.
+struct Desk(Entity<Shell>);
+
+impl Render for Desk {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut Context<Self>) -> impl IntoElement {
+        let light = |x: f32, y: f32, size: f32, color: u32| {
+            let glow = BoxShadow::new(px(0.0), px(0.0), gpui_kit::rgb(color).into()).blur_radius(px(size * 0.7));
+            div().absolute().left(relative(x)).top(relative(y)).size(px(size)).rounded_full().shadow(vec![glow])
+        };
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(gpui_kit::rgb(0x1d3350))
+            .child(light(0.0, 0.05, 260.0, 0x5fa8e8))
+            .child(light(0.05, 0.6, 240.0, 0xe08a4f))
+            .child(light(0.4, 0.5, 320.0, 0x8a5fc0))
+            .child(light(0.7, 0.0, 300.0, 0xffffff))
+            .child(div().absolute().inset_0().child(self.0.clone()))
+    }
+}
+
 /// Conversations from before, in every state one can be in.
-fn earlier() -> Vec<Thread> {
+fn earlier(game: &Path) -> Vec<Thread> {
     let thread = |id: &str, title: &str, folder: PathBuf, login: &str, ago: i64| Thread {
         id: id.into(),
         title: title.into(),
@@ -265,17 +309,16 @@ fn earlier() -> Vec<Thread> {
         used: now() - ago * MINUTE,
         ..Thread::default()
     };
-    let game = std::env::temp_dir;
     let mut done = thread("t-done", "Rewrite the quickstart guide", "/work/site".into(), "codex", 24);
     done.items = vec![
-        Item::You { text: "Rewrite the quickstart guide".into(), at: now() },
+        Item::You { text: "Rewrite the quickstart guide".into(), at: now(), images: vec![] },
         Item::Said { text: "It is half as long now.".into() },
-        Item::End { ms: 134_000 },
+        Item::End { ms: 134_000, at: now() - 24 * MINUTE },
     ];
     done.news = true;
-    let mut tree = thread("t-tree", "Cache search results", game(), "", 190);
-    tree.worktree = Some(Worktree { path: game().join("not-there"), branch: "kinwire/cache-search-3f2a".into() });
-    let mut settled = thread("t-old", "Upgrade to Rust 1.100", game(), "", 2000);
+    let mut tree = thread("t-tree", "Cache search results", game.into(), "", 190);
+    tree.worktree = Some(Worktree { path: game.join("not-there"), branch: "kinwire/cache-search-3f2a".into() });
+    let mut settled = thread("t-old", "Upgrade to Rust 1.100", game.into(), "", 2000);
     settled.settled = true;
     vec![done, tree, settled]
 }
@@ -320,12 +363,12 @@ while read -r line; do printf 'you said: %s\n' "$line"; [ "$line" = stop ] && ex
 const TALKS: &str = r##"#!/bin/sh
 say() { printf '%s\n' "$1"; }
 text() { say '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
-ends() { say '{"type":"result","subtype":"success","is_error":false,"result":""}'; }
+ends() { say '{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"iterations":[{"input_tokens":2000,"cache_read_input_tokens":80000,"output_tokens":2000}]},"modelUsage":{"m":{"contextWindow":200000}}}'; }
 wants() { say '{"type":"control_request","request_id":"'"$1"'","request":{"subtype":"can_use_tool","tool_name":"'"$2"'","input":'"$3"',"permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}}'; }
 P='src/net/predict.rs'
 while read -r line; do case "$line" in
 *'"initialize"'*)
-  say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}]}}}' ;;
+  say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}],"commands":[{"name":"compact","description":"Summarise what was said so far"},{"name":"code-review","description":"Look for mistakes in the changes"},{"name":"clear","description":"Begin with nothing in mind"}]}}}' ;;
 *'"interrupt"'*) say '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
 *'"type":"user"'*)
   say '{"type":"system","subtype":"init","session_id":"s-1"}'
@@ -344,7 +387,8 @@ while read -r line; do case "$line" in
 *'"allow"'*'"questions"'*) text 'Good choice.'; ends ;;
 *'"allow"'*'"plan"'*) text 'Then I begin.'; ends ;;
 *'"allow"'*)
-  say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"ok"}]},"tool_use_result":{"filePath":"'$P'","structuredPatch":[{"oldStart":12,"newStart":12,"lines":[" fn step(&mut self) {","-    self.place = place;","+    self.past.push(place);","+    self.place = self.guess();"," }"]}]}}'
+  printf '%s\n' '// Where players are, and where they will be.' 'fn step(&mut self) {' '    self.past.push(place);' '    self.place = self.guess();' '}' > "$P"
+  say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"ok"}]},"tool_use_result":{"filePath":"'$P'","structuredPatch":[{"oldStart":2,"newStart":2,"lines":[" fn step(&mut self) {","-    self.place = place;","+    self.past.push(place);","+    self.place = self.guess();"," }"]}]}}'
   say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"command":"cargo test net"}}]}}'
   say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"running 14 tests\ntest result: ok. 14 passed"}]}}'
   text 'Players no longer jump when lag spikes.\n\n- **Guess first.** Each step guesses the next place from the last ones.\n- **Then correct.** The real place comes in over 80 ms, in `predict.rs`.\n\n| Check | Result |\n|---|---|\n| Unit tests | 14 passed |\n| By hand | 200 ms of lag, no jumps |'
@@ -364,6 +408,16 @@ pub struct Preview {
 
 impl Preview {
     pub fn new(wide: f32, high: f32, light: bool, colored: bool, empty: bool) -> Result<Self> {
+        Self::with_glass(wide, high, (light, colored, empty), true, false)
+    }
+
+    pub fn with_glass(
+        wide: f32,
+        high: f32,
+        (light, colored, empty): (bool, bool, bool),
+        glass: bool,
+        desk: bool,
+    ) -> Result<Self> {
         let folder = std::env::temp_dir().join(format!("kinwire-window-{}-{}", std::process::id(), now()));
         std::fs::create_dir_all(&folder)?;
         let program = folder.join("stand-in");
@@ -377,8 +431,9 @@ impl Preview {
         let (finishing, stand_in) = (Arc::default(), Some(talks));
         let engine = Engine { home: None, tokio: tokio.handle().clone(), news, finishing, stand_in };
         let store = Store::at(folder.join("threads"));
+        let game = project(&folder.join("game"))?;
         if !empty {
-            earlier().iter().try_for_each(|thread| store.save(thread))?;
+            earlier(&game).iter().try_for_each(|thread| store.save(thread))?;
         }
         let chats = Chats::new(engine, store);
         let mut cx = HeadlessAppContext::with_platform(
@@ -387,7 +442,7 @@ impl Preview {
             || -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> { gpui_platform::current_headless_renderer() },
         );
         cx.allow_parking();
-        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored };
+        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, glass };
         cx.update(|cx| init(look, cx));
         let mut kept = None;
         let handle = cx.open_window(size(px(wide), px(high)), |window, cx| {
@@ -396,6 +451,7 @@ impl Preview {
                 window.focus(&shell.focus, cx);
                 shell.hear(heard, window, cx);
                 let mut data = sample();
+                data.rooms[0].1 = game.clone();
                 if empty {
                     (data.agents, data.peers, data.rooms, data.locks) = Default::default();
                     (data.claims, data.runs, data.letters) = Default::default();
@@ -406,7 +462,8 @@ impl Preview {
                 shell.event(Event::Limits(Ok(!empty)), window, cx);
             });
             kept = Some(shell.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(shell, window, cx))
+            let view: gpui_kit::AnyView = if desk { cx.new(|_| Desk(shell)).into() } else { shell.into() };
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         })?;
         let shots = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/shots");
         std::fs::create_dir_all(&shots)?;
@@ -429,6 +486,16 @@ impl Preview {
     /// Every element that can be found, with what it says.
     pub fn ids(&mut self) -> Result<Vec<String>> {
         self.cx.update_window(self.window, |_, window, _| window.elements().iter().map(describe).collect())
+    }
+
+    /// Writes a file into the project, as somebody else would.
+    pub fn write(&self, name: &str, text: &str) {
+        std::fs::write(self._folder.join("game").join(name), text).unwrap();
+    }
+
+    /// What git says about the project.
+    pub fn git(&self, args: &[&str]) -> String {
+        git::git(&self._folder.join("game"), args).unwrap_or_else(|error| format!("{error:#}"))
     }
 
     pub fn session_text(&mut self) -> String {
@@ -488,6 +555,18 @@ impl Preview {
                         click_at(gpui_kit::point(px(x.parse()?), px(y.parse()?)), window, cx);
                     }
                     "type" => window.input(&rest, cx),
+                    // A picture as from the clipboard.
+                    "picture" => shell.update(cx, |shell, cx| {
+                        let picture = image::RgbaImage::from_fn(160, 100, |x, y| {
+                            let light = (x + y) as u8;
+                            image::Rgba([light, light, light, 255])
+                        });
+                        let mut bytes = std::io::Cursor::new(Vec::new());
+                        picture.write_to(&mut bytes, image::ImageFormat::Png)?;
+                        let picture = Image::from_bytes(ImageFormat::Png, bytes.into_inner());
+                        anyhow::ensure!(shell.paste(&ClipboardItem::new_image(&picture), window, cx), "it was not taken");
+                        anyhow::Ok(())
+                    })?,
                     "press" => window.press(&rest, cx),
                     // As if the background program were of another version.
                     "older" => shell.update(cx, |shell, _| shell.other_version = Some(rest)),
@@ -527,7 +606,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let (options, steps): (Vec<_>, Vec<_>) = args.partition(|a| a.starts_with("--"));
     let has = |name: &str| options.iter().any(|o| o == name);
     let (wide, high) = if has("--small") { (820.0, 520.0) } else { (1180.0, 760.0) };
-    let mut preview = Preview::new(wide, high, has("--light"), has("--colored"), has("--empty"))?;
+    let mut preview =
+        Preview::with_glass(wide, high, (has("--light"), has("--colored"), has("--empty")), !has("--solid"), !has("--solid"))?;
     for step in steps {
         preview.step(&step).with_context(|| format!("step {step:?}"))?;
     }

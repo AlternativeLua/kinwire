@@ -1,6 +1,6 @@
 //! Claude Code, as its own SDKs talk to it: `claude -p` with JSON in both directions. Also with models on this computer.
 
-use super::{Ask, Change, Hunk, Mode, Model, News, Options, Order, Question, Reply, State, Step, Talks, Wants};
+use super::{Ask, Change, Command, Hunk, Mode, Model, News, Options, Order, Question, Reply, State, Step, Talks, Wants};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -162,6 +162,31 @@ fn models(answer: &Value) -> Vec<Model> {
     .collect()
 }
 
+fn commands(answer: &Value) -> Vec<Command> {
+    let list = answer["commands"].as_array().into_iter().flatten();
+    list.filter_map(|c| Some(Command { name: c["name"].as_str()?.into(), about: c["description"].as_str()?.into() })).collect()
+}
+
+/// How much the last answer was based on, and how much fits.
+fn context(result: &Value) -> Option<News> {
+    let last = result["usage"]["iterations"].as_array()?.last()?;
+    let count = |key: &str| last[key].as_u64().unwrap_or_default();
+    let used = count("input_tokens") + count("cache_read_input_tokens") + count("cache_creation_input_tokens");
+    let sizes = result["modelUsage"].as_object()?.values().filter_map(|m| m["contextWindow"].as_u64());
+    Some(News::Context { used: used + count("output_tokens"), size: sizes.max() })
+}
+
+/// The kinds of pictures a model can look at.
+pub fn picture(path: &std::path::Path) -> Option<&'static str> {
+    Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
 impl Talks for Claude {
     fn hello(&mut self) -> Vec<Value> {
         vec![self.control(json!({ "subtype": "initialize", "hooks": null }))]
@@ -172,8 +197,11 @@ impl Talks for Claude {
         let own = line["parent_tool_use_id"].is_null();
         let news = match line["type"].as_str().unwrap_or_default() {
             "control_response" => {
-                let found = models(&line["response"]["response"]);
-                if found.is_empty() { Vec::new() } else { vec![News::Models(found)] }
+                let answer = &line["response"]["response"];
+                let (models, commands) = (models(answer), commands(answer));
+                let commands = (!commands.is_empty()).then_some(News::Commands(commands));
+                // The models last, as whoever only asks for them leaves then.
+                commands.into_iter().chain((!models.is_empty()).then_some(News::Models(models))).collect()
             }
             "system" => match line["subtype"].as_str().unwrap_or_default() {
                 "init" => {
@@ -232,7 +260,7 @@ impl Talks for Claude {
                 let errors = line["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
                 let words = line["result"].as_str().map_or_else(|| errors.join("\n"), String::from);
                 let words = if words.is_empty() { "The turn ended with an error".into() } else { words };
-                vec![News::Ended { problem: failed.then_some(words) }]
+                context(line).into_iter().chain([News::Ended { problem: failed.then_some(words) }]).collect()
             }
             _ => Vec::new(),
         };
@@ -241,8 +269,16 @@ impl Talks for Claude {
 
     fn order(&mut self, order: Order) -> Vec<Value> {
         match order {
-            Order::Say(text) => {
-                let content = json!([{ "type": "text", "text": text }]);
+            Order::Say(words) => {
+                let pictures = words.images.iter().filter_map(|path| {
+                    let data = data_encoding::BASE64.encode(&std::fs::read(path).ok()?);
+                    let source = json!({ "type": "base64", "media_type": picture(path)?, "data": data });
+                    Some(json!({ "type": "image", "source": source }))
+                });
+                let mut content: Vec<Value> = pictures.collect();
+                if !words.text.is_empty() || content.is_empty() {
+                    content.push(json!({ "type": "text", "text": words.text }));
+                }
                 let message = json!({ "role": "user", "content": content });
                 vec![json!({ "type": "user", "message": message, "parent_tool_use_id": null, "session_id": "" })]
             }
@@ -300,7 +336,7 @@ mod tests {
         let mut claude = Claude::new("/work".into());
         assert_eq!(claude.hello()[0]["request"]["subtype"], "initialize");
         let mut talk = Talk::default();
-        talk.say("Make a file");
+        talk.say(&"Make a file".into());
         let mut answers = Vec::new();
         for line in RECORDED.lines() {
             let (news, _) = claude.heard(&serde_json::from_str(line).unwrap());
@@ -352,6 +388,25 @@ mod tests {
         // What it does not know is answered too, or Claude Code would wait forever.
         let (_, back) = claude.heard(&json!({ "type": "control_request", "request_id": "x", "request": { "subtype": "new" } }));
         assert_eq!(back[0]["response"]["subtype"], "error");
+    }
+
+    #[test]
+    fn pictures_go_along_and_the_context_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (picture, gone) = (dir.path().join("a.PNG"), dir.path().join("gone.png"));
+        std::fs::write(&picture, b"png").unwrap();
+        let mut claude = Claude::new("/work".into());
+        let words = super::super::Words { text: "Look".into(), images: vec![picture, gone] };
+        let sent = claude.order(Order::Say(words)).remove(0);
+        let content = &sent["message"]["content"];
+        assert_eq!((&content[0]["source"]["media_type"], &content[0]["source"]["data"]), (&json!("image/png"), &json!("cG5n")));
+        assert_eq!((&content[1]["text"], content.as_array().unwrap().len()), (&json!("Look"), 2));
+
+        let usage = json!({ "iterations": [{ "input_tokens": 1 }, { "input_tokens": 2, "cache_read_input_tokens": 90, "output_tokens": 8 }] });
+        let line =
+            json!({ "type": "result", "subtype": "success", "usage": usage, "modelUsage": { "m": { "contextWindow": 200 } } });
+        let (news, _) = claude.heard(&line);
+        assert_eq!(news, [News::Context { used: 100, size: Some(200) }, News::Ended { problem: None }]);
     }
 
     #[test]

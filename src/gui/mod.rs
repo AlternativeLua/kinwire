@@ -6,13 +6,16 @@
 
 mod chat;
 mod chat_view;
+mod commit;
 mod layers;
 mod pages;
 mod parts;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
+mod search;
 mod start;
+mod suggest;
 mod talk;
 mod terminal;
 mod theme;
@@ -22,10 +25,11 @@ use crate::ipc::{self, Request};
 use crate::tui::{self, Act, App as Brain, Event, Field, Layer, REFRESH, Row, Set, TOAST, Tab};
 use anyhow::Result;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState, Menu, MenuItem, OsAction,
-    ParentElement as _, PathPromptOptions, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions, actions,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, Context, Div, Entity,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState, Menu,
+    MenuItem, OsAction, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, WindowBounds,
+    WindowOptions, actions,
     assets::{Assets, IconName, icon_assets},
     component::{
         TitleBar,
@@ -50,7 +54,16 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 
 actions!(kinwire, [NewSession, CloseSession, Back, Quit, Hide, HideOthers, ShowAll, Minimize, Settings]);
+actions!(kinwire, [SuggestUp, SuggestDown, SuggestTake, SuggestAway, Drawer, Changes, Sidebar]);
 actions!(kinwire, [GoOverview, GoIssues, GoTests, GoMessages, GoUsage]);
+
+/// Goes to a conversation by its name.
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = kinwire, no_json)]
+struct GoToTalk(String);
+
+/// How far a pane of glass stays away from the edge of the window.
+const PANE: f32 = 8.0;
 
 const CONTEXT: &str = "Kinwire";
 static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -91,6 +104,8 @@ icon_assets!(
         FileDiff,
         Pencil,
         Archive,
+        Paperclip,
+        GitCommitHorizontal,
         Trash
     ]
 );
@@ -169,6 +184,8 @@ struct Open {
 enum Front {
     Close(u64),
     Delete(String),
+    Search(search::Palette),
+    Commit(commit::Committing),
     Name(String, Entity<InputState>),
     Quit,
 }
@@ -653,6 +670,7 @@ impl Shell {
         if self.brain.quit {
             self.leave_talks();
             self.sessions.clear();
+            self.chats.shells.clear();
             LEAVING.store(true, Ordering::Relaxed);
         }
         self.brain.quit
@@ -722,19 +740,25 @@ impl Shell {
             Some(Front::Quit) => "quit?".into(),
             Some(Front::Delete(id)) => format!("delete {id}?"),
             Some(Front::Name(..)) => "name?".into(),
+            Some(Front::Search(palette)) => palette.state(),
+            Some(Front::Commit(c)) => c.state(),
             None => format!("{:?}", self.brain.layers.last()),
         };
         let place = match self.place.clone() {
             Place::Page => self.brain.tab.name().to_string(),
             Place::Terminal(id) => format!("terminal {id}"),
-            Place::New => format!("new, {:?} in {:?}", self.chats.draft.text, self.chats.draft.options),
+            Place::New => format!("new, {:?} in {:?}", self.chats.draft.words.text, self.chats.draft.options),
             Place::Talk(id) => match self.chats.talk(&id) {
                 Some(t) => {
                     let (t, items) = (t, format!("{:?}", t.thread.items));
                     let asks = t.asks.iter().map(|a| a.title.as_str()).collect::<Vec<_>>();
                     let (runs, options) = (t.runs(), &t.thread.options);
                     let title = &t.thread.title;
-                    format!("talk {title:?}, runs: {runs}, asks: {asks:?}, queue: {:?}, {options:?}, {items}", t.queue)
+                    let queue = t.queue.iter().map(|w| w.text.as_str()).collect::<Vec<_>>();
+                    let pictures = t.thread.draft.images.len();
+                    format!(
+                        "talk {title:?}, runs: {runs}, asks: {asks:?}, queue: {queue:?}, pictures: {pictures}, {options:?}, {items}"
+                    )
                 }
                 None => "a talk that is gone".into(),
             },
@@ -746,7 +770,13 @@ impl Shell {
             format!("{:?} {word} {}", t.thread.title, if t.thread.settled { "settled" } else { "" })
         });
         let talks = talks.collect::<Vec<_>>().join(", ");
-        format!("place: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}", sessions.join(", "))
+        let offers = self.chats.suggest.iter().flat_map(|s| &s.offers).map(|o| o.label.as_str()).collect::<Vec<_>>();
+        let left = self.chats.uncommitted.values().flatten().flatten().map(|c| c.path.as_str()).collect::<Vec<_>>();
+        let (offers, drawers) = (format!("offers: {offers:?}"), format!("drawers: {}", self.chats.drawers.len()));
+        format!(
+            "{offers}\n{drawers}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            sessions.join(", ")
+        )
     }
 
     fn side(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -782,16 +812,31 @@ impl Shell {
         )
         .child(parts::muted(if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl N" }).text_size(px(12.0)))
         .test_support();
+        let find = parts::side_row(
+            "search",
+            parts::icon(IconName::Search),
+            "Search",
+            false,
+            cx.listener(|this, _, window, cx| this.search(window, cx)),
+        )
+        .child(parts::muted(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }).text_size(px(12.0)))
+        .test_support();
         let cards = self.cards(cx);
         div()
             .flex()
             .flex_none()
             .flex_col()
-            .w(px(parts::SIDEBAR))
-            .h_full()
-            .bg(theme::sidebar())
-            .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER)))
-            .child(div().flex_none().px_2().pb_3().child(new))
+            .bg(theme::pane(theme::sidebar()))
+            // As glass it is a pane of its own that lies on the window.
+            .map(|side| match theme::is_glass() {
+                true => {
+                    let side = side.w(px(parts::SIDEBAR - PANE)).my(px(PANE)).ml(px(PANE)).rounded(px(14.0));
+                    side.border_1().border_color(theme::rim()).overflow_hidden()
+                }
+                false => side.w(px(parts::SIDEBAR)).h_full(),
+            })
+            .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER - if theme::is_glass() { PANE } else { 0.0 })))
+            .child(div().flex_none().px_2().pb_3().child(new).child(find))
             .child(
                 div()
                     .id("sessions")
@@ -861,7 +906,7 @@ impl Shell {
             .rounded(px(10.0))
             .bg(theme::floating())
             .border_1()
-            .border_color(theme::line())
+            .border_color(theme::rim())
             .shadow(theme::shadow())
             .child(parts::mark(sign))
             .child(div().min_w_0().child(text));
@@ -878,6 +923,20 @@ impl Render for Shell {
             Place::Page if self.is_reading() => self.reader_page(cx),
             Place::Page => self.page(window, cx),
         };
+        // What comes rises a little, once for each place. People who want less motion have it there at once.
+        let page = match cx.reduce_motion() {
+            true => page,
+            false => {
+                let id = match &self.place {
+                    Place::Page => format!("come-{}-{}", self.brain.tab.name(), self.is_reading()),
+                    other => format!("come-{other:?}"),
+                };
+                let come = Animation::new(Duration::from_millis(180)).with_easing(|t| 1.0 - (1.0 - t).powi(4));
+                let page = div().flex().flex_col().flex_1().min_h_0().relative().child(page);
+                let rise = |page: Div, t: f32| page.opacity(0.2 + 0.8 * t).top(px((1.0 - t) * 6.0));
+                page.with_animation(SharedString::from(id), come, rise).into_any_element()
+            }
+        };
         let trouble = self.trouble(cx).filter(|_| matches!(self.place, Place::Page | Place::New));
         let front = self.front_layer(window, cx);
         div()
@@ -892,7 +951,23 @@ impl Render for Shell {
                 Place::Page => this.quit(window, cx),
                 Place::New | Place::Talk(_) => this.go(Tab::Overview, window, cx),
             }))
+            .on_action(cx.listener(|this, _: &search::Search, window, cx| this.search(window, cx)))
+            .on_action(cx.listener(|this, _: &Drawer, window, cx| this.toggle_drawer(window, cx)))
+            .on_action(cx.listener(|this, _: &Changes, _, cx| {
+                if this.open_talk().is_some() {
+                    this.toggle_changes(cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Sidebar, _, cx| {
+                parts::set_side(!parts::side_shown());
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .on_action(cx.listener(|this, to: &GoToTalk, window, cx| {
+                if this.chats.talk(&to.0).is_some() {
+                    this.go_to_talk(&to.0, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Settings, window, cx| this.go(Tab::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &GoOverview, window, cx| this.go(Tab::Overview, window, cx)))
             .on_action(cx.listener(|this, _: &GoIssues, window, cx| this.go(Tab::Issues, window, cx)))
@@ -906,7 +981,7 @@ impl Render for Shell {
             .font_family(theme::TEXT)
             .text_size(px(14.0))
             .line_height(px(20.0))
-            .child(self.side(cx))
+            .when(parts::side_shown(), |window| window.child(self.side(cx)))
             .child(
                 div()
                     .relative()
@@ -951,7 +1026,13 @@ fn menus() -> Vec<Menu> {
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
         ]),
-        Menu::new("View").items(pages),
+        Menu::new("View").items(pages.into_iter().chain([
+            MenuItem::separator(),
+            MenuItem::action("Search…", search::Search),
+            MenuItem::action("Show or Hide Changes", Changes),
+            MenuItem::action("Show or Hide Terminal", Drawer),
+            MenuItem::action("Show or Hide Sidebar", Sidebar),
+        ])),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
     ]
 }
@@ -964,6 +1045,10 @@ fn init(look: Look, cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Back, bound),
         KeyBinding::new(held!("n"), NewSession, bound),
+        KeyBinding::new(held!("k"), search::Search, bound),
+        KeyBinding::new(held!("j"), Drawer, bound),
+        KeyBinding::new(held!("d"), Changes, bound),
+        KeyBinding::new(held!("\\"), Sidebar, bound),
         KeyBinding::new(held!("q"), Quit, bound),
         KeyBinding::new(held!(","), Settings, bound),
         KeyBinding::new(held!("1"), GoOverview, bound),
@@ -981,6 +1066,15 @@ fn init(look: Look, cx: &mut App) {
             KeyBinding::new("cmd-m", Minimize, None),
         ]);
     }
+    let suggest = Some("KinwireSuggest > Input");
+    cx.bind_keys([
+        KeyBinding::new("up", SuggestUp, suggest),
+        KeyBinding::new("down", SuggestDown, suggest),
+        KeyBinding::new("enter", SuggestTake, suggest),
+        KeyBinding::new("tab", SuggestTake, suggest),
+        KeyBinding::new("escape", SuggestAway, suggest),
+    ]);
+    search::bind_keys(cx);
     terminal::bind_keys(cx);
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -1004,6 +1098,7 @@ fn window_options(cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1180.0), px(760.0)), cx))),
         window_min_size: Some(size(px(820.0), px(520.0))),
         app_id: Some("kinwire".into()),
+        window_background: theme::ground(),
         ..TitleBar::window_options()
     }
 }
@@ -1023,6 +1118,13 @@ pub async fn open(home: Home) -> Result<()> {
         init(look, cx);
         cx.set_menus(menus());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // Whoever presses the notice wants to see that session.
+        cx.on_system_notification_response(|answer, cx| {
+            let Some(window) = cx.windows().first().copied() else { return };
+            let id = answer.tag.to_string();
+            cx.activate(true);
+            let _ = window.update(cx, |_, window, cx| window.dispatch_action(Box::new(GoToTalk(id)), cx));
+        });
         gpui_kit::open_window(window_options(cx), cx, move |window, cx| {
             let shell = cx.new(|cx| {
                 let mut shell = Shell::new(Some(link), chats, look, program, cx);

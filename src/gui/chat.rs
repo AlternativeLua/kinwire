@@ -2,11 +2,16 @@
 
 use super::parts::Mark;
 use super::start::{arguments, converses};
+use super::suggest::{Suggest, suggest};
 use super::talk::process;
 use super::talk::store::{self, Last, Store};
-use super::talk::{Item, Mode, Model, News, Options, Order, Reply, Talk, Talks, Thread, Wants, claude::Claude, codex::Codex};
+use super::talk::{
+    Change, Command, Item, Mode, Model, News, Options, Order, Reply, State, Step, Talk, Talks, Thread, Wants, Words,
+};
 use super::talk::{claude, title_of};
+use super::talk::{claude::Claude, codex::Codex, git};
 use super::terminal::pty::{Launch, NOT_PASSED_ON};
+use super::terminal::{Terminal, Told};
 use super::{Front, Place, Shell};
 use crate::home::Home;
 use crate::ipc::{self, Request};
@@ -14,7 +19,8 @@ use crate::node::Opening;
 use crate::providers::{self, Kind, Login};
 use crate::{guard, launch, wire};
 use gpui_kit::{
-    AppContext as _, Context, Entity, FollowMode, ListAlignment, ListState, PathPromptOptions, Subscription, Window,
+    AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, Focusable as _, FollowMode, ImageFormat, ListAlignment,
+    ListState, PathPromptOptions, Subscription, SystemNotification, Window,
     component::input::{InputEvent, InputState, TextareaState},
     px,
 };
@@ -63,7 +69,7 @@ pub struct Draft {
     pub login: Option<Login>,
     pub options: Options,
     pub worktree: bool,
-    pub text: String,
+    pub words: Words,
     /// Its worktree is being made.
     pub making: bool,
 }
@@ -75,12 +81,21 @@ pub struct Composer {
     _changes: Subscription,
 }
 
+/// Added to the place of a step to name the line it is folded into, as both can be unfolded.
+pub const LOOKED: usize = 1 << 32;
+
 /// A line of the conversation as it is drawn, by the places of its items.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     You(usize),
     Said(usize),
     Step(usize),
+    /// Several steps in a row that only looked at things.
+    Looked {
+        from: usize,
+        to: usize,
+        open: bool,
+    },
     Note(usize),
     /// Everything on the way to the answer, folded or not, and the end that says how long it took.
     Fold {
@@ -91,7 +106,28 @@ pub enum Row {
         from: usize,
         to: usize,
     },
+    /// Below an answer: what one can do with it.
+    Foot {
+        said: usize,
+        end: usize,
+    },
     Works,
+}
+
+/// Whether a step only looked at something, and is done with it.
+fn only_looked(item: &Item) -> bool {
+    matches!(item, Item::Step(s) if s.state == State::Done && (s.verb == "Read" || s.verb.starts_with("Searched")))
+}
+
+/// What several of those were, in words.
+pub fn looked_at(items: &[Item]) -> String {
+    let steps = |is: fn(&Step) -> bool| items.iter().filter(|i| matches!(i, Item::Step(s) if is(s))).count();
+    let (read, searched) = (steps(|s| s.verb == "Read"), steps(|s| s.verb != "Read"));
+    let read = (read > 0).then(|| if read == 1 { "read 1 file".to_string() } else { format!("read {read} files") });
+    let searched =
+        (searched > 0).then(|| if searched == 1 { "searched once".into() } else { format!("searched {searched} times") });
+    let words = read.into_iter().chain(searched).collect::<Vec<_>>().join(", ");
+    super::pages::sentence(&words)
 }
 
 /// The conversation as it is drawn. What an ended turn did on its way is folded, so that its answer is what one sees.
@@ -102,6 +138,25 @@ pub fn rows(items: &[Item], runs: bool, open: &HashSet<usize>) -> Vec<Row> {
         Item::Step(_) => Row::Step(n),
         Item::Note { .. } => Row::Note(n),
         Item::End { .. } => Row::Works,
+    };
+    // Three or more in a row that only looked are one line, or they would push everything else away.
+    let on_the_way = |range: std::ops::Range<usize>, out: &mut Vec<Row>| {
+        let mut n = range.start;
+        while n < range.end {
+            let to = (n..range.end).find(|m| !only_looked(&items[*m])).unwrap_or(range.end);
+            if to - n < 3 {
+                out.extend((n..to.max(n + 1)).map(row));
+                n = to.max(n + 1);
+                continue;
+            }
+            // Known by its first step, which has no output of its own to show while it is a part of this.
+            let is_open = open.contains(&(n + LOOKED));
+            out.push(Row::Looked { from: n, to, open: is_open });
+            if is_open {
+                out.extend((n..to).map(row));
+            }
+            n = to;
+        }
     };
     let mut out = Vec::new();
     let mut from = 0;
@@ -117,15 +172,20 @@ pub fn rows(items: &[Item], runs: bool, open: &HashSet<usize>) -> Vec<Row> {
                 let is_open = open.contains(&end);
                 out.push(Row::Fold { end, open: is_open });
                 if is_open {
-                    out.extend((from + asked..=last).map(row));
+                    on_the_way(from + asked..last + 1, &mut out);
                 }
                 last + 1
             }
             _ => from + asked,
         };
-        out.extend((after..to).map(row));
+        on_the_way(after..to, &mut out);
         if end.is_some() && items[from..to].iter().any(|i| matches!(i, Item::Step(s) if !s.changes.is_empty())) {
             out.push(Row::Changes { from, to });
+        }
+        if let Some(end) = end
+            && let Some(said) = (after..to).rev().find(|n| matches!(items[*n], Item::Said { .. }))
+        {
+            out.push(Row::Foot { said, end });
         }
         from = to + 1;
     }
@@ -161,6 +221,17 @@ pub struct Chats {
     pub draft: Draft,
     /// By login. Agents say it when they start.
     pub models: HashMap<String, Vec<Model>>,
+    pub commands: HashMap<String, Vec<Command>>,
+    /// The files of a project, for whoever writes about one.
+    pub files: HashMap<PathBuf, Arc<Vec<String>>>,
+    pub suggest: Option<Suggest>,
+    /// What is not committed, by where it was looked at.
+    pub uncommitted: HashMap<PathBuf, Result<Vec<Change>, String>>,
+    /// Which of the two the panel shows.
+    pub all_changes: bool,
+    /// Conversations whose terminal is open, and the terminals there are.
+    pub drawers: HashSet<String>,
+    pub shells: HashMap<String, (Entity<Terminal>, Subscription)>,
     asked_models: HashSet<String>,
     /// Every login there is on this computer, once they are known.
     pub logins: Option<Vec<Login>>,
@@ -188,6 +259,13 @@ impl Chats {
             talks,
             draft,
             models: HashMap::new(),
+            commands: HashMap::new(),
+            files: HashMap::new(),
+            suggest: None,
+            uncommitted: HashMap::new(),
+            all_changes: false,
+            drawers: HashSet::new(),
+            shells: HashMap::new(),
             asked_models: HashSet::new(),
             logins: None,
             branches: HashMap::new(),
@@ -258,10 +336,22 @@ impl Shell {
             self.chats.models.insert(login, models);
             return cx.notify();
         }
+        if let News::Commands(commands) = news {
+            // A real session has those of the person as well, so what it says counts more.
+            let talk = self.chats.talk(id).map(|t| t.thread.login.clone());
+            match talk {
+                Some(login) => drop(self.chats.commands.insert(login, commands)),
+                None => drop(self.chats.commands.entry(id.into()).or_insert(commands)),
+            }
+            return self.offer_again(cx);
+        }
         let looks = self.place == Place::Talk(id.into());
         let Some(talk) = self.chats.talk_mut(id).filter(|t| t.run == run) else { return };
+        let asked = talk.asks.len();
         let keep = matches!(news, News::Session(_) | News::Login(_) | News::Closed { .. });
         let ended = talk.heard(news);
+        self.notify_away(id, ended, asked, cx);
+        let Some(talk) = self.chats.talk_mut(id) else { return };
         if looks {
             talk.thread.news = false;
         }
@@ -271,14 +361,208 @@ impl Shell {
         if ended {
             self.look_at_branches(cx);
             let next = self.chats.talk_mut(id).filter(|t| !t.queue.is_empty()).map(|t| t.queue.remove(0));
-            if let Some(text) = next {
-                self.deliver(id, &text, cx);
+            if let Some(words) = next {
+                self.deliver(id, &words, cx);
+            }
+            if looks {
+                self.look_at_changes(cx);
             }
         }
         if looks {
             self.draw_again();
         }
         cx.notify();
+    }
+
+    /// Tells the person through the system, if they are in another program, that a session needs them or is done.
+    fn notify_away(&self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
+        let Some(talk) = self.chats.talk(id) else { return };
+        let asks = talk.asks.len() > asked;
+        if !(asks || ended && talk.queue.is_empty()) || cx.active_window().is_some() {
+            return;
+        }
+        let body = match talk.asks.last().filter(|_| asks) {
+            Some(ask) => format!("{} {}", ask.title, ask.detail.lines().next().unwrap_or_default()),
+            None => Chats::state(talk).map_or("Done", |(_, word)| word).to_string(),
+        };
+        cx.show_system_notification(SystemNotification {
+            tag: id.to_string().into(),
+            title: talk.thread.title.clone().into(),
+            body: body.trim().to_string().into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// Reads which files the project has, for an @ in a message.
+    fn look_at_files(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.writing_in() else { return };
+        let folder = place.clone();
+        let found = cx.background_spawn(async move { git::files(&folder) });
+        cx.spawn(async move |this, cx| {
+            let files = Arc::new(found.await);
+            let _ = this.update(cx, |this, cx| {
+                this.chats.files.insert(place, files);
+                this.offer_again(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The folder that what is written now is about.
+    fn writing_in(&self) -> Option<PathBuf> {
+        match &self.place {
+            Place::New => self.chats.draft.folder.clone(),
+            _ => self.open_talk().map(|t| t.thread.place().to_path_buf()),
+        }
+    }
+
+    /// What is written and not sent, where the person is.
+    pub(super) fn words(&mut self) -> Option<&mut Words> {
+        match self.place.clone() {
+            Place::New => Some(&mut self.chats.draft.words),
+            Place::Talk(id) => self.chats.talk_mut(&id).map(|t| &mut t.thread.draft),
+            _ => None,
+        }
+    }
+
+    fn offer(&mut self, text: &str, cursor: usize) {
+        let login = match self.open_talk() {
+            Some(talk) => talk.thread.login.clone(),
+            None => self.draft_login().key(),
+        };
+        let commands = self.chats.commands.get(&login).map(Vec::as_slice).unwrap_or_default();
+        let files = self.writing_in().and_then(|p| self.chats.files.get(&p)).cloned().unwrap_or_default();
+        self.chats.suggest = suggest(text, cursor, commands, &files);
+    }
+
+    /// What there is to offer can come after the word was typed.
+    fn offer_again(&mut self, cx: &mut Context<Self>) {
+        let Some(composer) = self.chats.composer.as_ref().filter(|_| self.chats.suggest.is_none()) else { return };
+        let area = composer.area.read(cx);
+        let (text, cursor) = (area.value().to_string(), area.cursor());
+        self.offer(&text, cursor);
+        cx.notify();
+    }
+
+    pub(super) fn move_offer(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.chats.suggest {
+            s.at = (s.at as isize + by).rem_euclid(s.offers.len() as isize) as usize;
+            cx.notify();
+        }
+    }
+
+    /// Puts what is offered in the place of the word.
+    pub(super) fn take_offer(&mut self, which: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), Some(composer)) = (self.chats.suggest.take(), &self.chats.composer) else { return };
+        let Some(offer) = s.offers.get(which.unwrap_or(s.at)) else { return };
+        let area = composer.area.clone();
+        let text = area.update(cx, |area, cx| {
+            area.set_selected_range(s.word.clone(), cx);
+            area.replace(offer.text.clone(), window, cx);
+            area.value().to_string()
+        });
+        if let Some(words) = self.words() {
+            words.text = text;
+        }
+        self.focus_back(window, cx);
+        cx.notify();
+    }
+
+    /// Takes pictures along with the message, and names every other file in it.
+    pub(super) fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        /// More than a model takes.
+        const MOST: u64 = 5 * 1024 * 1024;
+        let place = self.writing_in();
+        let mut named = String::new();
+        for path in paths {
+            let size = path.metadata().map_or(0, |m| m.len());
+            if claude::picture(&path).is_none() {
+                let near = place.as_ref().and_then(|p| path.strip_prefix(p).ok()).unwrap_or(&path);
+                named.push_str(&format!("@{} ", near.display()));
+            } else if size > MOST {
+                self.say(false, format!("{} is larger than 5 MB", super::start::name_of(&path)));
+            } else if let Some(words) = self.words().filter(|w| !w.images.contains(&path)) {
+                words.images.push(path);
+            }
+        }
+        if let Some(composer) = self.chats.composer.as_ref().filter(|_| !named.is_empty()) {
+            let text = composer.area.clone().update(cx, |area, cx| {
+                area.insert(named, window, cx);
+                area.value().to_string()
+            });
+            if let Some(words) = self.words() {
+                words.text = text;
+            }
+        }
+        self.focus_back(window, cx);
+        cx.notify();
+    }
+
+    /// Whether what is pasted was a picture or files. Text goes its usual way.
+    pub(super) fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut paths = Vec::new();
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    let ending = match image.format {
+                        ImageFormat::Png => "png",
+                        ImageFormat::Jpeg => "jpg",
+                        ImageFormat::Webp => "webp",
+                        ImageFormat::Gif => "gif",
+                        _ => continue,
+                    };
+                    match self.chats.store.keep_picture(&image.bytes, ending) {
+                        Ok(path) => paths.push(path),
+                        Err(error) => self.say(false, format!("The picture was not kept: {error:#}")),
+                    }
+                }
+                ClipboardEntry::ExternalPaths(list) => paths.extend(list.paths().iter().cloned()),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        let some = !paths.is_empty();
+        if some {
+            self.attach(paths, window, cx);
+        }
+        some
+    }
+
+    pub(super) fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options =
+            PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add to message".into()) };
+        let answer = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = answer.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.attach(paths, window, cx));
+        })
+        .detach();
+    }
+
+    /// A terminal of the person's own shell for a conversation. It stays while it is out of sight.
+    pub(super) fn open_shell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chats.shells.contains_key(id) {
+            let Some(folder) = self.chats.talk(id).map(|t| t.thread.place().to_path_buf()) else { return };
+            let own = std::env::var_os("SHELL").filter(|_| self.chats.engine.stand_in.is_none());
+            let args = if own.is_some() { vec!["-l".into()] } else { Vec::new() };
+            let launch = Launch { program: own.map_or("/bin/sh".into(), PathBuf::from), args, folder, path: self.path.clone() };
+            let view = cx.new(|cx| Terminal::new(launch, window, cx));
+            let key = id.to_string();
+            let told = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+                if let Told::Ended { problem, .. } = event {
+                    if let Some(problem) = problem {
+                        this.say(false, problem.clone());
+                    }
+                    this.chats.shells.remove(&key);
+                    this.chats.drawers.remove(&key);
+                    this.focus_back(window, cx);
+                    cx.notify();
+                }
+            });
+            self.chats.shells.insert(id.into(), (view, told));
+        }
+        if let Some((view, _)) = self.chats.shells.get(id) {
+            window.focus(&view.focus_handle(cx), cx);
+        }
     }
 
     /// Works out the rows anew, and tells the list only about those that are others than before.
@@ -351,6 +635,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// A new conversation that begins with these words, below whatever was begun there already.
+    pub(super) fn write_about(&mut self, folder: Option<PathBuf>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = std::mem::take(&mut self.chats.draft.words);
+        self.chats.draft.words = Words::joined([draft, text.into()]);
+        self.chats.composer = None;
+        self.new_session(window, cx);
+        if folder.is_some() {
+            self.set_project(folder, cx);
+        }
+    }
+
     /// The agent of the next conversation.
     pub(super) fn draft_login(&self) -> Login {
         let draft = &self.chats.draft;
@@ -388,8 +683,11 @@ impl Shell {
             // Dropped with the answer, which ends the program.
             let orders = Mutex::new(Some(orders));
             let tell = move |news: News| {
-                if matches!(news, News::Models(_)) {
+                let last = matches!(news, News::Models(_));
+                if last || matches!(news, News::Commands(_)) {
                     let _ = engine.news.send((key.clone(), 0, news));
+                }
+                if last {
                     orders.lock().unwrap_or_else(|e| e.into_inner()).take();
                 }
             };
@@ -414,10 +712,12 @@ impl Shell {
     /// The place to write for what is open, with what was begun there.
     pub(super) fn write_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (of, text) = match &self.place {
-            Place::New => ("new".to_string(), self.chats.draft.text.clone()),
-            Place::Talk(id) => (id.clone(), self.chats.talk(id).map(|t| t.thread.draft.clone()).unwrap_or_default()),
+            Place::New => ("new".to_string(), self.chats.draft.words.text.clone()),
+            Place::Talk(id) => (id.clone(), self.chats.talk(id).map(|t| t.thread.draft.text.clone()).unwrap_or_default()),
             _ => return,
         };
+        self.look_at_files(cx);
+        self.chats.suggest = None;
         if self.chats.composer.as_ref().is_none_or(|c| c.of != of) {
             let area = cx.new(|cx| {
                 let area = TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true);
@@ -425,16 +725,10 @@ impl Shell {
             });
             let changes = cx.subscribe_in(&area, window, |this, area, event, window, cx| match event {
                 InputEvent::Change => {
-                    let text = area.read(cx).value().to_string();
-                    match &this.place {
-                        Place::New => this.chats.draft.text = text,
-                        Place::Talk(id) => {
-                            let id = id.clone();
-                            if let Some(talk) = this.chats.talk_mut(&id) {
-                                talk.thread.draft = text;
-                            }
-                        }
-                        _ => {}
+                    let (text, cursor) = (area.read(cx).value().to_string(), area.read(cx).cursor());
+                    this.offer(&text, cursor);
+                    if let Some(words) = this.words() {
+                        words.text = text;
                     }
                     cx.notify();
                 }
@@ -459,19 +753,22 @@ impl Shell {
 
     /// Sends what was written: to begin, to answer what it asks, for later while it works, or as the next message.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chats.suggest = None;
         match self.place.clone() {
             Place::New => self.begin(window, cx),
             Place::Talk(id) => {
                 let Some(talk) = self.chats.talk_mut(&id) else { return };
-                let text = std::mem::take(&mut talk.thread.draft).trim().to_string();
-                if text.is_empty() {
+                if talk.thread.draft.is_empty() {
                     return;
                 }
+                let words = std::mem::take(&mut talk.thread.draft);
+                let words = Words { text: words.text.trim().into(), ..words };
+                let text = words.text.clone();
                 match talk.asks.first().map(|a| a.wants.clone()) {
                     Some(Wants::Answers(questions)) if questions.len() == 1 => self.reply(Reply::Answers(vec![text]), cx),
                     Some(_) => self.reply(Reply::No(text), cx),
-                    None if talk.runs() => talk.queue.push(text),
-                    None => self.deliver(&id, &text, cx),
+                    None if talk.runs() => talk.queue.push(words),
+                    None => self.deliver(&id, &words, cx),
                 }
                 self.empty_composer(window, cx);
                 self.draw_again();
@@ -485,7 +782,8 @@ impl Shell {
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let login = self.draft_login();
         let draft = &mut self.chats.draft;
-        let (Some(folder), text) = (draft.folder.clone(), draft.text.trim().to_string()) else { return };
+        let (Some(folder), words) = (draft.folder.clone(), draft.words.clone()) else { return };
+        let words = Words { text: words.text.trim().into(), ..words };
         if draft.making {
             return;
         }
@@ -496,7 +794,7 @@ impl Shell {
             let launch = Launch { program: self.program.clone(), args, folder, path: self.path.clone() };
             return self.open_session(launch, login.provider.icon, window, cx);
         }
-        if text.is_empty() {
+        if words.is_empty() {
             return;
         }
         if let Err(error) = self.chats.store.set_last(&last) {
@@ -511,10 +809,10 @@ impl Shell {
         // The project's own account can be another one by now, for example when a limit was reached.
         let ask = draft.login.is_none();
         if !draft.worktree {
-            return self.begun(thread, ask, &text, window, cx);
+            return self.begun(thread, ask, &words, window, cx);
         }
         draft.making = true;
-        let short: String = guard::slug(&title_of(&text)).chars().take(24).collect();
+        let short: String = guard::slug(&title_of(&words.text)).chars().take(24).collect();
         let name = format!("{}-{}", short.trim_end_matches('-'), &thread.id[2..6]);
         let made = cx.background_spawn(async move { store::worktree(&folder, &name) });
         cx.spawn_in(window, async move |this, cx| {
@@ -522,7 +820,7 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.chats.draft.making = false;
                 match made {
-                    Ok(tree) => this.begun(Thread { worktree: Some(tree), ..thread }, ask, &text, window, cx),
+                    Ok(tree) => this.begun(Thread { worktree: Some(tree), ..thread }, ask, &words, window, cx),
                     Err(error) => this.say(false, format!("The worktree could not be made: {error:#}")),
                 }
                 cx.notify();
@@ -532,11 +830,11 @@ impl Shell {
         cx.notify();
     }
 
-    fn begun(&mut self, thread: Thread, ask: bool, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn begun(&mut self, thread: Thread, ask: bool, words: &Words, window: &mut Window, cx: &mut Context<Self>) {
         let id = thread.id.clone();
         self.chats.talks.push(Talk { thread, ..Talk::default() });
-        self.chats.draft.text.clear();
-        self.deliver_first(&id, text, ask, cx);
+        self.chats.draft.words = Words::default();
+        self.deliver_first(&id, words, ask, cx);
         // Someone can be somewhere else by now, when it had to wait for its worktree.
         if self.place == Place::New {
             self.empty_composer(window, cx);
@@ -545,20 +843,20 @@ impl Shell {
         self.look_at_branches(cx);
     }
 
-    fn deliver(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
-        self.deliver_first(id, text, false, cx);
+    fn deliver(&mut self, id: &str, words: &Words, cx: &mut Context<Self>) {
+        self.deliver_first(id, words, false, cx);
     }
 
-    fn deliver_first(&mut self, id: &str, text: &str, ask: bool, cx: &mut Context<Self>) {
+    fn deliver_first(&mut self, id: &str, words: &Words, ask: bool, cx: &mut Context<Self>) {
         let Some(talk) = self.chats.talk_mut(id) else { return };
-        talk.say(text);
+        talk.say(words);
         // What was chosen since then takes a new start, which goes on with the same conversation.
         if talk.orders.is_none() || talk.runs_with != talk.thread.options {
             self.start(id, ask);
         }
         let talk = self.chats.talk(id);
         if let Some(orders) = talk.and_then(|t| t.orders.as_ref()) {
-            let _ = orders.send(Order::Say(text.into()));
+            let _ = orders.send(Order::Say(words.clone()));
         }
         self.save(id);
         cx.notify();
@@ -611,9 +909,9 @@ impl Shell {
         talk.stop();
         let waiting = std::mem::take(&mut talk.queue);
         if !waiting.is_empty() {
-            let all = waiting.into_iter().chain(Some(std::mem::take(&mut talk.thread.draft))).filter(|t| !t.is_empty());
-            let text = all.collect::<Vec<_>>().join("\n\n");
-            talk.thread.draft = text.clone();
+            let draft = std::mem::take(&mut talk.thread.draft);
+            talk.thread.draft = Words::joined(waiting.into_iter().chain([draft]));
+            let text = talk.thread.draft.text.clone();
             if let Some(composer) = &self.chats.composer {
                 composer.area.clone().update(cx, |area, cx| area.set_value(text, window, cx));
             }
@@ -702,6 +1000,7 @@ impl Shell {
     pub(super) fn set_project(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         self.chats.draft.folder = folder;
         self.look_at_branches(cx);
+        self.look_at_files(cx);
         self.ask_models(cx);
         cx.notify();
     }
@@ -721,6 +1020,12 @@ impl Shell {
     pub(super) fn delete_talk(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.chats.talks.iter().position(|t| t.thread.id == id) else { return };
         let talk = self.chats.talks.remove(at);
+        self.chats.drawers.remove(id);
+        self.chats.shells.remove(id);
+        let sent = talk.thread.items.iter().filter_map(|i| if let Item::You { images, .. } = i { Some(images) } else { None });
+        for picture in sent.flatten().chain(&talk.thread.draft.images).filter(|p| self.chats.store.is_ours(p)) {
+            let _ = std::fs::remove_file(picture);
+        }
         if let Err(error) = self.chats.store.delete(id) {
             self.say(false, format!("It was not deleted: {error:#}"));
         }
@@ -770,8 +1075,8 @@ impl Shell {
             if changed {
                 // What waits is not sent any more, and not lost either.
                 let waiting = std::mem::take(&mut talk.queue);
-                let draft = waiting.into_iter().chain(Some(std::mem::take(&mut talk.thread.draft))).filter(|t| !t.is_empty());
-                talk.thread.draft = draft.collect::<Vec<_>>().join("\n\n");
+                let draft = std::mem::take(&mut talk.thread.draft);
+                talk.thread.draft = Words::joined(waiting.into_iter().chain([draft]));
                 talk.heard(News::Closed { problem: Some("You quit while it was at work".into()) });
             }
             talk.orders = None;
@@ -851,7 +1156,6 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::talk::{Change, State, Step};
 
     fn step(changes: Vec<Change>) -> Item {
         let (id, verb, what, output) = Default::default();
@@ -860,18 +1164,36 @@ mod tests {
 
     #[test]
     fn the_way_to_an_answer_is_folded_once_it_is_there() {
-        let you = || Item::You { text: "Go".into(), at: 0 };
+        let you = || Item::You { text: "Go".into(), at: 0, images: vec![] };
         let said = || Item::Said { text: "Hm".into() };
         let mut items = vec![you(), said(), step(vec![Change::whole("a", "x", '+')]), said()];
         let none = HashSet::new();
         assert_eq!(rows(&items, true, &none), [Row::You(0), Row::Said(1), Row::Step(2), Row::Said(3), Row::Works]);
-        items.push(Item::End { ms: 5 });
-        let folded = [Row::You(0), Row::Fold { end: 4, open: false }, Row::Said(3), Row::Changes { from: 0, to: 4 }];
+        items.push(Item::End { ms: 5, at: 0 });
+        let folded = [
+            Row::You(0),
+            Row::Fold { end: 4, open: false },
+            Row::Said(3),
+            Row::Changes { from: 0, to: 4 },
+            Row::Foot { said: 3, end: 4 },
+        ];
         assert_eq!(rows(&items, false, &none), folded);
         let opened = rows(&items, false, &HashSet::from([4]));
         assert_eq!(&opened[1..4], [Row::Fold { end: 4, open: true }, Row::Said(1), Row::Step(2)]);
         // An answer without any work has nothing to fold.
-        items.extend([you(), said(), Item::End { ms: 1 }]);
-        assert_eq!(&rows(&items, false, &none)[4..], [Row::You(5), Row::Said(6)]);
+        items.extend([you(), said(), Item::End { ms: 1, at: 0 }]);
+        assert_eq!(&rows(&items, false, &none)[5..], [Row::You(5), Row::Said(6), Row::Foot { said: 6, end: 7 }]);
+
+        // Looking around is one line, and what did something stands alone.
+        let look = |verb: &str, state| {
+            let (id, what, output, changes) = Default::default();
+            Item::Step(Step { id, verb: verb.into(), what, output, state, changes })
+        };
+        let mut items = vec![you(), look("Read", State::Done), look("Searched for", State::Done), look("Read", State::Done)];
+        items.extend([look("Ran", State::Done), look("Read", State::Runs)]);
+        let looked = Row::Looked { from: 1, to: 4, open: false };
+        assert_eq!(rows(&items, true, &none), [Row::You(0), looked, Row::Step(4), Row::Step(5), Row::Works]);
+        assert_eq!(rows(&items, true, &HashSet::from([1 + LOOKED])).len(), 8);
+        assert_eq!(looked_at(&items[1..4]), "Read 2 files, searched once");
     }
 }

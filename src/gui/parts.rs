@@ -17,12 +17,29 @@ use gpui_kit::{
     px,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Height of the strip at the top, level with the window's own buttons.
 pub const HEADER: f32 = 52.0;
 /// From the edge of a page to what is on it.
 pub const EDGE: f32 = 24.0;
 pub const SIDEBAR: f32 = 256.0;
+static SIDE: AtomicBool = AtomicBool::new(true);
+
+/// Whether the sidebar is there. Without it, the top of a page makes room for the window's own buttons.
+pub fn side_shown() -> bool {
+    SIDE.load(Ordering::Relaxed)
+}
+
+pub fn set_side(shown: bool) {
+    SIDE.store(shown, Ordering::Relaxed);
+}
+
+/// How wide the sidebar is now.
+pub fn side() -> f32 {
+    if side_shown() { SIDEBAR } else { 0.0 }
+}
+
 /// The widest a column of text gets.
 pub const READING: f32 = 720.0;
 
@@ -124,7 +141,7 @@ pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> Div {
         .justify_between()
         .gap_4()
         .h(px(HEADER))
-        .pl(px(EDGE))
+        .pl(px(if side_shown() || !cfg!(target_os = "macos") { EDGE } else { EDGE + 64.0 }))
         .pr(px(EDGE - 6.0))
         .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).font_medium().child(title))
         .child(actions)

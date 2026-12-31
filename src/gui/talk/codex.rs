@@ -1,6 +1,6 @@
 //! Codex, through `codex app-server`. Written from its published schema.
 
-use super::{Ask, Change, Mode, Model, News, Options, Order, Reply, State, Step, Talks, Wants};
+use super::{Ask, Change, Mode, Model, News, Options, Order, Reply, State, Step, Talks, Wants, Words};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ pub struct Codex {
     open: bool,
     turn: Option<String>,
     /// Said before the conversation was open.
-    waiting: Vec<String>,
+    waiting: Vec<Words>,
     count: u64,
     /// The request that began the last turn.
     began: u64,
@@ -57,8 +57,10 @@ impl Codex {
         }
     }
 
-    fn say(&mut self, text: String) -> Value {
-        let mut params = json!({ "threadId": self.thread, "input": [{ "type": "text", "text": text, "text_elements": [] }] });
+    fn say(&mut self, words: Words) -> Value {
+        let mut input = vec![json!({ "type": "text", "text": words.text, "text_elements": [] })];
+        input.extend(words.images.iter().map(|path| json!({ "type": "localImage", "path": path })));
+        let mut params = json!({ "threadId": self.thread, "input": input });
         for (name, value) in [("model", &self.options.model), ("effort", &self.options.effort)] {
             if !value.is_empty() {
                 params[name] = value.clone().into();
@@ -145,7 +147,7 @@ impl Codex {
                 self.thread = result["thread"]["id"].as_str().map(String::from).or(self.thread.take());
                 self.open = true;
                 let waiting = std::mem::take(&mut self.waiting);
-                let back = waiting.into_iter().map(|text| self.say(text)).collect();
+                let back = waiting.into_iter().map(|words| self.say(words)).collect();
                 (self.thread.clone().map(News::Session).into_iter().collect(), back)
             }
             _ => (Vec::new(), Vec::new()),
@@ -199,6 +201,11 @@ impl Talks for Codex {
                 }
                 None => Vec::new(),
             },
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                let size = usage["modelContextWindow"].as_u64();
+                usage["last"]["totalTokens"].as_u64().map(|used| News::Context { used, size }).into_iter().collect()
+            }
             "serverRequest/resolved" => vec![News::Gone(params["requestId"].clone())],
             "turn/completed" => {
                 self.turn = None;
@@ -213,9 +220,9 @@ impl Talks for Codex {
 
     fn order(&mut self, order: Order) -> Vec<Value> {
         match order {
-            Order::Say(text) if self.open => vec![self.say(text)],
-            Order::Say(text) => {
-                self.waiting.push(text);
+            Order::Say(words) if self.open => vec![self.say(words)],
+            Order::Say(words) => {
+                self.waiting.push(words);
                 Vec::new()
             }
             Order::Stop => match (&self.thread, self.turn.clone()) {
@@ -272,7 +279,7 @@ mod tests {
         let mut codex = Codex::new("/work".into(), Options::default(), None);
         codex.heard(&json!({ "id": THREAD, "result": { "thread": { "id": "t-1" } } }));
         let mut talk = Talk::default();
-        talk.say("Go");
+        talk.say(&"Go".into());
         let change =
             json!({ "path": "/work/a.rs", "kind": { "type": "update", "move_path": null }, "diff": "@@ -1 +1 @@\n-a\n+b\n" });
         let lines = [

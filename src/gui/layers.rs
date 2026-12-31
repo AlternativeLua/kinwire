@@ -51,6 +51,8 @@ impl Shell {
                 }));
                 self.sure("End this session?", "The agent stops what it is doing. What it changed so far stays.", end, cx)
             }
+            Some(Front::Commit(c)) => Card { title: "Commit".into(), body: vec![self.commit_dialog(c, cx)], wide: 560.0 },
+            Some(Front::Search(palette)) => Card { title: String::new(), body: vec![self.palette(palette, cx)], wide: 600.0 },
             Some(Front::Delete(id)) => {
                 let id = id.clone();
                 let tree = self.chats.talk(&id).is_some_and(|t| t.thread.worktree.is_some());
@@ -90,6 +92,8 @@ impl Shell {
         let high = window.viewport_size().height;
         let close = parts::icon_button("close-dialog", IconName::X, "Close")
             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
+        let mut card = card;
+        let bare = if matches!(self.front, Some(Front::Search(_))) { std::mem::take(&mut card.body) } else { Vec::new() };
         let head = div()
             .flex()
             .flex_none()
@@ -112,12 +116,15 @@ impl Shell {
             .w(px(card.wide))
             .max_h(high * 0.82)
             .rounded(px(14.0))
-            .bg(theme::floating())
+            .bg(theme::pane(theme::floating()))
             .border_1()
-            .border_color(theme::line())
+            .border_color(theme::rim())
             .shadow(theme::shadow())
-            .child(head)
-            .child(body)
+            .map(|panel| match matches!(self.front, Some(Front::Search(_))) {
+                // Only its field and what it finds, up to the edges.
+                true => panel.children(bare),
+                false => panel.child(head).child(body),
+            })
             .test_support();
         let ground = div()
             .id("behind-dialog")

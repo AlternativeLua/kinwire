@@ -28,8 +28,14 @@ fn everything_is_grey() {
         assert_eq!(window.colour().unwrap(), 0, "a dialog, light {light}");
         go(&mut window, &["press:escape", "click:new-session", "type:Hide the lag", "press:enter", "wait:Needs you"]);
         assert_eq!(window.colour().unwrap(), 0, "a question, light {light}");
-        go(&mut window, &["click:allow", "wait:14 passed", "click:changes"]);
+        go(&mut window, &["picture:", "click:allow", "wait:14 passed", "click:changes"]);
         assert_eq!(window.colour().unwrap(), 0, "a session, light {light}");
+        go(&mut window, &["click:all-changes", "wait:not committed: [\"", "click:commit-panel", "wait:commit: ["]);
+        assert_eq!(window.colour().unwrap(), 0, "a commit, light {light}");
+        go(&mut window, &["press:escape", "press:cmd-k", "type:lag"]);
+        assert_eq!(window.colour().unwrap(), 0, "a search, light {light}");
+        go(&mut window, &["press:escape", "type:@", "wait:README.md"]);
+        assert_eq!(window.colour().unwrap(), 0, "files to choose, light {light}");
         go(&mut window, &["click:talk-more", "click:Go on in a terminal", "wait:inverse"]);
         assert_eq!(window.colour().unwrap(), 0, "a terminal, light {light}");
     }
@@ -193,6 +199,13 @@ fn settings_change_where_they_stand() {
     go(&mut window, &["press:escape", "click:set-KeepDays", "click:1 day"]);
     // What deletes something asks first.
     has(&mut window, "Older ones are deleted from this computer now");
+    // Solid instead of glass, and back.
+    if cfg!(target_os = "macos") {
+        for _ in 0..2 {
+            go(&mut window, &["click:set-glass"]);
+            assert_eq!(window.colour().unwrap(), 0);
+        }
+    }
 }
 
 fn everything_can_be_done_with_the_keyboard() {
@@ -222,6 +235,89 @@ fn nothing_there_and_little_room_are_fine() {
     has(&mut window, "place: new, \"Hello\"");
 }
 
+fn search_finds_sessions_pages_and_what_was_said() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-k", "type:cache", "press:enter"]);
+    has(&mut window, "place: talk \"Cache search results\"");
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    // Only the answer has these words, not the title.
+    go(&mut window, &["press:cmd-1", "press:cmd-k", "type:guess first"]);
+    has(&mut window, "search: [\"Hide the lag\"] at 0");
+    go(&mut window, &["press:enter"]);
+    has(&mut window, "place: talk \"Hide the lag\"");
+    go(&mut window, &["press:cmd-k", "press:up", "press:enter"]);
+    has(&mut window, "place: Settings");
+    go(&mut window, &["press:cmd-k", "type:nothing like this", "press:enter", "press:escape"]);
+    has(&mut window, "place: Settings\nfront: None");
+}
+
+fn commands_files_and_pictures_go_into_a_message() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:/c", "wait:/compact"]);
+    has(&mut window, "offers: [\"/clear\", \"/compact\", \"/code-review\"]");
+    go(&mut window, &["press:down", "press:enter"]);
+    has(&mut window, "place: new, \"/compact \"");
+    go(&mut window, &["type:@pred", "wait:offers: [\"predict.rs\"]", "press:tab"]);
+    has(&mut window, "\"/compact @src/net/predict.rs \"");
+    // Away with what is offered, and only then does escape do anything else.
+    go(&mut window, &["type:@read", "wait:README.md", "press:escape"]);
+    has(&mut window, "offers: []");
+    has(&mut window, "place: new");
+    go(&mut window, &["picture:", "press:enter", "wait:Needs you"]);
+    has(&mut window, "pictures: 0");
+    go(&mut window, &["picture:"]);
+    has(&mut window, "pictures: 1");
+    go(&mut window, &["click:remove-picture-0"]);
+    has(&mut window, "pictures: 0");
+}
+
+fn changes_are_committed_from_the_window() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    window.write("notes.txt", "Somebody else’s\n");
+    go(&mut window, &["press:cmd-d", "click:all-changes", "wait:notes.txt", "click:commit-panel", "wait:commit: ["]);
+    // Only what the session changed is ticked.
+    has(&mut window, "(\"notes.txt\", false");
+    has(&mut window, "(\"src/net/predict.rs\", true");
+    go(&mut window, &["click:commit-now", "wait:front: None"]);
+    assert_eq!(window.git(&["log", "-1", "--format=%s", "--name-only"]).trim(), "Hide the lag\n\nsrc/net/predict.rs");
+    assert_eq!(window.git(&["status", "--porcelain"]).trim(), "?? notes.txt");
+    // There is nowhere to push to, which is said while the commit stays.
+    go(&mut window, &["click:commit-panel", "wait:commit: [", "click:commit-file-0", "click:push", "click:commit-now"]);
+    go(&mut window, &["wait:but not pushed"]);
+    assert_eq!(window.git(&["status", "--porcelain"]).trim(), "");
+    // Once there is somewhere, the same button does what is left.
+    window.git(&["init", "-q", "--bare", "../far"]);
+    window.git(&["remote", "add", "origin", "../far"]);
+    go(&mut window, &["click:commit-now", "wait:and pushed"]);
+    assert_eq!(window.git(&["rev-list", "--count", "origin/main"]).trim(), "3");
+}
+
+fn a_session_has_a_terminal_and_the_sidebar_hides() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "press:cmd-j"]);
+    has(&mut window, "drawers: 1");
+    go(&mut window, &["type:echo $((40+2)) $(ls)", "press:enter", "wait:42 README.md src"]);
+    assert_eq!(window.colour().unwrap(), 0);
+    go(&mut window, &["press:cmd-j"]);
+    has(&mut window, "drawers: 0");
+    // It goes on out of sight, and is gone when its shell ends.
+    go(&mut window, &["press:cmd-j", "type:exit", "press:enter", "wait:drawers: 0"]);
+    go(&mut window, &["press:cmd-\\"]);
+    assert!(window.step("click:new-session").is_err());
+    go(&mut window, &["press:cmd-\\", "click:new-session"]);
+}
+
+fn an_issue_begins_a_session() {
+    let mut window = window();
+    go(&mut window, &["click:page-Issues"]);
+    let ids = window.ids().unwrap();
+    let start = ids.iter().find(|id| id.starts_with("start-")).and_then(|id| id.split(' ').next()).expect("no free issue");
+    go(&mut window, &[&format!("click:{start}")]);
+    has(&mut window, "place: new, \"Take issue ");
+    has(&mut window, "`claim`");
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -243,6 +339,11 @@ fn main() {
         ("settings_change_where_they_stand", settings_change_where_they_stand),
         ("everything_can_be_done_with_the_keyboard", everything_can_be_done_with_the_keyboard),
         ("nothing_there_and_little_room_are_fine", nothing_there_and_little_room_are_fine),
+        ("search_finds_sessions_pages_and_what_was_said", search_finds_sessions_pages_and_what_was_said),
+        ("commands_files_and_pictures_go_into_a_message", commands_files_and_pictures_go_into_a_message),
+        ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
+        ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),
+        ("an_issue_begins_a_session", an_issue_begins_a_session),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let mut failed = 0;

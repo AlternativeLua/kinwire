@@ -109,7 +109,7 @@ mod tests {
         let talks = Box::new(claude::Claude::new(folder.to_path_buf()));
         let running = tokio::spawn(run(command, talks, received, move |n| drop(news.send(n))));
         talk.orders = Some(orders.clone());
-        talk.say(text);
+        talk.say(&text.into());
         orders.send(Order::Say(text.into())).unwrap();
         while let Some(news) = tokio::time::timeout(Duration::from_secs(60), heard.recv()).await.unwrap() {
             let begins = matches!(news, News::Text(_));

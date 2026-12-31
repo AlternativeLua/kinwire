@@ -9,6 +9,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point as Place, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{TermMode, viewport_to_point};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
@@ -428,7 +429,7 @@ impl Render for Terminal {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .size_full()
-            .bg(theme::bg())
+            .when(!theme::is_glass(), |t| t.bg(theme::bg()))
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key_down))
             .on_any_mouse_down(cx.listener(Self::mouse_down))

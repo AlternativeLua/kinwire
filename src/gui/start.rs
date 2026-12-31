@@ -7,6 +7,7 @@ use crate::gui::terminal::{Terminal, Told};
 use crate::providers::{self, Login};
 #[cfg(feature = "gui-preview")]
 use gpui_kit::App;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 use std::path::{Path, PathBuf};
 
@@ -137,6 +138,8 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
+            // Programs choose their own greys, which count on a calm ground.
+            .when(theme::is_glass(), |page| page.bg(theme::well()))
             .child(parts::header(title, vec![close.into_any_element()]))
             .child(div().flex_1().min_h_0().px(px(parts::EDGE)).pb_3().child(s.view.clone()))
             .children(over)
@@ -145,7 +148,8 @@ impl Shell {
 
     #[cfg(feature = "gui-preview")]
     pub(super) fn session_text(&self, cx: &App) -> String {
-        self.sessions.last().map_or_else(String::new, |s| s.view.read(cx).text())
+        let all = self.sessions.last().map(|s| &s.view).into_iter().chain(self.chats.shells.values().map(|(view, _)| view));
+        all.map(|view| view.read(cx).text()).collect()
     }
 }
 
