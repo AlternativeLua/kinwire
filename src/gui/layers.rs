@@ -80,20 +80,67 @@ impl Shell {
             }
             Some(Front::Commit(c)) => Card { title: "Commit".into(), body: vec![self.commit_dialog(c, cx)], wide: 560.0 },
             Some(Front::Search(palette)) => Card { title: String::new(), body: vec![self.palette(palette, cx)], wide: 600.0 },
-            Some(Front::Delete(id)) => {
-                let id = id.clone();
+            Some(Front::Forget(all, back)) => {
+                let (all, back) = (all.clone(), back.clone());
+                let title = match &all[..] {
+                    [one] => format!("Delete “{}”?", one.title),
+                    many => format!("Delete {} earlier sessions?", many.len()),
+                };
+                let place = if cfg!(target_os = "macos") { "the Trash" } else { "the trash" };
+                let text = format!(
+                    "Claude Code cannot go on with what is deleted. Until you empty {place}, it can be taken back from there. What \
+                     was changed in the project stays."
+                );
+                let yes = parts::primary_button("forget-it", "Delete")
+                    .icon(IconName::Trash)
+                    .on_click(cx.listener(move |this, _, window, cx| this.forget(&all, back.clone(), window, cx)));
+                self.sure(&title, &text, yes, cx)
+            }
+            Some(Front::Clear(name, ids)) => {
+                let (title, ids) = (format!("Delete {} settled in {name}?", ids.len()), ids.clone());
+                let text = "These conversations are gone then. What they changed stays, and so do worktrees with work in them. \
+                            Claude Code keeps its own record of them, under “Earlier sessions”.";
+                let yes = parts::primary_button("clear-them", "Delete them").icon(IconName::Trash).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.front = None;
+                        this.clear_settled(&ids, window, cx);
+                    },
+                ));
+                self.sure(&title, text, yes, cx)
+            }
+            Some(Front::Delete(id, kept)) => {
+                let (id, kept) = (id.clone(), *kept);
                 let tree = self.chats.talk(&id).is_some_and(|t| t.thread.worktree.is_some());
                 let text = match tree {
                     true => "The conversation is gone then. Its branch stays, and its worktree as well if there is work in it.",
                     false => "The conversation is gone then. What it changed in the project stays.",
                 };
+                let whole = id.clone();
                 let yes = parts::primary_button("delete-it", "Delete it").icon(IconName::Trash).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.front = None;
-                        this.delete_talk(&id, window, cx);
+                        if kept {
+                            this.forget_kept(&whole, cx);
+                        }
+                        this.delete_talk(&whole, window, cx);
                     },
                 ));
-                self.sure("Delete this session?", text, yes, cx)
+                let mut card = self.sure("Delete this session?", text, yes, cx);
+                if self.is_kept_elsewhere(&id) {
+                    let press = cx.listener(move |this, _, _, cx| {
+                        if let Some(Front::Delete(_, kept)) = &mut this.front {
+                            *kept = !*kept;
+                        }
+                        cx.notify();
+                    });
+                    let words = div().flex().flex_col().child("Also from the earlier sessions of Claude Code");
+                    let about = "That part goes to the trash, and can be taken back from there.";
+                    let words = words.child(parts::muted(about).text_size(px(12.0)));
+                    let row = parts::row("also-kept", false).mt_3().py_1().on_click(press);
+                    let row = row.child(parts::mark(if kept { Mark::Good } else { Mark::Empty })).child(words);
+                    card.body.insert(1, row.test_support().into_any_element());
+                }
+                card
             }
             Some(Front::Name(id, line)) => {
                 let id = id.clone();

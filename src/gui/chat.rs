@@ -598,17 +598,30 @@ impl Shell {
         for path in paths {
             let size = path.metadata().map_or(0, |m| m.len());
             if claude::picture(&path).is_none() {
-                let near = place.as_ref().and_then(|p| path.strip_prefix(p).ok()).unwrap_or(&path);
-                named.push_str(&format!("@{} ", near.display()));
+                // Either way to the project can go through a link.
+                let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+                let near = place.as_ref().and_then(|p| {
+                    let inside = real.strip_prefix(p.canonicalize().ok()?).ok()?;
+                    (!inside.as_os_str().is_empty()).then(|| inside.to_path_buf())
+                });
+                let near = near.unwrap_or(path).display().to_string();
+                // Otherwise it would end at the first space.
+                let near = if near.contains(char::is_whitespace) { format!("\"{near}\"") } else { near };
+                named.push_str(&format!("@{near} "));
             } else if size > MOST {
                 self.say(false, format!("{} is larger than 5 MB", super::start::name_of(&path)));
             } else if let Some(words) = self.words().filter(|w| !w.images.contains(&path)) {
                 words.images.push(path);
             }
         }
-        if let Some(composer) = self.chats.composer.as_ref().filter(|_| !named.is_empty()) {
+        self.put_in_message(&named, window, cx);
+    }
+
+    /// Writes this into the message, where the cursor is.
+    pub(super) fn put_in_message(&mut self, more: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(composer) = self.chats.composer.as_ref().filter(|_| !more.is_empty()) {
             let text = composer.area.clone().update(cx, |area, cx| {
-                area.insert(named, window, cx);
+                area.insert(more.to_string(), window, cx);
                 area.value().to_string()
             });
             if let Some(words) = self.words() {
@@ -617,6 +630,17 @@ impl Shell {
         }
         self.focus_back(window, cx);
         cx.notify();
+    }
+
+    /// Files from another program were let go over the page.
+    pub(super) fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        match &paths[..] {
+            [folder] if self.place == Place::New && folder.is_dir() => {
+                self.set_project(Some(folder.clone()), cx);
+                self.focus_back(window, cx);
+            }
+            _ => self.attach(paths, window, cx),
+        }
     }
 
     /// Whether what is pasted was a picture or files. Text goes its usual way.
@@ -1413,7 +1437,7 @@ impl Shell {
     }
 
     pub(super) fn ask_to_delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.front = Some(Front::Delete(id.into()));
+        self.front = Some(Front::Delete(id.into(), self.is_kept_elsewhere(id)));
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1447,6 +1471,7 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
     anyhow::ensure!(folder.is_dir(), "The folder {} is not there any more", folder.display());
     let (mut command, note) = engine.command(&login)?;
     let session = thread.session.as_deref();
+    let hint = super::run::hint(&std::env::var("SHELL").unwrap_or_else(|_| "sh".into()));
     let talks: Box<dyn Talks> = match login.provider.kind {
         _ if login.provider.id == "grok" => {
             command.args(grok::arguments(&thread.options));
@@ -1458,10 +1483,10 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
         }
         Kind::Folder { .. } => {
             command.arg("app-server");
-            Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()))
+            Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()).told(hint))
         }
         _ => {
-            command.args(claude::arguments(&thread.options, session));
+            command.args(claude::arguments(&thread.options, session)).args(["--append-system-prompt", &hint]);
             // As the agent names them, where the way to the project goes through a link.
             let talks = Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone()));
             // A model on this computer has nothing to do with an account that could be followed from elsewhere.

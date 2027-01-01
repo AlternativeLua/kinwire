@@ -5,7 +5,7 @@ mod paint;
 pub mod pty;
 
 use super::{reach, theme};
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::{Dimensions as _, Scroll};
 use alacritty_terminal::index::{Column, Point as Place, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{TermMode, viewport_to_point};
@@ -39,6 +39,9 @@ pub enum Told {
 }
 
 /// Keys that the window or the kit binds, and that belong to the program here.
+/// After this long, a shell gets its command whether it has said that it is ready or not.
+const SLOW_SHELL: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(["tab", "shift-tab", "escape"].map(|key| KeyBinding::new(key, NoAction, Some(CONTEXT))));
     if !cfg!(target_os = "macos") {
@@ -66,6 +69,10 @@ pub struct Terminal {
     told: (Option<MouseButton>, (usize, usize)),
     /// What does not make a whole line yet.
     scrolled: f32,
+    /// A command for the shell, until it is ready for one.
+    pub wants: Option<String>,
+    /// Where the last command that was run from outside began.
+    ran: Option<usize>,
     _runs: Option<Task<()>>,
     _focus: [Subscription; 2],
 }
@@ -119,6 +126,8 @@ impl Terminal {
             selecting: false,
             told: (None, (0, 0)),
             scrolled: 0.0,
+            wants: None,
+            ran: None,
             _runs: None,
             _focus: subscriptions,
         }
@@ -132,6 +141,16 @@ impl Terminal {
                 Ok((pty, events)) => {
                     let kept = reach(&this, cx, |this, _, cx| {
                         this.pty = Some(pty);
+                        // Some never say that they are ready.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(SLOW_SHELL).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if let Some(command) = this.wants.take() {
+                                    this.type_command(&command, cx);
+                                }
+                            });
+                        })
+                        .detach();
                         cx.notify();
                     })
                     .await;
@@ -152,7 +171,15 @@ impl Terminal {
             };
             while let Some(event) = events.recv().await {
                 let done = reach(&this, cx, |this, _, cx| match event {
-                    pty::Event::Output => cx.notify(),
+                    pty::Event::Output => {
+                        // A shell turns this on when it waits for a command.
+                        if this.mode().contains(TermMode::BRACKETED_PASTE)
+                            && let Some(command) = this.wants.take()
+                        {
+                            this.type_command(&command, cx);
+                        }
+                        cx.notify()
+                    }
                     pty::Event::Title(title) => cx.emit(Told::Title(title)),
                     pty::Event::Bell => cx.emit(Told::Bell),
                     pty::Event::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
@@ -177,6 +204,35 @@ impl Terminal {
             let term = pty.term.lock();
             term.bounds_to_string(place((0, 0), 0), place((self.grid.columns - 1, self.grid.lines - 1), 0))
         })
+    }
+
+    /// Whether a command runs in it, or nothing while the shell itself is not ready yet.
+    pub fn is_busy(&self) -> Option<bool> {
+        let pty = self.pty.as_ref().filter(|_| self.wants.is_none())?;
+        Some(pty.is_busy() || self.mode().contains(TermMode::ALT_SCREEN))
+    }
+
+    pub fn type_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        if let Some(pty) = &self.pty {
+            let term = pty.term.lock();
+            self.ran = Some(term.history_size() + term.grid().cursor.point.line.0.max(0) as usize);
+        }
+        let mut bytes = keys::paste(command, self.mode());
+        bytes.push(b'\r');
+        self.typed(bytes, cx);
+    }
+
+    /// What is marked, or else everything since the last command that was run from outside.
+    pub fn output(&self) -> String {
+        let Some(pty) = &self.pty else { return String::new() };
+        let term = pty.term.lock();
+        if let Some(text) = term.selection_to_string().filter(|t| !t.trim().is_empty()) {
+            return text;
+        }
+        let kept = term.history_size() as i32;
+        let from = self.ran.map_or(0, |ran| ran as i32 - kept).clamp(-kept, self.grid.lines as i32 - 1);
+        let end = Place::new(alacritty_terminal::index::Line(self.grid.lines as i32 - 1), Column(self.grid.columns - 1));
+        term.bounds_to_string(Place::new(alacritty_terminal::index::Line(from), Column(0)), end)
     }
 
     fn mode(&self) -> TermMode {

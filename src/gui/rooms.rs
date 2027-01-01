@@ -236,6 +236,7 @@ impl Shell {
     pub(super) fn env_menu(
         menu: super::menu::PopupMenu,
         env: &super::env::Env,
+        settled: Vec<String>,
         this: &gpui_kit::WeakEntity<Self>,
     ) -> super::menu::PopupMenu {
         type Does = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
@@ -262,6 +263,11 @@ impl Shell {
                     IconName::Clock,
                     Box::new(move |this, window, cx| this.earlier(earlier.clone(), window, cx)),
                 ));
+        }
+        if !settled.is_empty() {
+            let (name, ids) = (env.name.clone(), settled);
+            let clear: Does = Box::new(move |this, window, cx| this.ask_to_clear(&name, ids.clone(), window, cx));
+            menu = menu.item(item("Delete settled sessions…", IconName::Trash, clear));
         }
         match (&env.room, &env.folder) {
             (Some(room), Some(_)) => {

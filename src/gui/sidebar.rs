@@ -74,9 +74,16 @@ impl Shell {
         let whole = format!("{}\n{word}\n{}{branch}\n{agent}", t.title, short(&t.folder));
         let (to, about, this) = (id.clone(), id.clone(), cx.weak_entity());
         let (settled, has_session, remote) = (t.settled, t.session.is_some(), talk.remote.clone());
-        let news = t.news || !talk.asks.is_empty();
+        let (news, favourite) = (t.news || !talk.asks.is_empty(), t.favourite);
         let whose = format!("talk-{id}");
+        let group = SharedString::from(format!("line-{id}"));
+        // While the mouse is there, the star stands in the place of how it is, so that the name has all the room.
+        let star = div().absolute().right_0().top_0().bottom_0().flex().items_center();
+        let star = star.invisible().group_hover(group.clone(), |b| b.visible()).child(self.star(&id, favourite, cx));
+        let right = div().group_hover(group.clone(), |b| b.invisible()).child(right);
+        let right = div().relative().flex().flex_none().justify_end().min_w(px(20.0)).child(right).child(star);
         let row = line(id.clone(), self.opened(&Place::Talk(id)), parts::agent_icon(icon), t.title.clone())
+            .group(group)
             .when(news, |row| row.font_medium())
             .child(right)
             .tipped(whole)
@@ -85,7 +92,7 @@ impl Shell {
                 false => this.go_to_talk(&to, window, cx),
             }))
             .test_support();
-        with_menu(whose, row, move |menu, _, _| talk_menu(menu, &about, settled, has_session, remote.clone(), &this))
+        with_menu(whose, row, move |menu, _, _| talk_menu(menu, &about, (settled, favourite), has_session, remote.clone(), &this))
             .into_any_element()
     }
 
@@ -234,7 +241,9 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| this.fold(&fold, cx)))
             .test_support();
         let (of, this) = (env.clone(), cx.weak_entity());
-        let head = with_menu(format!("head-{key}"), head, move |menu, _, _| Self::env_menu(menu, &of, &this));
+        let settled: Vec<&Talk> = self.talks_in(env, true).into_iter().filter(|t| !t.thread.favourite).collect();
+        let ids: Vec<String> = settled.iter().map(|t| t.thread.id.clone()).collect();
+        let head = with_menu(format!("head-{key}"), head, move |menu, _, _| Self::env_menu(menu, &of, ids.clone(), &this));
         let mut lines = vec![head.into_any_element()];
         if !open {
             return lines;
@@ -246,7 +255,8 @@ impl Shell {
         for s in self.terminals_in(env) {
             lines.push(come(s.id.to_string(), lines.len(), false, self.terminal_line(s, cx)));
         }
-        for talk in self.talks_in(env, false) {
+        // Favourites have a place of their own, above all of them.
+        for talk in self.talks_in(env, false).into_iter().filter(|t| !t.thread.favourite) {
             lines.push(come(talk.thread.id.clone(), lines.len(), false, self.talk_line(talk, cx)));
         }
         if let Some(d) = &self.brain.data {
@@ -269,7 +279,6 @@ impl Shell {
                 }
             }
         }
-        let settled = self.talks_in(env, true);
         if !settled.is_empty() {
             let (all, shown) = (format!("settled {key}"), self.chats.folded.contains(&format!("settled {key}")));
             let head = line(format!("settled-{}", env.name), Open::No, parts::chevron("sign", shown), "Settled")
@@ -294,6 +303,30 @@ impl Shell {
         }
         if lines.len() == 1 {
             lines.push(come("nothing".into(), 0, false, parts::muted("No sessions yet").pl_8().py_1().into_any_element()));
+        }
+        lines
+    }
+
+    /// What the person wants within reach, from every environment.
+    fn favourites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut talks: Vec<&Talk> = self.chats.talks.iter().filter(|t| t.thread.favourite).collect();
+        if talks.is_empty() {
+            return Vec::new();
+        }
+        talks.sort_by_key(|t| (t.asks.is_empty(), std::cmp::Reverse(t.thread.used)));
+        let open = !self.chats.folded.contains("favourites");
+        let head = parts::row("favourites", false)
+            .mx_0()
+            .min_h(px(30.0))
+            .child(parts::lead(parts::chevron("sign", open)))
+            .child(div().flex_1().min_w_0().truncate().font_medium().child("Favourites"))
+            .on_click(cx.listener(|this, _, _, cx| this.fold("favourites", cx)))
+            .test_support();
+        let mut lines = vec![head.into_any_element()];
+        for talk in talks.into_iter().filter(|_| open) {
+            let line = div().flex().flex_none().flex_col().pl(px(8.0)).child(self.talk_line(talk, cx));
+            let id = SharedString::from(format!("come-favourite-{}", talk.thread.id));
+            lines.push(motion::come(line, id, lines.len()).into_any_element());
         }
         lines
     }
@@ -325,7 +358,8 @@ impl Shell {
             cx.listener(|this, _, window, cx| this.new_session(window, cx)),
         );
         let new = new.child(key("⌘N", "Ctrl N")).test_support();
-        let sections: Vec<_> = self.envs().iter().flat_map(|env| self.section(env, cx)).collect();
+        let mut sections = self.favourites(cx);
+        sections.extend(self.envs().iter().flat_map(|env| self.section(env, cx)));
 
         let on = |tab: Tab| self.place == Place::Page && self.brain.tab == tab;
         let sets = matches!(self.front, Some(Front::Settings(_)));

@@ -5,10 +5,12 @@ use super::theme::Tone;
 use super::{CONTEXT, morph, motion, theme};
 use crate::tui::view::Sign;
 use gpui_kit::{
-    Action, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, ElementId, FontFeatures,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window,
+    Action, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId,
+    FontFeatures, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, PlatformInput,
+    Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     assets::IconName,
+    base::{SelectableText, TextSelection},
+    canvas,
     component::{
         Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -116,7 +118,7 @@ pub fn mark(mark: Mark) -> Div {
     let place = div().flex().flex_none().items_center().justify_center().size(px(12.0));
     let dot = div().size(px(8.0)).rounded_full();
     match mark {
-        Mark::Works => place.child(motion::turning().size(px(12.0)).text_color(theme::sign(Tone::Works))),
+        Mark::Works => place.child(motion::works(12.0, theme::sign(Tone::Works))),
         Mark::Full => place.child(dot.bg(theme::sign(Tone::Good))),
         Mark::Waits => place.child(dot.border_2().border_color(theme::sign(Tone::Waits))),
         Mark::Empty => place.child(dot.border_1().border_color(theme::muted())),
@@ -138,6 +140,32 @@ pub fn muted(text: impl Into<SharedString>) -> Div {
 /// Every figure as wide as the next, for numbers that run or stand below each other.
 pub fn figures<E: Styled>(element: E) -> E {
     element.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+}
+
+/// Text that can be marked and copied, together with what stands before and after it.
+pub fn text(id: impl Into<ElementId>, words: impl Into<SharedString>) -> SelectableText {
+    SelectableText::new(id, words).in_paint_order()
+}
+
+/// Whether some text is marked. A press that only marked something is no click on what lies below it.
+pub fn is_marked(window: &mut Window, cx: &mut App) -> bool {
+    TextSelection::has_selection(window, cx)
+}
+
+/// Files that are dragged in count as the mouse. After a key was pressed, the toolkit takes nothing for being under the mouse
+/// until that moves by itself, so what was let go there would be lost.
+pub fn hears_files() -> impl IntoElement {
+    let paint = |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && cx.has_active_drag() && window.last_input_was_keyboard() {
+                let event = event.clone();
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                });
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint).absolute().size_0()
 }
 
 /// What stands before the words of a row. All of them have the same middle, and the words begin at the same place.

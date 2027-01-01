@@ -18,6 +18,8 @@ pub struct Codex {
     began: u64,
     /// Nothing is wanted but to know the models.
     only_asks: bool,
+    /// What it should know of where it runs.
+    hint: String,
 }
 
 const HELLO: u64 = 1;
@@ -36,7 +38,12 @@ impl Codex {
             count: 10,
             began: 0,
             only_asks: false,
+            hint: String::new(),
         }
+    }
+
+    pub fn told(self, hint: String) -> Self {
+        Self { hint, ..self }
     }
 
     pub fn only_asks() -> Self {
@@ -117,6 +124,9 @@ impl Codex {
                 let mut params = json!({ "cwd": self.place, "approvalPolicy": when, "sandbox": reach });
                 if !self.options.model.is_empty() {
                     params["model"] = self.options.model.clone().into();
+                }
+                if !self.hint.is_empty() {
+                    params["developerInstructions"] = self.hint.clone().into();
                 }
                 let method = match &self.thread {
                     Some(id) => {
@@ -278,8 +288,11 @@ mod tests {
         let (news, back) = codex.heard(&json!({ "id": THREAD, "result": { "thread": { "id": "t-1" } } }));
         assert_eq!(news, [News::Session("t-1".into())]);
         assert_eq!((&back[0]["method"], &back[0]["params"]["input"][0]["text"]), (&json!("turn/start"), &json!("Hello")));
-        let mut again = Codex::new("/work".into(), Options::default(), Some("t-1".into()));
+        assert!(back[0]["params"]["developerInstructions"].is_null());
+        let mut again = Codex::new("/work".into(), Options::default(), Some("t-1".into())).told("Be kind".into());
         assert_eq!(again.heard(&json!({ "id": HELLO, "result": {} })).1[2]["method"], "thread/resume");
+        let mut new = Codex::new("/work".into(), Options::default(), None).told("Be kind".into());
+        assert_eq!(new.heard(&json!({ "id": HELLO, "result": {} })).1[2]["params"]["developerInstructions"], "Be kind");
     }
 
     #[test]

@@ -681,6 +681,82 @@ fn environments_fold_and_stay_folded() {
     has(&mut window, "place: new");
 }
 
+fn text_is_marked_and_copied() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    let mut copies = |steps: &[&str], words: &[&str]| {
+        go(&mut window, steps);
+        go(&mut window, &["press:cmd-c"]);
+        let copied = window.copied();
+        words.iter().for_each(|w| assert!(copied.contains(w), "{steps:?}: {w:?} is not in {copied:?}"));
+    };
+    copies(&["mark:row-you-0"], &["Hide the lag"]);
+    copies(&["mark:row-said-7"], &["guess"]);
+    // Marking an open thought does not fold it, and lines stay lines.
+    copies(&["click:thought-2", "mark:thought-2"], &["The jump comes from", "I should look"]);
+    copies(&["click:step-6", "mark:row-step-6"], &["cargo test net", "running 14 tests\ntest result: ok. 14 passed"]);
+    // What changed, in the panel beside it.
+    copies(&["click:changes", "mark:change-src/net/predict.rs"], &["fn step(&mut self) {\n", "self.place = self.guess();"]);
+}
+
+fn a_command_of_an_answer_runs_in_the_terminal() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Please sign me in", "press:enter", "wait:runs: false"]);
+    // Only what is a command can be run.
+    let runs = window.runs().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    go(&mut window, &[&format!("click:{}", runs[0]), "wait:signed in as 42"]);
+    has(&mut window, "drawers: 1");
+    // What came of it goes into the message, for the person to send.
+    go(&mut window, &["click:add-output"]);
+    go(&mut window, &["press:enter", "wait:From the terminal:"]);
+    has(&mut window, "signed in as 42\\n");
+}
+
+fn files_are_dropped_anywhere_on_the_page() {
+    let mut window = window();
+    window.write("two words.txt", "x");
+    go(&mut window, &["press:cmd-n", "holds:README.md,two words.txt", "lets-go"]);
+    has(&mut window, "place: new, \"@README.md @\\\"two words.txt\\\" \"");
+    go(&mut window, &["click:t-done", "holds:README.md", "lets-go"]);
+    go(&mut window, &["press:enter", "wait:/game/README.md\""]);
+    // A folder is where the next one works.
+    go(&mut window, &["press:cmd-n", "holds:src", "lets-go"]);
+    has(&mut window, "place: new");
+    assert!(window.ids().unwrap().iter().any(|id| id.starts_with("project \"src\"")), "{:?}", window.ids());
+}
+
+fn favourites_stand_above_everything() {
+    let mut window = window();
+    go(&mut window, &["click:star-t-tree"]);
+    has(&mut window, "\"Cache search results\"  favourite");
+    go(&mut window, &["click:favourites"]);
+    assert!(!window.ids().unwrap().iter().any(|id| id.starts_with("t-tree ")), "folded away");
+    go(&mut window, &["click:favourites", "click:t-tree", "click:talk-more", "click:Remove from favourites"]);
+    has_not(&mut window, "favourite");
+}
+
+fn history_is_deleted() {
+    let mut window = window();
+    // What Claude Code keeps itself.
+    go(&mut window, &["click:earlier-game", "click:forget-s-past"]);
+    has(&mut window, "front: forget [\"Why does the lobby flicker?\"]?");
+    go(&mut window, &["click:forget-it"]);
+    has(&mut window, "front: search: [] at 0");
+    // A session goes with it, unless the person wants that part to stay.
+    go(&mut window, &["press:escape", "click:t-tree", "click:talk-more", "click:Delete…"]);
+    has(&mut window, "front: delete t-tree? everywhere");
+    go(&mut window, &["click:also-kept"]);
+    has_not(&mut window, "everywhere");
+    go(&mut window, &["click:delete-it"]);
+    has_not(&mut window, "Cache search results");
+    // Everything that was settled at once.
+    go(&mut window, &["right:env-#game", "click:Delete settled sessions…"]);
+    has(&mut window, "front: clear 1 of game?");
+    go(&mut window, &["click:clear-them"]);
+    has_not(&mut window, "Upgrade to Rust");
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -730,6 +806,11 @@ fn main() {
         ("environments_fold_and_stay_folded", environments_fold_and_stay_folded),
         ("lines_come_one_after_the_other_and_stay", lines_come_one_after_the_other_and_stay),
         ("an_issue_begins_a_session", an_issue_begins_a_session),
+        ("text_is_marked_and_copied", text_is_marked_and_copied),
+        ("a_command_of_an_answer_runs_in_the_terminal", a_command_of_an_answer_runs_in_the_terminal),
+        ("files_are_dropped_anywhere_on_the_page", files_are_dropped_anywhere_on_the_page),
+        ("favourites_stand_above_everything", favourites_stand_above_everything),
+        ("history_is_deleted", history_is_deleted),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let mut failed = 0;

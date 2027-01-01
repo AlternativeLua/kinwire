@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Features
+- Everything in a session can be marked and copied: your own messages, answers, thoughts, commands, their output and changes.
+- A command that an agent gives you has a button that runs it in the terminal of the session, and “Add output to message” sends back what it wrote.
+- Files can be dropped anywhere on a session or on the page for a new one, where a folder becomes the project.
+- A sign that moves says what an agent does right now: thinking, writing, reading, changing files or running a command.
+- Favourite sessions stand above all environments in the sidebar.
+- Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an environment at once. What Claude Code kept goes to the trash.
+
+### Fixes
+- Files that were dropped right after typing were ignored.
+
 ## 1.0.0-alpha
 
 ### Features

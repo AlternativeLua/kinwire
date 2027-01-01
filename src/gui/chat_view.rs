@@ -16,6 +16,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
+    base::ElementExt as _,
     component::{
         Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -124,7 +125,8 @@ impl Shell {
                 let about = "Also in the Claude app and on claude.ai. Open it there under “More”";
                 parts::told("remote", parts::lead(small_icon(IconName::Radio)), about)
             }));
-        let (id, settled, has_session, this) = (t.id.clone(), t.settled, t.session.is_some(), cx.weak_entity());
+        let (id, has_session, this) = (t.id.clone(), t.session.is_some(), cx.weak_entity());
+        let stands = (t.settled, t.favourite);
         let remote = talk.remote.clone();
         let mut actions = Vec::new();
         let drawer = self.chats.drawers.contains(&t.id);
@@ -144,7 +146,7 @@ impl Shell {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)));
         actions.extend([button.into_any_element(), terminal.into_any_element()]);
         let more = parts::icon_button("talk-more", IconName::Ellipsis, "More");
-        let more = more.dropdown_menu(move |menu, _, _| talk_menu(menu, &id, settled, has_session, remote.clone(), &this));
+        let more = more.dropdown_menu(move |menu, _, _| talk_menu(menu, &id, stands, has_session, remote.clone(), &this));
         actions.push(more.into_any_element());
         actions.extend(self.side_buttons(cx));
         let lines = {
@@ -183,6 +185,13 @@ impl Shell {
                 }
             }
         });
+        let shell = shell.map(|shell| {
+            let add = parts::text_button("add-output", "Add output to message").icon(IconName::TextQuote);
+            let add = add.tooltip("What the last command wrote, or what is marked");
+            let add = add.on_click(cx.listener(|this, _, window, cx| this.add_output(window, cx)));
+            let add = div().rounded(px(8.0)).bg(theme::floating()).child(add);
+            shell.relative().child(div().absolute().top_2().right(px(parts::EDGE)).occlude().child(add))
+        });
         // The terminal keeps its size while the place for it opens and closes, or its program would draw itself anew.
         let place = div().flex().flex_none().flex_col().w_full().overflow_hidden().children(shell);
         let open = if drawer { 1.0 } else { 0.0 };
@@ -200,7 +209,15 @@ impl Shell {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(lines.flex_1().min_h_0().w_full().pt_2())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(lines.flex_1().min_h_0().w_full().pt_2())
+                            .contain_text_selection("said-text"),
+                    )
                     .children(newest),
             )
             .child(column(div().pb(px(if who.is_some() { 8.0 } else { 16.0 })).child(writing).children(who)))
@@ -216,7 +233,22 @@ impl Shell {
             }
         };
         let page = div().id("talk").flex().flex_col().flex_1().min_h_0();
-        page.child(parts::header(title, actions)).child(body).test_support().into_any_element()
+        let page = page.child(parts::header(title, actions)).child(body);
+        self.takes_files(page, "Drop files to add them to your message", cx).test_support().into_any_element()
+    }
+
+    /// Files from another program can be let go anywhere on the page, and it says so while they are held over it.
+    fn takes_files(&self, page: Stateful<Div>, words: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let left = self.left;
+        let card = div().flex().items_center().gap_2().px_5().py_3().rounded(px(12.0)).bg(theme::floating());
+        let card = card.shadow(theme::shadow()).child(parts::icon(IconName::FilePlus)).child(words);
+        let over = div().absolute().inset_3().rounded(px(14.0)).border_1().border_dashed().border_color(theme::muted());
+        let over = over.bg(theme::hover()).flex().items_center().justify_center().child(card);
+        let over = over.opacity(0.0).drag_over::<ExternalPaths>(|over, _, _, _| over.opacity(1.0));
+        page.relative().child(gpui_kit::deferred(over)).on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+            this.go_to_side(left, window, cx);
+            this.dropped(paths.paths().to_vec(), window, cx);
+        }))
     }
 
     fn row_view(&mut self, n: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -230,7 +262,7 @@ impl Shell {
                 // Code in it looks like code. Everything else stays as it was typed.
                 let words: Vec<AnyElement> = match text.contains('`') {
                     true => vec![markdown(format!("{}-{n}", talk.thread.id), text).into_any_element()],
-                    false => text.split('\n').map(|l| div().min_h(px(20.0)).child(l.to_string()).into_any_element()).collect(),
+                    false => vec![parts::text("words", text.clone()).into_any_element()],
                 };
                 let bubble = div().max_w(px(COLUMN * 0.8)).rounded(px(14.0)).bg(theme::raised()).px_4().py_3();
                 let pictures = images.iter().map(|path| {
@@ -249,12 +281,15 @@ impl Shell {
             Row::Said(n) => {
                 let Some(Item::Said { text }) = items.get(n) else { return div().into_any_element() };
                 let id = SharedString::from(format!("{}-{n}", talk.thread.id));
-                div().py_2().child(markdown(id, text))
+                // While it is still being written, a command in it is not whole.
+                let whole = !(talk.writes && n + 1 == items.len());
+                let this = whole.then(|| cx.weak_entity());
+                div().py_2().child(answer(id, text, this))
             }
             Row::Note(n) => {
                 let Some(Item::Note { text, bad }) = items.get(n) else { return div().into_any_element() };
                 let sign = bad.then(|| div().pt(px(4.0)).child(parts::mark(Mark::Bad)));
-                let words = div().flex_1().min_w_0().children(text.split('\n').map(|l| div().child(l.to_string())));
+                let words = div().flex_1().min_w_0().child(parts::text("words", text.clone()));
                 let words = if *bad { words } else { words.text_color(theme::muted()) };
                 div().flex().items_start().gap_2().py_2().children(sign).child(words)
             }
@@ -310,15 +345,20 @@ impl Shell {
                 self.changed_files(&changes, cx)
             }
             Row::Works => {
-                let (sign, words) = match (talk.asks.is_empty(), talk.began) {
-                    (false, _) => (Mark::Waits, "Waiting for you".to_string()),
-                    (_, Some(began)) => (Mark::Works, format!("Working for {}", lasted(crate::wire::now() - began))),
-                    _ => (Mark::Works, "Working".into()),
-                };
-                div().py_2().child(parts::figures(parts::state(sign, words)))
+                if !talk.asks.is_empty() {
+                    return column(div().py_2().child(parts::state(Mark::Waits, "Waiting for you"))).into_any_element();
+                }
+                let time = talk.began.map(|began| lasted(crate::wire::now() - began));
+                let doing = talk.doing();
+                let sign = motion::works(18.0, theme::sign(Tone::Works));
+                // The word comes anew whenever it does something else, and the time beside it stays where it is.
+                let word = motion::come(div().flex_none().child(doing), SharedString::from(format!("doing-{doing}")), 0);
+                let line = div().flex().items_center().gap_2().py_2().child(sign).child(word);
+                line.children(time.map(|time| parts::figures(parts::muted(time))))
             }
         };
-        motion::come_if(column(line), name, new).into_any_element()
+        let line = div().id(SharedString::from(format!("row-{}-{}", name.0, name.1))).child(line);
+        motion::come_if(column(div().child(line.test_support())), name, new).into_any_element()
     }
 
     fn unfold(&mut self, item: usize, cx: &mut Context<Self>) {
@@ -364,11 +404,13 @@ impl Shell {
         let more = (open && has_more).then(|| {
             let body = div().ml(px(24.0)).my_1().rounded(px(8.0)).bg(theme::raised()).py_2().overflow_hidden();
             match step.changes.is_empty() {
-                false => body.children(step.changes.iter().map(hunks)),
+                false => body.children(step.changes.iter().enumerate().map(|(n, c)| div().id(("change", n)).child(hunks(c)))),
                 true => {
                     let all = step.output.lines().count();
                     let body = body.px_3().font_family(theme::MONO).text_size(px(12.0)).line_height(px(18.0));
-                    let whole = step.what.contains('\n').then(|| div().pb_2().child(listing("a.sh", &step.what)));
+                    // The line above shows only its beginning, and cannot be marked.
+                    let whole = (step.verb == "Ran" || step.what.contains('\n'))
+                        .then(|| div().pb_2().child(div().id("command").child(listing("a.sh", &step.what))));
                     let body = body.children(whole).child(output(step));
                     body.when(all > MOST_OUTPUT, |b| b.child(parts::muted(format!("{} more lines", all - MOST_OUTPUT))))
                 }
@@ -386,7 +428,7 @@ impl Shell {
         let plain = plain.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>();
         let long = plain.len() > 1 || plain.first().is_some_and(|l| l.chars().count() > 180);
         let words = match open {
-            true => div().children(plain.iter().map(|l| div().pb_1().child(l.to_string()))),
+            true => div().children(plain.iter().enumerate().map(|(n, l)| div().pb_1().child(parts::text(n, l.to_string())))),
             false => div().line_clamp(2).text_ellipsis().child(plain.join(" ")),
         };
         let row = parts::row(("thought", n), false)
@@ -397,6 +439,9 @@ impl Shell {
             .child(words.flex_1().min_w_0().text_size(px(13.0)).line_height(px(20.0)));
         let row = row.when(long, |row| {
             row.child(parts::chevron("chevron", open)).on_click(cx.listener(move |this, _, window, cx| {
+                if open && parts::is_marked(window, cx) {
+                    return;
+                }
                 this.unfold(n, cx);
                 this.focus_back(window, cx);
             }))
@@ -475,7 +520,8 @@ impl Shell {
             let path = parts::told(SharedString::from(c.path.clone()), path, c.path.clone());
             let name = name.child(parts::lead(small_icon(IconName::FileText)));
             let body = if c.hunks.is_empty() { parts::muted("Not a text").px_4() } else { hunks(c) };
-            div().child(name.child(path.flex_1()).child(count(c.count()))).child(body)
+            let whole = div().id(SharedString::from(format!("change-{}", c.path)));
+            whole.child(name.child(path.flex_1()).child(count(c.count()))).child(body).test_support()
         });
         let some = matches!(known, Some(Ok(list)) if !list.is_empty());
         let commit = parts::primary_button("commit-panel", "Commit…")
@@ -503,6 +549,7 @@ impl Shell {
             )
             .when(some, |panel| panel.child(div().flex().flex_none().justify_end().px_4().py_3().child(commit)))
             .test_support()
+            .contain_text_selection("changes-text")
             .into_any_element()
     }
 
@@ -702,7 +749,12 @@ impl Shell {
             .bg(theme::raised())
             .border_1()
             .border_color(theme::line())
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
+            // Conversations take them on the whole page.
+            .when(to.is_some(), |field| {
+                field.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.attach(paths.paths().to_vec(), window, cx);
+                }))
+            })
             .when(!pictures.is_empty(), |field| field.child(div().flex().flex_wrap().gap_2().px_4().pt_3().children(pictures)))
             .when(talks_here, |field| field.children(area))
             .when(!talks_here, |field| {
@@ -782,16 +834,11 @@ impl Shell {
                 .child(motion::come(self.team_row(cx), "who", 4))
                 .children(note.map(|n| parts::muted(n).pl_4().pt_3())),
         );
-        div()
-            .id("new-page")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
+        let page = div().id("new-page").flex().flex_col().flex_1().min_h_0();
+        let page = page
             .child(parts::header("New session", self.side_buttons(cx)))
-            .child(div().flex().flex_col().flex_1().justify_center().pb(px(parts::HEADER * 2.0)).child(middle))
-            .test_support()
-            .into_any_element()
+            .child(div().flex().flex_col().flex_1().justify_center().pb(px(parts::HEADER * 2.0)).child(middle));
+        self.takes_files(page, "Drop files to add them, or a folder to work in it", cx).test_support().into_any_element()
     }
 
     fn project_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -853,7 +900,7 @@ pub(super) fn column(inside: Div) -> Div {
 pub(super) fn talk_menu(
     menu: PopupMenu,
     id: &str,
-    settled: bool,
+    (settled, favourite): (bool, bool),
     has_session: bool,
     remote: Option<String>,
     this: &WeakEntity<Shell>,
@@ -866,6 +913,10 @@ pub(super) fn talk_menu(
         })
     };
     let (settle, sign) = if settled { ("Bring back", IconName::Inbox) } else { ("Settle", IconName::Archive) };
+    let (star, star_sign) = match favourite {
+        true => ("Remove from favourites", IconName::StarOff),
+        false => ("Add to favourites", IconName::Star),
+    };
     let terminal = item("Go on in a terminal", IconName::SquareTerminal, Shell::talk_in_terminal).disabled(!has_session);
     let menu = menu.item(item("Open beside", IconName::Columns2, Shell::open_beside)).separator();
     let menu = match remote {
@@ -881,6 +932,7 @@ pub(super) fn talk_menu(
         }))
         .separator()
         .item(item("Rename…", IconName::Pencil, Shell::ask_name))
+        .item(item(star, star_sign, |this, id, _, cx| this.favour_talk(id, cx)))
         .item(item(settle, sign, |this, id, _, cx| this.settle_talk(id, cx)))
         .item(terminal)
         .separator()
@@ -889,24 +941,37 @@ pub(super) fn talk_menu(
 
 /// What an agent says, with its code as code.
 pub(super) fn markdown(id: impl Into<gpui_kit::ElementId>, text: &str) -> TextView {
+    answer(id, text, None)
+}
+
+/// The same with a button for each command that the person can run, where there is a terminal for it.
+fn answer(id: impl Into<gpui_kit::ElementId>, text: &str, runs: Option<WeakEntity<Shell>>) -> TextView {
     // Nothing knows this one, and it reads like its parent.
     let text = text.replace("```luau", "```lua");
-    TextView::markdown(id, text).selectable(true).code_block_actions(|block, _, _| {
+    TextView::markdown(id, text).selectable(true).code_block_actions(move |block, _, _| {
         use std::hash::{DefaultHasher, Hash as _, Hasher as _};
         let code = block.code();
         let mut key = DefaultHasher::new();
         code.hash(&mut key);
         let name = block.lang().filter(|l| !l.is_empty()).map(|l| parts::muted(l).text_size(px(11.0)));
-        let copy = parts::copy_button(format!("copy-code-{:x}", key.finish()), code);
-        div().flex().items_center().gap_1().pl_2().children(name).child(copy)
+        let key = key.finish();
+        let command = super::run::command_in(&block.lang().unwrap_or_default(), &code);
+        let run = runs.clone().zip(command).map(|(this, command)| {
+            let button = parts::text_button(SharedString::from(format!("run-code-{key:x}")), "Run").icon(IconName::Play);
+            button.tooltip("Runs it in the terminal of this session").on_click(move |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.run_here(&command, window, cx));
+            })
+        });
+        let copy = parts::copy_button(format!("copy-code-{key:x}"), code);
+        div().flex().items_center().gap_1().pl_2().children(name).children(run).child(copy)
     })
 }
 
 /// A line of code with what it is made of.
-fn read_line(text: String, parts: Option<&code::Parts>) -> gpui_kit::StyledText {
-    let line = gpui_kit::StyledText::new(text);
+fn read_line(n: usize, text: String, parts: Option<&code::Parts>) -> gpui_kit::base::SelectableText {
+    let line = parts::text(("line", n), text);
     match parts {
-        Some(parts) if !parts.is_empty() => line.with_highlights(code::styles(parts)),
+        Some(parts) if !parts.is_empty() => line.highlights(code::styles(parts)),
         _ => line,
     }
 }
@@ -914,7 +979,7 @@ fn read_line(text: String, parts: Option<&code::Parts>) -> gpui_kit::StyledText 
 fn listing(name: &str, text: &str) -> Div {
     let lines: Vec<String> = text.lines().take(MOST_OUTPUT).map(|l| l.replace('\t', "    ")).collect();
     let parts = code::read(name, &lines, false);
-    div().children(lines.into_iter().enumerate().map(|(n, l)| div().min_h(px(18.0)).child(read_line(l, parts.get(n)))))
+    div().children(lines.into_iter().enumerate().map(|(n, l)| div().min_h(px(18.0)).child(read_line(n, l, parts.get(n)))))
 }
 
 /// The number a line of a file begins with, where an agent was given them along.
@@ -934,20 +999,20 @@ fn output(step: &Step) -> Div {
         let some = split.iter().any(|(n, _)| n.is_some());
         let rows = split.into_iter().zip(texts).enumerate().map(|(n, ((number, _), text))| {
             let number = some.then(|| parts::muted(number.unwrap_or_default().to_string()).flex_none().w(px(40.0)));
-            let words = div().flex_1().min_w_0().child(read_line(text, parts.get(n)));
+            let words = div().flex_1().min_w_0().child(read_line(n, text, parts.get(n)));
             div().flex().items_start().min_h(px(18.0)).children(number).child(words)
         });
         return div().children(rows);
     }
     let some = lines.iter().any(|l| code::trouble(l).is_some());
-    div().children(lines.into_iter().map(|line| {
+    div().children(lines.into_iter().enumerate().map(|(n, line)| {
         let trouble = code::trouble(line);
         let sign = match trouble {
             Some(code::Trouble::Error) => parts::mark(Mark::Bad),
             Some(code::Trouble::Warning) => parts::mark(Mark::Waits),
             None => parts::mark(Mark::None),
         };
-        let words = div().flex_1().min_w_0().child(line.replace('\t', "    "));
+        let words = div().flex_1().min_w_0().child(parts::text(("line", n), line.replace('\t', "    ")));
         // Where something is wrong, the rest steps back.
         let words = match (some, trouble) {
             (true, None) => words.text_color(theme::muted()),
@@ -974,7 +1039,7 @@ fn hunks(change: &Change) -> Div {
             old += u64::from(sign != '+');
             new += u64::from(sign != '-');
             let text = line.get(1..).unwrap_or_default().to_string();
-            let words = div().flex_1().min_w_0().child(read_line(text, parts.get(at)));
+            let words = div().flex_1().min_w_0().child(read_line(at, text, parts.get(at)));
             let row = div().flex().items_start().px_4().min_h(px(18.0));
             let row = row
                 .child(parts::muted(number.to_string()).flex_none().w(px(36.0)))
@@ -993,9 +1058,9 @@ fn hunks(change: &Change) -> Div {
             }
         });
         let lines: Vec<Div> = lines.collect();
-        div().when(n > 0, |d| d.pt_2()).children(lines)
+        div().id(("hunk", n)).when(n > 0, |d| d.pt_2()).children(lines)
     });
-    let blocks: Vec<Div> = blocks.collect();
+    let blocks: Vec<Stateful<Div>> = blocks.collect();
     let all: usize = change.hunks.iter().map(|h| h.lines.len()).sum();
     div()
         .font_family(theme::MONO)

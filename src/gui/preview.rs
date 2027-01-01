@@ -19,8 +19,9 @@ use crate::wire::{
 };
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, HeadlessAppContext, Image, ImageFormat,
-    IntoElement, MouseButton, ParentElement as _, PlatformHeadlessRenderer, Render, Styled as _, div, px, relative, size,
+    AnyWindowHandle, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, FileDropEvent, HeadlessAppContext, Image,
+    ImageFormat, IntoElement, MouseButton, ParentElement as _, PlatformHeadlessRenderer, Render, Styled as _, div, px, relative,
+    size,
     test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use std::path::{Path, PathBuf};
@@ -459,6 +460,7 @@ while read -r line; do case "$line" in
     say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"     1\u2192// Where players are, and where they will be.\n     2\u2192fn step(&mut self) {\n     3\u2192    self.place = place;\n     4\u2192}"}]}}'
     text 'One import is missing in `mod.rs`:\n\n```rust\n// The session of one player.\nuse crate::session::Session;\n\npub fn join(name: \u0026str) -> Session {\n    Session::new(name, 128)\n}\n```\n\nAnd in the game:\n\n```luau\nlocal Players = game:GetService(\"Players\") -- everyone\nreturn function(player) print(player.Name) end\n```'
     ends ;;
+  *"sign me in"*) text 'Sign in yourself:\n\n```sh\necho signed in as $((40 + 2))\n```\n\nThis is what it looks like:\n\n```rust\nfn main() {}\n```'; ends ;;
   *fail*) say '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}' ;;
   *)
     say '{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"The jump comes from "}}}'
@@ -629,6 +631,17 @@ impl Preview {
         self.cx.update(|cx| shell.read(cx).state())
     }
 
+    /// Every button that runs a command of an answer.
+    pub fn runs(&mut self) -> Result<Vec<String>> {
+        let ids = self.ids()?.into_iter().filter_map(|line| line.split(' ').next().map(String::from));
+        Ok(ids.filter(|id| id.starts_with("run-code-")).collect())
+    }
+
+    /// What was copied last.
+    pub fn copied(&mut self) -> String {
+        self.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).unwrap_or_default()
+    }
+
     /// How far any point of the picture is from being grey, from 0 to 255.
     pub fn colour(&mut self) -> Result<u8> {
         let picture = self.cx.capture_screenshot(self.window)?;
@@ -692,6 +705,15 @@ impl Preview {
                         let found = found.with_context(|| format!("there is no {rest}"))?;
                         click_at(found.bounds().center(), window, cx);
                     }
+                    // With the other button, for the menu that belongs to it.
+                    "right" => {
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == rest);
+                        let found = window.elements().into_iter().find(known);
+                        let at = found.with_context(|| format!("there is no {rest}"))?.bounds().center();
+                        window.pointer_move(at, None, cx);
+                        window.pointer_down(at, MouseButton::Right, cx);
+                        window.pointer_up(at, MouseButton::Right, cx);
+                    }
                     // Rests there until the tooltip has come.
                     "hover" => {
                         let known = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == rest);
@@ -706,6 +728,36 @@ impl Preview {
                     "at" => {
                         let (x, y) = rest.split_once(',').context("at:X,Y")?;
                         click_at(gpui_kit::point(px(x.parse()?), px(y.parse()?)), window, cx);
+                    }
+                    // Marks the text of an element, from its beginning to its end.
+                    "mark" => {
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == rest);
+                        let found = window.elements().into_iter().find(known);
+                        let at = found.with_context(|| format!("there is no {rest}"))?.bounds();
+                        let inside = |x: f32, y: f32| at.origin + gpui_kit::point(px(x), px(y));
+                        let (wide, high) = (at.size.width.as_f32(), at.size.height.as_f32());
+                        window.pointer_move(inside(1.0, 1.0), None, cx);
+                        window.pointer_down(inside(1.0, 1.0), MouseButton::Left, cx);
+                        // A hand comes over the text on its way, and not only to both ends.
+                        for n in 1..(high / 8.0) as usize {
+                            for part in [0.05, 0.5, 0.95] {
+                                window.pointer_move(inside(wide * part, n as f32 * 8.0), Some(MouseButton::Left), cx);
+                            }
+                        }
+                        window.pointer_move(inside(wide - 1.0, high - 1.0), Some(MouseButton::Left), cx);
+                        window.pointer_up(inside(wide - 1.0, high - 1.0), MouseButton::Left, cx);
+                    }
+                    // Files of the project from another program, held over the middle of the window, and let go there.
+                    "holds" => {
+                        let paths = rest.split(',').map(|name| self._folder.join("game").join(name));
+                        let (size, paths) = (window.viewport_size(), gpui_kit::ExternalPaths(paths.collect()));
+                        let position = gpui_kit::point(size.width * 0.6, size.height * 0.4);
+                        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+                        window.render_frame(cx);
+                    }
+                    "lets-go" => {
+                        let position = window.mouse_position();
+                        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
                     }
                     "type" => window.input(&rest, cx),
                     // A picture as from the clipboard.

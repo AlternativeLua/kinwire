@@ -13,6 +13,7 @@ mod commands;
 mod commit;
 mod dictate;
 mod env;
+mod history;
 mod layers;
 mod letters;
 mod live;
@@ -30,6 +31,7 @@ mod picker;
 pub mod preview;
 mod reader;
 mod rooms;
+mod run;
 mod search;
 mod settings;
 mod sidebar;
@@ -138,6 +140,7 @@ icon_assets!(
         Hand,
         IdCard,
         KeyRound,
+        TextQuote,
         Laptop,
         ListTodo,
         Mail,
@@ -201,6 +204,11 @@ impl gpui_kit::AssetSource for Icons {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == LOGO {
             return Ok(Some(Cow::Borrowed(include_bytes!("logo.svg"))));
+        }
+        match path {
+            motion::BEAD => return Ok(Some(Cow::Borrowed(include_bytes!("bead.svg")))),
+            motion::CORE => return Ok(Some(Cow::Borrowed(include_bytes!("core.svg")))),
+            _ => {}
         }
         if let Some(logo) = brand(path) {
             return Ok(Some(Cow::Borrowed(logo)));
@@ -277,7 +285,12 @@ struct Open {
 /// What only this window asks. Everything else is a layer of the overview.
 enum Front {
     Close(u64),
-    Delete(String),
+    /// Whether what Claude Code keeps of it goes as well.
+    Delete(String, bool),
+    /// Earlier sessions of Claude Code, and the project whose list they were chosen in.
+    Forget(Vec<talk::past::Past>, Option<PathBuf>),
+    /// The settled sessions of an environment, by its name.
+    Clear(String, Vec<String>),
     Search(search::Palette),
     Settings(settings::Sheet),
     Commit(commit::Committing),
@@ -1053,7 +1066,9 @@ impl Shell {
         let front = match &self.front {
             Some(Front::Close(id)) => format!("close {id}?"),
             Some(Front::Quit) => "quit?".into(),
-            Some(Front::Delete(id)) => format!("delete {id}?"),
+            Some(Front::Delete(id, kept)) => format!("delete {id}?{}", if *kept { " everywhere" } else { "" }),
+            Some(Front::Forget(all, _)) => format!("forget {:?}?", all.iter().map(|p| &p.title).collect::<Vec<_>>()),
+            Some(Front::Clear(name, ids)) => format!("clear {} of {name}?", ids.len()),
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
@@ -1097,7 +1112,9 @@ impl Shell {
         let said = self.brain.toast.as_ref().map(|(_, text, _)| text);
         let talks = self.chats.talks.iter().map(|t| {
             let word = chat::Chats::state(t).map_or("", |(_, word)| word);
-            format!("{:?} {word} {}", t.thread.title, if t.thread.settled { "settled" } else { "" })
+            let stands = [("settled", t.thread.settled), ("favourite", t.thread.favourite)];
+            let stands = stands.iter().filter(|(_, is)| *is).map(|(word, _)| *word).collect::<Vec<_>>().join(" ");
+            format!("{:?} {word} {stands}", t.thread.title)
         });
         let talks = talks.collect::<Vec<_>>().join(", ");
         let offers = self.chats.suggest.iter().flat_map(|s| &s.offers).map(|o| o.label.as_str()).collect::<Vec<_>>();
@@ -1355,6 +1372,7 @@ impl Render for Shell {
                 // What is in front stands out by this, instead of by something dark between them.
                 |all, t| all.opacity(t),
             ))
+            .child(parts::hears_files())
             .children(front)
             .children(self.new_notices(cx))
             .children(self.notice())

@@ -399,6 +399,8 @@ pub struct Thread {
     pub session: Option<String>,
     pub used: i64,
     pub settled: bool,
+    /// The person wants it at the top.
+    pub favourite: bool,
     /// It has ended a turn that the person has not looked at.
     pub news: bool,
     pub draft: Words,
@@ -508,6 +510,27 @@ impl Talk {
 
     pub fn runs(&self) -> bool {
         self.began.is_some()
+    }
+
+    /// What it does right now, in a word or two.
+    pub fn doing(&self) -> &'static str {
+        if self.writes {
+            return "Writing";
+        }
+        let runs = self.thread.items.iter().rev().take_while(|i| !matches!(i, Item::End { .. }));
+        let step = runs.into_iter().find_map(|i| match i {
+            Item::Step(step) if step.state == State::Runs => Some(step.verb.as_str()),
+            _ => None,
+        });
+        match step {
+            None => "Thinking",
+            Some("Ran") => "Running a command",
+            Some("Edited" | "Wrote") => "Changing files",
+            Some("Read") => "Reading",
+            Some("Asked a helper:") => "Waiting for a helper",
+            Some(verb) if verb.starts_with("Searched") => "Searching",
+            Some(_) => "Using a tool",
+        }
     }
 
     fn begin(&mut self) {

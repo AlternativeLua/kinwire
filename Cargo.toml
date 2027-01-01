@@ -41,7 +41,7 @@ two-face = { version = "0.4", default-features = false, features = ["syntect-fan
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSImage", "NSResponder", "NSWorkspace"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError", "NSFileManager", "NSString", "NSURL"], optional = true }
 
 [features]
 # The window: `kinwire app`. Off by default, as it brings a lot that the command line does not need.

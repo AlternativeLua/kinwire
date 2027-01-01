@@ -119,6 +119,7 @@ pub struct Pty {
     input: mpsc::Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    child: Option<u32>,
     ended: Arc<AtomicBool>,
     unseen: Arc<AtomicBool>,
 }
@@ -155,7 +156,7 @@ impl Pty {
             pair.slave.spawn_command(command).with_context(|| format!("cannot start {}", launch.program.display()))?;
         drop(pair.slave);
         let (mut output, mut keyboard) = (pair.master.try_clone_reader()?, pair.master.take_writer()?);
-        let killer = child.clone_killer();
+        let (killer, id) = (child.clone_killer(), child.process_id());
         let (input, typed) = mpsc::channel::<Vec<u8>>();
         let (events, received) = unbounded_channel();
         let grid = Arc::new(Mutex::new(size));
@@ -216,12 +217,18 @@ impl Pty {
             over.store(true, Ordering::Release);
             let _ = events.send(Event::Ended { failed });
         })?;
-        Ok((Self { term, grid, input, master: pair.master, killer, ended, unseen }, received))
+        Ok((Self { term, grid, input, master: pair.master, killer, child: id, ended, unseen }, received))
     }
 
     /// Before the screen is read, so that what comes after is announced again.
     pub fn seen(&self) {
         self.unseen.store(false, Ordering::Release);
+    }
+
+    /// Whether something else than the program itself has the keyboard, such as a command that a shell runs.
+    pub fn is_busy(&self) -> bool {
+        let front = self.master.process_group_leader().and_then(|id| u32::try_from(id).ok());
+        front.is_some() && front != self.child
     }
 
     pub fn send(&self, bytes: impl Into<Vec<u8>>) {

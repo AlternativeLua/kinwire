@@ -116,7 +116,7 @@ impl Shell {
     fn letter(&self, l: &Letter) -> Div {
         let mine = !l.to_human;
         let l = self.letters.whole.get(&l.seq).filter(|whole| whole.text.len() >= l.text.len()).unwrap_or(l);
-        let words = l.text.split('\n').map(|line| div().min_h(px(20.0)).child(line.to_string()));
+        let words = Some(parts::text(("letter-words", l.seq as usize), l.text.clone()));
         let time = match view::ago(l.sent_at).as_str() {
             "now" => "Just now".to_string(),
             time => format!("{time} ago"),
