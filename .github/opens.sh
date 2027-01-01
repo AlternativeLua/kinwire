@@ -27,6 +27,7 @@ sleep 2
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 chmod 700 "$XDG_RUNTIME_DIR"
-weston --debug --backend=headless --width=1400 --height=900 --socket=kinwire --idle-time=0 --renderer=pixman > shots/weston.log 2>&1 &
-sleep 3
-( unset DISPLAY; export WAYLAND_DISPLAY=kinwire; open_it wayland "weston-screenshooter && mv wayland-screenshot-*.png wayland.png" )
+# Inside the other one, as it has no mouse and no keyboard by itself, which every real desktop has.
+DISPLAY=:99 weston --backend=x11 --width=1380 --height=860 --socket=kinwire --idle-time=0 > shots/weston.log 2>&1 &
+sleep 4
+( unset DISPLAY; export WAYLAND_DISPLAY=kinwire; open_it wayland "DISPLAY=:99 import -window root wayland.png" )
