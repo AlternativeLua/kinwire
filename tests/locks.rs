@@ -268,7 +268,19 @@ async fn a_hostile_or_older_computer_does_little_harm() {
         branch: None,
     };
     let locks = vec![lock("taken.rs", "game"), lock("plan2.md", "secret"), lock(".", "game"), lock("..", "game")];
-    let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3, system: None, rooms: vec![] };
+    let hello = Frame::Hello {
+        agents: vec![],
+        addr: None,
+        locks,
+        credit: None,
+        speaks: 3,
+        system: None,
+        rooms: vec![],
+        helps: String::new(),
+        open: false,
+        idle: false,
+        specs: String::new(),
+    };
     ask(&conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap();
     let theirs: Vec<_> = a.node.locks().unwrap().into_iter().filter(|l| !l.here).collect();
     assert_eq!(theirs.len(), 1);
@@ -393,7 +405,19 @@ impl Guest {
     }
 
     async fn hello(&self, locks: Vec<Lock>) -> Answer {
-        let hello = Frame::Hello { agents: vec![], addr: None, locks, credit: None, speaks: 3, system: None, rooms: vec![] };
+        let hello = Frame::Hello {
+            agents: vec![],
+            addr: None,
+            locks,
+            credit: None,
+            speaks: 3,
+            system: None,
+            rooms: vec![],
+            helps: String::new(),
+            open: false,
+            idle: false,
+            specs: String::new(),
+        };
         serde_json::from_slice(&ask(&self.conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap()).unwrap()
     }
 }

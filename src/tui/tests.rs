@@ -93,6 +93,8 @@ fn full() -> Overview {
         ],
         claims: vec![],
         runs: vec![],
+        jobs: vec![],
+        helpers: vec![],
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),
@@ -114,6 +116,8 @@ fn full() -> Overview {
             show_rooms: vec![],
             account_switch: "off".into(),
             account_spares: String::new(),
+            help: "off".into(),
+            help_after: 10,
         },
         room_settings: vec![],
         last_paired: None,
@@ -420,13 +424,13 @@ fn everything_stands_on_the_same_lines() {
         };
         assert!(["24 ms", "free in", "12 min"].windows(2).all(|w| end(w[0]) == end(w[1])), "{text}");
     }
-    let before = |app: &App| starts(&screen(app, 100, 40), &["mac", "Automatic", "Off", "Not shared"]);
+    let before = |app: &App| starts(&screen(app, 100, 42), &["mac", "Automatic", "Off", "Not shared"]);
     app.go(Tab::Settings);
     let still = before(&app);
     assert_eq!(still[1..], [Some(28); 3]);
     app.row[Tab::Settings as usize] = Some(Row::Set(Set::Locks));
     app.settle();
-    let text = screen(&app, 100, 40);
+    let text = screen(&app, 100, 42);
     assert!(text.contains("‹ Automatic ›") && before(&app) == still, "a value moved:\n{text}");
 }
 

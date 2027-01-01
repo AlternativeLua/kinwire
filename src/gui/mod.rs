@@ -6,10 +6,14 @@
 
 mod chat;
 mod chat_view;
+mod code;
+mod commands;
 mod commit;
 mod env;
 mod layers;
 mod letters;
+mod live;
+mod morph;
 mod motion;
 mod overview;
 mod pages;
@@ -144,7 +148,22 @@ icon_assets!(
         Users,
         WandSparkles,
         Wrench,
-        Columns2
+        Columns2,
+        Brain,
+        Feather,
+        Gem,
+        Leaf,
+        Rocket,
+        Zap,
+        Mic,
+        MemoryStick,
+        HardDrive,
+        Monitor,
+        Activity,
+        FlaskConical,
+        Hammer,
+        HandHelping,
+        Moon
     ]
 );
 
@@ -259,6 +278,8 @@ pub struct Shell {
     at: Option<Row>,
     order: Vec<Row>,
     letters: letters::Letters,
+    /// Sessions of other programs that were looked into, by their address.
+    live: std::collections::HashMap<String, live::Live>,
     /// Quitting was asked for once already, over a message that was not sent.
     leaving: bool,
     scroll: [ScrollHandle; 6],
@@ -317,6 +338,7 @@ impl Shell {
             at: None,
             order: Vec::new(),
             letters: letters::Letters::default(),
+            live: Default::default(),
             leaving: false,
             scroll: Default::default(),
             sessions: Vec::new(),
@@ -423,6 +445,7 @@ impl Shell {
             self.perform(acts, window, cx);
         }
         self.read_letters(window, cx);
+        self.follow_live(window, cx);
         // The time it has worked for goes on.
         let mut runs = false;
         self.on_each_side(|this| runs |= this.open_talk().is_some_and(talk::Talk::runs));
@@ -439,8 +462,8 @@ impl Shell {
         }
     }
 
-    fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        if self.letter_came(&event, window, cx) {
+    fn event(&mut self, mut event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.live_came(&mut event, cx) || self.letter_came(&event, window, cx) {
             return;
         }
         let mut changed = false;
@@ -886,7 +909,11 @@ impl Shell {
                 }
                 None => "a talk that is gone".into(),
             },
-            Place::Agent(to) => format!("agent {to}, {:?}", self.chats.notes.get(&to).map(|w| &w.text)),
+            Place::Agent(to) => {
+                let live = self.live.get(&to).filter(|_| self.shows_live(&to));
+                let said = live.map(|l| l.pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+                format!("agent {to}, {:?}, live: {said:?}", self.chats.notes.get(&to).map(|w| &w.text))
+            }
         };
         let sessions = self.sessions.iter().map(|s| format!("{} {:?} {:?}", s.id, s.title, s.over)).collect::<Vec<_>>();
         let said = self.brain.toast.as_ref().map(|(_, text, _)| text);
@@ -954,7 +981,8 @@ impl Shell {
             true => (IconName::X, "Close this side"),
             false => (IconName::Columns2, "Open another session beside this"),
         };
-        let button = parts::key_button("split", icon, name, &Split);
+        let button = parts::morph_button(if self.left { "split" } else { "split-right" }, icon, name);
+        let button = button.tooltip_with_action(name, &Split, Some(CONTEXT));
         vec![button.on_click(cx.listener(|this, _, window, cx| this.split(window, cx))).into_any_element()]
     }
 
@@ -1047,8 +1075,10 @@ impl Render for Shell {
         parts::set_away(false);
         // Always at the same place, whether the sidebar is there or not.
         let name = if parts::side_shown() { "Hide the sidebar" } else { "Show the sidebar" };
-        let corner = parts::key_button("sidebar", IconName::PanelLeft, name, &Sidebar)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)));
+        let corner =
+            parts::morph_button("sidebar", if parts::side_shown() { IconName::PanelLeft } else { IconName::PanelLeftOpen }, name)
+                .tooltip_with_action(name, &Sidebar, Some(CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)));
         let corner = div()
             .absolute()
             .left(px(parts::CORNER))
@@ -1097,6 +1127,7 @@ impl Render for Shell {
             .bg(theme::bg())
             .text_color(theme::text())
             .font_family(theme::TEXT)
+            .font_features(theme::plain_letters())
             .text_size(px(14.0))
             .line_height(px(20.0))
             .child(motion::follow(
@@ -1164,6 +1195,7 @@ fn menus() -> Vec<Menu> {
 fn init(look: Look, cx: &mut App) {
     gpui_kit::init(cx);
     theme::init(cx);
+    parts::time_tooltips(cx);
     look.show(cx);
     let bound = Some(CONTEXT);
     cx.bind_keys([

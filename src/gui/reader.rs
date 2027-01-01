@@ -6,7 +6,7 @@ use super::{Place, Shell, theme};
 use crate::wire::Piece;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _,
-    assets::IconName, component::text::TextView, div, list, prelude::FluentBuilder as _, px,
+    assets::IconName, div, list, prelude::FluentBuilder as _, px,
 };
 use ratatui::crossterm::event::KeyCode;
 
@@ -23,7 +23,7 @@ fn begin(text: &str, whole: bool) -> (String, usize) {
     (lines[..BEGIN].join("\n"), lines.len() - BEGIN)
 }
 
-fn piece(n: usize, p: &Piece, whole: bool) -> AnyElement {
+pub(super) fn piece(n: usize, p: &Piece, whole: bool) -> AnyElement {
     let text = p.text.replace('\t', "    ");
     let code = |text: String| div().font_family(theme::MONO).text_size(px(12.5)).min_w_0().child(text);
     let line = div().w_full().max_w(px(parts::READING)).py_2();
@@ -50,7 +50,7 @@ fn piece(n: usize, p: &Piece, whole: bool) -> AnyElement {
                 .child(code(text).when(more > 0, |code| code.child(div().child(format!("{more} more lines")))))
                 .into_any_element()
         }
-        _ => line.child(TextView::markdown(("piece", n), text)).into_any_element(),
+        _ => line.child(super::chat_view::markdown(("piece", n), &text)).into_any_element(),
     }
 }
 

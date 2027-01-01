@@ -94,6 +94,26 @@ pub enum Request {
         line: Box<crate::usage::Line>,
     },
     Usage,
+    /// This computer and the others of the person: what they are made of and how busy they are.
+    Machines,
+    HandWork {
+        caller: Option<Caller>,
+        to: String,
+        text: String,
+        #[serde(default)]
+        room: Option<String>,
+    },
+    /// The window asks what it is to begin.
+    TakeJobs,
+    JobNow {
+        id: String,
+        state: String,
+        note: String,
+        session: Option<String>,
+    },
+    DropJob {
+        id: String,
+    },
     AccountFor {
         folder: PathBuf,
     },
@@ -263,6 +283,11 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::StatusLine { caller, login, line } => json(node.status_line(&caller, &login, &line)?),
         Request::AccountFor { folder } => json(node.account_for(&folder)?),
         Request::Usage => json(node.usage().await?),
+        Request::Machines => json(node.machines().await?),
+        Request::HandWork { caller, to, text, room } => json(node.hand_work(caller.as_ref(), &to, &text, room)?),
+        Request::TakeJobs => json(node.take_jobs()?),
+        Request::JobNow { id, state, note, session } => json(node.job_now(&id, &state, &note, session.as_deref())?),
+        Request::DropJob { id } => json(node.drop_job(&id)?),
         Request::Session { address, at, back } => json(node.session_page(&address, at, back).await?),
         Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),
         Request::Status => json(Status {

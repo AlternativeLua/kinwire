@@ -246,6 +246,7 @@ pub struct Chats {
     /// The files of a project, for whoever writes about one.
     pub files: HashMap<PathBuf, Arc<Vec<String>>>,
     pub suggest: Option<Suggest>,
+    pub offered: gpui_kit::ScrollHandle,
     /// Messages to other agents that were begun, by whom they are for.
     pub notes: HashMap<String, Words>,
     /// What is not committed, by where it was looked at.
@@ -265,6 +266,8 @@ pub struct Chats {
     pub changes: bool,
     /// What the person folded in the sidebar, and which long lists they opened.
     pub folded: BTreeSet<String>,
+    /// Sessions that other programs began, once they were looked for.
+    pub past: Option<Vec<super::talk::past::Past>>,
 }
 
 impl Chats {
@@ -286,6 +289,7 @@ impl Chats {
             commands: HashMap::new(),
             files: HashMap::new(),
             suggest: None,
+            offered: gpui_kit::ScrollHandle::new(),
             notes: HashMap::new(),
             uncommitted: HashMap::new(),
             all_changes: false,
@@ -298,6 +302,7 @@ impl Chats {
             shown: Shown::default(),
             changes: false,
             folded: last.folded,
+            past: None,
         }
     }
 
@@ -341,7 +346,7 @@ impl Shell {
         }
     }
 
-    fn save(&mut self, id: &str) {
+    pub(super) fn save(&mut self, id: &str) {
         let Some(talk) = self.chats.talk(id) else { return };
         if let Err(error) = self.chats.store.save(&talk.thread) {
             self.say(false, format!("This conversation was not kept: {error:#}"));
@@ -472,7 +477,9 @@ impl Shell {
         };
         let commands = self.chats.commands.get(&login).map(Vec::as_slice).unwrap_or_default();
         let files = self.writing_in().and_then(|p| self.chats.files.get(&p)).cloned().unwrap_or_default();
-        self.chats.suggest = suggest(text, cursor, commands, &files);
+        let own = self.own_commands();
+        self.chats.suggest = suggest(text, cursor, &own, |name, wanted| self.after_command(name, wanted), commands, &files);
+        self.chats.offered.scroll_to_item(0);
     }
 
     /// What there is to offer can come after the word was typed.
@@ -487,6 +494,7 @@ impl Shell {
     pub(super) fn move_offer(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.chats.suggest {
             s.at = (s.at as isize + by).rem_euclid(s.offers.len() as isize) as usize;
+            self.chats.offered.scroll_to_item(s.at);
             cx.notify();
         }
     }
@@ -495,6 +503,13 @@ impl Shell {
     pub(super) fn take_offer(&mut self, which: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(s), Some(composer)) = (self.chats.suggest.take(), &self.chats.composer) else { return };
         let Some(offer) = s.offers.get(which.unwrap_or(s.at)) else { return };
+        if offer.runs {
+            self.run_command(offer.text.trim_end(), window, cx);
+            // Only to where one writes, if that is still what is open.
+            return if self.front.is_none() {
+                self.focus_back(window, cx)
+            };
+        }
         let area = composer.area.clone();
         let text = area.update(cx, |area, cx| {
             area.set_selected_range(s.word.clone(), cx);
@@ -504,6 +519,8 @@ impl Shell {
         if let Some(words) = self.words() {
             words.text = text;
         }
+        // One of them can have more to choose from.
+        self.offer_again(cx);
         self.focus_back(window, cx);
         cx.notify();
     }
@@ -776,7 +793,7 @@ impl Shell {
                 let name = self.brain.data.as_ref().map_or(to.clone(), |d| crate::tui::view::name_of(d, to));
                 format!("Write to {name}")
             }
-            _ => "Ask for anything".into(),
+            _ => "Ask for anything, or type / for commands".into(),
         };
         self.look_at_files(cx);
         self.chats.suggest = None;
@@ -811,7 +828,7 @@ impl Shell {
         self.focus_back(window, cx);
     }
 
-    fn empty_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn empty_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(composer) = &self.chats.composer {
             composer.area.clone().update(cx, |area, cx| area.set_value("", window, cx));
         }
@@ -820,6 +837,10 @@ impl Shell {
     /// Sends what was written: to begin, to answer what it asks, for later while it works, or as the next message.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chats.suggest = None;
+        let text = if matches!(self.place, Place::Agent(_)) { None } else { self.words().map(|w| w.text.trim().to_string()) };
+        if text.is_some_and(|text| self.run_command(&text, window, cx)) {
+            return;
+        }
         match self.place.clone() {
             Place::New => self.begin(window, cx),
             Place::Agent(to) => {

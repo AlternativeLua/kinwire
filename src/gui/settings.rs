@@ -46,6 +46,7 @@ fn kind_of(set: &Set) -> (&'static str, IconName) {
         Set::Device | Set::Person | Set::Network => ("This computer", IconName::Laptop),
         Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares => ("Accounts", IconName::Gauge),
         Set::Room(_) | Set::AddRoom => ("Environments", IconName::Folder),
+        Set::Help | Set::HelpAfter => (COMPUTERS, IconName::Network),
         Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => ("Agents", IconName::Bot),
         Set::Quiet | Set::Receipts | Set::KeepDays | Set::Forget => ("Messages", IconName::Mail),
         Set::Coauthor | Set::CoauthorHours | Set::Me | Set::Credit(_) => ("Co-authors", IconName::Users),
@@ -114,7 +115,8 @@ impl Shell {
                 });
                 Switch::new(id).small().checked(on).accessibility_label(label).on_click(press).into_any_element()
             };
-        let colored = switch("set-colored", "Colours in sessions", look.colored, |l, on| l.colored = on, cx);
+        let colored = switch("set-colored", "Colours in terminals", look.colored, |l, on| l.colored = on, cx);
+        let color = switch("set-color", "Colours", look.color, |l, on| l.color = on, cx);
         let remote = switch("set-remote", "Remote Control in chats", look.remote, |l, on| l.remote = on, cx);
         let mut lines = vec![
             line("look-light", IconName::SunMoon, "Look", "", shade.into_any_element()),
@@ -126,10 +128,17 @@ impl Shell {
                 remote,
             ),
             line(
-                "look-colored",
+                "look-color",
                 IconName::Palette,
-                "Colours in sessions",
-                "Shows what agents draw in their own colours. Off, it is grey like everything else.",
+                "Colours",
+                "For code, errors, and the signs that say how something stands.",
+                color,
+            ),
+            line(
+                "look-colored",
+                IconName::SquareTerminal,
+                "Colours in terminals",
+                "Shows what agents draw in a terminal in their own colours. Off, it is grey.",
                 colored,
             ),
         ];
@@ -243,7 +252,10 @@ impl Shell {
                 None => kinds.push((name, icon, vec![line])),
             }
         }
-        kinds.insert(2.min(kinds.len()), (COMPUTERS, IconName::Network, self.computer_lines(d, cx)));
+        // What is set for all of them stands below them.
+        let sets = kinds.iter().position(|(name, ..)| *name == COMPUTERS).map(|at| kinds.remove(at).2).unwrap_or_default();
+        let lines = self.computer_lines(d, cx).into_iter().chain(sets).collect();
+        kinds.insert(2.min(kinds.len()), (COMPUTERS, IconName::Network, lines));
         kinds
     }
 

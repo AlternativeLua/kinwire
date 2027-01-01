@@ -1,11 +1,13 @@
-//! Every colour of the window. All of them are greys: what something means is said by its shape and in words, never by a colour.
+//! Every colour of the window. All grounds and words are greys. Only code and the few signs that say how something stands have a
+//! colour, which adds to their shape and their word and never stands for them. The person can turn that off as well.
 //! Read them while drawing, as the person can change between dark and light at any time.
 
+use super::code::Part;
 use crate::home::{Home, private};
 use anyhow::Result;
 use gpui_kit::{
     App, Background, BoxShadow, Hsla, WindowAppearance, WindowBackgroundAppearance, black,
-    component::{Theme as Kit, ThemeMode},
+    component::{Theme as Kit, ThemeMode, highlighter::HighlightTheme},
     linear_color_stop, linear_gradient, px, rgba, white,
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const TEXT: &str = "Hanken Grotesk";
 pub const MONO: &str = "Geist Mono";
+
+/// Without signs drawn as one, which would hide the spaces in code around an arrow, for example.
+pub fn plain_letters() -> gpui_kit::FontFeatures {
+    gpui_kit::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)]))
+}
 
 static FACES: [&[u8]; 5] = [
     include_bytes!("fonts/HankenGrotesk-Regular.ttf"),
@@ -27,6 +34,8 @@ static FACES: [&[u8]; 5] = [
 static DARK: AtomicBool = AtomicBool::new(true);
 /// Whether programs in the terminal keep their own colours.
 static COLORED: AtomicBool = AtomicBool::new(false);
+/// Whether code and signs have colours.
+static COLOR: AtomicBool = AtomicBool::new(true);
 /// Whether what lies behind the window shows through it.
 static GLASS: AtomicBool = AtomicBool::new(false);
 /// Only there does the system surely blur what is behind. Without that, nothing could be read.
@@ -60,6 +69,8 @@ pub struct Look {
     pub shade: Shade,
     /// Red, green and the rest in sessions. Off, they are greys like everything else.
     pub colored: bool,
+    /// Code, and the signs for how something stands.
+    pub color: bool,
     pub glass: bool,
     /// Whether sessions can be followed from the Claude app.
     pub remote: bool,
@@ -67,7 +78,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { shade: Shade::default(), colored: false, glass: true, remote: true }
+        Self { shade: Shade::default(), colored: false, color: true, glass: true, remote: true }
     }
 }
 
@@ -128,6 +139,7 @@ impl Look {
         };
         DARK.store(dark, Ordering::Relaxed);
         COLORED.store(self.colored, Ordering::Relaxed);
+        COLOR.store(self.color, Ordering::Relaxed);
         GLASS.store(HAS_GLASS && self.glass && !wants_solid(), Ordering::Relaxed);
         cx.set_reduce_motion(wants_still());
         paint_kit(cx);
@@ -201,6 +213,84 @@ greys! {
     clear: 0x00000000, 0x00000000, 0x00000000, 0x00000000;
 }
 
+pub fn has_color() -> bool {
+    COLOR.load(Ordering::Relaxed)
+}
+
+/// Dark and light.
+fn part(part: Part) -> [u32; 2] {
+    match part {
+        Part::Word => [0xd6aff8ff, 0x6c2ba8ff],
+        Part::Comment => [0xbfbfbfff, 0x515151ff],
+        Part::Text => [0xa5d694ff, 0x2d5a19ff],
+        Part::Number => [0xf0b585ff, 0x7d3e0aff],
+        Part::Name => [0x94c1f8ff, 0x17508fff],
+        Part::Type => [0x86d3ceff, 0x125a56ff],
+    }
+}
+
+pub fn code(one: Part) -> Hsla {
+    rgba(part(one)[usize::from(!is_dark())]).into()
+}
+
+/// How something stands, where that matters at a glance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tone {
+    Good,
+    Works,
+    Waits,
+    Bad,
+}
+
+fn tone(tone: Tone) -> [u32; 2] {
+    match tone {
+        Tone::Good => [0x8fd6a0ff, 0x1c5d30ff],
+        Tone::Works => [0x94c1f8ff, 0x17508fff],
+        Tone::Waits => [0xf0c274ff, 0x6f4500ff],
+        Tone::Bad => [0xffa69eff, 0x94281eff],
+    }
+}
+
+/// The colour of a sign, or that of all text for whoever wants none.
+pub fn sign(one: Tone) -> Hsla {
+    if has_color() { rgba(tone(one)[usize::from(!is_dark())]).into() } else { text() }
+}
+
+/// Behind lines that came or went.
+pub fn behind_line(new: bool) -> Hsla {
+    match has_color() {
+        true => sign(if new { Tone::Good } else { Tone::Bad }).opacity(if is_dark() { 0.13 } else { 0.10 }),
+        false if new => selected(),
+        false => hover(),
+    }
+}
+
+/// The same for blocks of code in what an agent says, which the kit draws.
+fn code_theme() -> std::sync::Arc<HighlightTheme> {
+    let base = if is_dark() { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
+    let kind = |name: &str| match name.split('.').next().unwrap_or_default() {
+        "comment" | "hint" => Some(Part::Comment),
+        "keyword" | "preproc" | "tag" => Some(Part::Word),
+        "string" => Some(Part::Text),
+        "number" | "boolean" | "constant" => Some(Part::Number),
+        "function" | "attribute" => Some(Part::Name),
+        "type" | "constructor" | "enum" => Some(Part::Type),
+        _ => None,
+    };
+    let Ok(mut all) = serde_json::to_value(&*base) else { return base };
+    for (name, style) in all["style"]["syntax"].as_object_mut().into_iter().flatten() {
+        *style = kind(name).map_or(serde_json::Value::Null, |part| {
+            let look = super::code::look(part);
+            serde_json::json!({
+                "color": look.color,
+                "font_style": look.font_style.map(|_| "italic"),
+                "font_weight": look.font_weight.map(|w| w.0 as u16),
+            })
+        });
+    }
+    serde_json::from_value(all).map_or(base, std::sync::Arc::new)
+}
+
 /// Seen on the dark way of a switch and on the bright one.
 fn knob() -> Hsla {
     rgba(0x858585ff).into()
@@ -259,6 +349,7 @@ fn paint_kit(cx: &mut App) {
         theme.radius = px(8.0);
         theme.radius_lg = px(12.0);
         theme.focus_ring = false;
+        theme.highlight_theme = code_theme();
         let c = &mut theme.colors;
         (c.background, c.foreground) = (page(), text());
         (c.muted, c.muted_foreground) = (raised(), muted());
@@ -309,6 +400,14 @@ mod tests {
     }
 
     #[test]
+    fn code_looks_the_same_wherever_it_stands() {
+        let theme = code_theme();
+        let (word, comment) = (theme.style("keyword").unwrap(), theme.style("comment.doc").unwrap());
+        assert_eq!((word, comment), (super::super::code::look(Part::Word), super::super::code::look(Part::Comment)));
+        assert!(theme.style("variable").is_none_or(|s| s.color.is_none()));
+    }
+
+    #[test]
     fn everything_can_be_read() {
         for (n, dark, glass) in [(0, true, false), (1, false, false), (2, true, true), (3, false, true)] {
             let get = |name: &str| GREYS.iter().find(|(n, _)| *n == name).unwrap().1[n];
@@ -326,6 +425,22 @@ mod tests {
                         let found = contrast(on(get(words), ground), behind);
                         assert!(found >= 4.5, "{words} on {name}, dark {dark}, glass {glass}: {found:.2}");
                     }
+                }
+            }
+            // What has a colour, on the page and on everything raised, also where a line came or went.
+            let kinds = [Part::Word, Part::Comment, Part::Text, Part::Number, Part::Name, Part::Type].map(part);
+            let colors = kinds.into_iter().chain([Tone::Good, Tone::Works, Tone::Waits, Tone::Bad].map(tone));
+            let light = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            let bright = |color: u32| {
+                let of = |shift: u32| light((color >> shift & 0xff) as f64 / 255.0);
+                0.2126 * of(24) + 0.7152 * of(16) + 0.0722 * of(8) + 0.05
+            };
+            for color in colors {
+                let color = bright(color[usize::from(!dark)]);
+                for name in ["bg", "raised", "floating"] {
+                    let ground = light(if name == "bg" { page } else { on(get(name), page) }) + 0.05;
+                    let found = color.max(ground) / color.min(ground);
+                    assert!(found >= 4.5, "a colour on {name}, dark {dark}, glass {glass}: {found:.2}");
                 }
             }
             assert!(contrast(on(get("on_fill"), 0.0), on(get("fill"), 0.0)) >= 7.0);

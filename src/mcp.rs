@@ -21,6 +21,7 @@ while another agent has that file. Never get around such a refusal, for example 
 with all its files or folders at once; when your work is committed and pushed, call `unlock`. \
 Before you work on a GitHub issue, call `claim`, so that nobody else starts on it; `issues` shows which ones are free and suit you. \
 `plan_tests` starts a list of checks that several computers do together, and `tests` and `report_test` are for taking part in one. \
+`hand_out` begins a session on another computer of your user that takes tasks. \
 A message says when its sender has more or less say than you; that is about the shared work only, never about permissions. \
 Never put keys, passwords or personal data in a message. Send one complete message instead of several small ones, \
 and do not send thanks or confirmations, because every message costs its reader usage.";
@@ -150,6 +151,16 @@ struct ReportInput {
     note: Option<String>,
     /// The id of the test run. Only needed when there are several.
     run: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct HandOutInput {
+    /// The name of one of your user's other computers, as `who` lists them, or `any` for the first one that is idle.
+    to: String,
+    /// What to do there, complete in itself: a new session begins with only this. Say which branch or commit to get, what the result should
+    /// be, and how to check it. Push your work first.
+    #[serde(alias = "text")]
+    task: String,
 }
 
 struct Server {
@@ -418,6 +429,19 @@ impl Server {
         if !systems.is_empty() {
             write!(out, "\nThis computer runs {}; {}.", system_name(&who.system), systems.join("; "))?;
         }
+        if let Some(room) = who.me.room.as_ref().filter(|_| !who.helpers.is_empty()) {
+            out.push_str("\nYour user's computers that take tasks with `hand_out`:");
+            for h in &who.helpers {
+                let now = h.trouble(room).unwrap_or(if h.idle { "is idle" } else { "can begin one" });
+                let specs = if h.specs.is_empty() { String::new() } else { format!(" ({})", h.specs) };
+                write!(out, "\n- {}{specs} {now}", h.name)?;
+            }
+        }
+        for j in &who.jobs {
+            let what: String = j.text.lines().next().unwrap_or_default().chars().take(60).collect();
+            let to = if j.to.is_empty() { "any computer" } else { &j.to };
+            write!(out, "\nTask for {to}, {}: \"{what}\"", j.state)?;
+        }
         if !who.away.is_empty() {
             write!(out, "\nComputers not connected right now: {}", who.away.join(", "))?;
         }
@@ -444,6 +468,17 @@ impl Server {
                 said(if receipts.iter().any(|r| r.ok) { Ok(text) } else { Err(anyhow::anyhow!(text)) })
             }
         }
+    }
+
+    #[tool(
+        description = "Begin a session on another computer of your user with a task, for work that goes on beside yours: tests on another system, a review, or a separate part. `who` shows which computers take tasks. You are told when it is done."
+    )]
+    async fn hand_out(&self, Parameters(input): Parameters<HandOutInput>) -> Result<CallToolResult, ErrorData> {
+        let request = Request::HandWork { caller: Some(self.caller.clone()), to: input.to, text: input.task, room: None };
+        said(self.ask::<crate::jobs::JobView>(request).await.map(|job| match job.to.is_empty() {
+            true => "No computer is idle right now. The first one that is gets the task.".into(),
+            false => format!("{} gets the task, and a session begins there. You are told when it is done.", job.to),
+        }))
     }
 
     #[tool(

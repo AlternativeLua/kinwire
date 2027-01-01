@@ -7,6 +7,7 @@ use super::talk::{Item, Thread, Worktree, git, store::Store};
 use super::{Icons, Shell, init, theme::Look, theme::Shade};
 use crate::credit::CreditView;
 use crate::issues::{Issue, Issues};
+use crate::jobs::Helper;
 use crate::locks::LockView;
 use crate::net::PeerStatus;
 use crate::node::{Letter, Overview, Seen, Settings, Step};
@@ -167,6 +168,16 @@ pub fn sample() -> Overview {
             here: true,
             connected: true,
         }],
+        jobs: vec![],
+        helpers: vec![Helper {
+            name: "desk".into(),
+            online: true,
+            helps: "idle".into(),
+            open: true,
+            idle: true,
+            specs: "AMD Ryzen 9 7950X, 16 cores, 64 GB".into(),
+            rooms: vec!["game".into(), "site".into()],
+        }],
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),
@@ -276,6 +287,15 @@ fn project(folder: &Path) -> Result<PathBuf> {
     Ok(folder.canonicalize()?)
 }
 
+/// A session as Claude Code writes it down.
+fn past(folder: &Path) -> Result<PathBuf> {
+    let (file, at) = (folder.join("s-past.jsonl"), "2026-12-01T10:00:00.000Z");
+    let you = format!(r#"{{"type":"user","timestamp":"{at}","message":{{"content":"Why does the lobby flicker?"}}}}"#);
+    let said = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Two lights are in the same place."}]}}"#;
+    std::fs::write(&file, format!("{you}\n{said}\n"))?;
+    Ok(file)
+}
+
 /// Something like a blurred desktop with a bright window on it, to see glass in a picture.
 struct Desk(Entity<Shell>);
 
@@ -328,6 +348,13 @@ pub(super) fn answer(act: &Act) -> Option<Event> {
     match act {
         Act::Read(seq) => sample().letters.into_iter().find(|l| l.seq == *seq).map(|l| Event::Letter(Box::new(l))),
         Act::Say { to, .. } => Some(Event::Done(Ok(format!("{}: delivered", to.as_deref().unwrap_or("The answer"))))),
+        Act::Session { address, back: true, at: None } => {
+            Some(Event::Page { address: address.clone(), back: true, page: Ok(conversation()) })
+        }
+        Act::Session { address, .. } => {
+            let page = Page { start: 900, end: 900, pieces: vec![] };
+            Some(Event::Page { address: address.clone(), back: false, page: Ok(page) })
+        }
         Act::OpenCode(_) => Some(Event::Done(Err(anyhow::anyhow!("no computer answers to that code")))),
         Act::Call(_, text) => Some(Event::Done(Ok(text.clone()))),
         Act::Invite { mine, rooms } => {
@@ -384,6 +411,13 @@ while read -r line; do case "$line" in
       say '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Line '$n'\n\n"}}}'
     done
     text "$all"; ends ;;
+  *"show code"*)
+    say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"cargo clippy --all-targets"}}]}}'
+    say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,"content":"   Compiling game v0.3.0\nwarning: unused variable: `lag`\n  --> src/net/predict.rs:3:9\nerror[E0433]: failed to resolve: use of undeclared type `Session`\n  --> src/net/mod.rs:12:5\nerror: could not compile `game` due to 1 previous error"}]}}'
+    say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"'$P'"}}]}}'
+    say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"     1\u2192// Where players are, and where they will be.\n     2\u2192fn step(&mut self) {\n     3\u2192    self.place = place;\n     4\u2192}"}]}}'
+    text 'One import is missing in `mod.rs`:\n\n```rust\n// The session of one player.\nuse crate::session::Session;\n\npub fn join(name: \u0026str) -> Session {\n    Session::new(name, 128)\n}\n```\n\nAnd in the game:\n\n```luau\nlocal Players = game:GetService(\"Players\") -- everyone\nreturn function(player) print(player.Name) end\n```'
+    ends ;;
   *fail*) say '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}' ;;
   *)
     text 'I’ll look at how players move first.'
@@ -443,14 +477,22 @@ impl Preview {
         if !empty {
             earlier(&game).iter().try_for_each(|thread| store.save(thread))?;
         }
-        let chats = Chats::new(engine, store);
+        let mut chats = Chats::new(engine, store);
+        chats.past = Some(vec![crate::gui::talk::past::Past {
+            session: "s-past".into(),
+            login: String::new(),
+            folder: game.clone(),
+            title: "Why does the lobby flicker?".into(),
+            used: now() - 3000 * MINUTE,
+            file: past(&folder)?,
+        }]);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Icons),
             || -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> { gpui_platform::current_headless_renderer() },
         );
         cx.allow_parking();
-        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, glass, remote: true };
+        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, color: colored, glass, remote: true };
         cx.update(|cx| init(look, cx));
         let mut kept = None;
         let handle = cx.open_window(size(px(wide), px(high)), |window, cx| {
@@ -660,7 +702,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let has = |name: &str| options.iter().any(|o| o == name);
     let (wide, high) = if has("--small") { (820.0, 520.0) } else { (1180.0, 760.0) };
     let mut preview =
-        Preview::with_glass(wide, high, (has("--light"), has("--colored"), has("--empty")), !has("--solid"), !has("--solid"))?;
+        Preview::with_glass(wide, high, (has("--light"), !has("--grey"), has("--empty")), !has("--solid"), !has("--solid"))?;
     for step in steps {
         preview.step(&step).with_context(|| format!("step {step:?}"))?;
     }

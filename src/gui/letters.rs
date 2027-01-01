@@ -8,7 +8,7 @@ use crate::tui::view;
 use crate::tui::{Act, Event};
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, assets::IconName, div, px,
+    Styled as _, TestSupportExt as _, Window, assets::IconName, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -57,6 +57,7 @@ impl Shell {
         self.brain.layers.clear();
         self.write_here(window, cx);
         self.read_letters(window, cx);
+        self.follow_live(window, cx);
         cx.notify();
     }
 
@@ -156,11 +157,24 @@ impl Shell {
             .child(div().min_w_0().truncate().child(name.clone()))
             .child(parts::state(sign, super::pages::sentence(&state)).font_weight(gpui_kit::FontWeight::NORMAL));
         let mut actions = Vec::new();
-        if agent.is_some() && self.brain.readable(address) {
-            let to = address.to_string();
-            let read = parts::text_button("read-session", "Whole session").icon(IconName::BookOpen);
-            let read = read.tooltip("Read everything that was said in it, live");
-            actions.push(read.on_click(cx.listener(move |this, _, window, cx| this.read(&to, window, cx))).into_any_element());
+        let live = self.shows_live(address);
+        if self.brain.readable(address) {
+            let side = |id: &'static str, label: &'static str, about: &'static str, letters: bool, cx: &mut Context<Self>| {
+                let to = address.to_string();
+                let button = parts::text_button(id, label).tooltip(about);
+                let button = gpui_kit::component::Selectable::selected(button, live != letters);
+                let press = cx.listener(move |this, _, window: &mut Window, cx| {
+                    if let Some(live) = this.live.get_mut(&to) {
+                        live.letters = letters;
+                    }
+                    this.follow_live(window, cx);
+                    this.focus_back(window, cx);
+                    cx.notify();
+                });
+                button.on_click(press).into_any_element()
+            };
+            actions.push(side("live", "Session", "What is said in it, as it happens", false, cx));
+            actions.push(side("letters-side", "Messages", "What you wrote to each other through Kinwire", true, cx));
         }
         if agent.is_some() {
             let row = crate::tui::Row::Agent(address.to_string());
@@ -196,6 +210,14 @@ impl Shell {
             .py_2()
             .child(super::chat_view::column(div().children(lines).children(sending)));
         let writing = self.composer(cx);
+        // What was just written stays in sight until it stands in the session itself.
+        let under = live.then(|| {
+            let recent = |l: &&&Letter| crate::wire::now() - l.sent_at < 10 * 60_000 && (l.to_human || l.read_at == 0);
+            let recent: Vec<Div> = letters.iter().filter(recent).map(|l| self.letter(l)).collect();
+            let some = !recent.is_empty();
+            let place = div().id("just-written").max_h(px(200.0)).overflow_y_scroll().children(recent);
+            super::chat_view::column(div().child(place)).when(!some, |place| place.hidden())
+        });
         div()
             .id("agent-page")
             .flex()
@@ -204,9 +226,11 @@ impl Shell {
             .min_h_0()
             .child(parts::header(title, actions))
             .child(match nothing {
+                _ if live => self.live_lines(address, cx),
                 true => parts::empty(IconName::MessageCircle, hint, None).into_any_element(),
                 false => list.into_any_element(),
             })
+            .children(under)
             .child(super::chat_view::column(div().pb_4().child(writing)))
             .test_support()
             .into_any_element()

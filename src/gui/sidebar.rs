@@ -3,9 +3,10 @@
 use super::chat::Chats;
 use super::chat_view::talk_menu;
 use super::env::Env;
-use super::parts::{self, Mark};
+use super::parts::{self, Mark, Tipped as _};
 use super::start::short;
 use super::talk::Talk;
+use super::theme::Tone;
 use super::{Front, Overview, Place, SIDE_EDGE, Shell, Usage, motion, theme};
 use crate::net::PeerStatus;
 use crate::node::Seen;
@@ -44,7 +45,7 @@ fn line(id: impl Into<SharedString>, open: Open, sign: impl IntoElement, name: i
 
 /// Someone wrote, and the person has not read it.
 fn unread() -> Div {
-    let sign = super::layers::small_icon(IconName::Mail).size(px(12.0)).text_color(theme::text());
+    let sign = super::layers::small_icon(IconName::Mail).size(px(12.0)).text_color(theme::sign(Tone::Works));
     div().flex().flex_none().items_center().justify_center().size(px(12.0)).child(sign)
 }
 
@@ -83,7 +84,7 @@ impl Shell {
         line(id.clone(), self.opened(&Place::Talk(id)), parts::agent_icon(icon), t.title.clone())
             .when(news, |row| row.font_medium())
             .child(right)
-            .tooltip(parts::tip(whole))
+            .tipped(whole)
             .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| match event.modifiers().secondary(cx) {
                 true => this.open_beside(&to, window, cx),
                 false => this.go_to_talk(&to, window, cx),
@@ -105,7 +106,7 @@ impl Shell {
         let icon = super::layers::small_icon(IconName::SquareTerminal);
         line(format!("terminal-{id}"), self.opened(&Place::Terminal(id)), icon, title)
             .child(parts::mark(sign))
-            .tooltip(parts::tip(about))
+            .tipped(about)
             .on_click(cx.listener(move |this, _, window, cx| this.go_to_session(id, window, cx)))
             .test_support()
             .into_any_element()
@@ -121,7 +122,7 @@ impl Shell {
         line(format!("side-{}", a.address), self.opened(&place), icon, a.agent.name.clone())
             .when(new, |row| row.font_medium())
             .child(if new { unread() } else { parts::mark(Mark::of_state(state)) })
-            .tooltip(parts::tip(format!("{}\n{word}{doing}", a.address)))
+            .tipped(format!("{}\n{word}{doing}", a.address))
             .on_click(cx.listener(move |this, _, window, cx| this.go_to_agent(&to, window, cx)))
             .test_support()
             .into_any_element()
@@ -151,7 +152,7 @@ impl Shell {
             .when(new, |row| row.font_medium())
             .child(div().flex_none().invisible().group_hover(group, |b| b.visible()).child(rename))
             .child(if new { unread() } else { parts::mark(sign) })
-            .tooltip(parts::tip(format!("{whose}\n{}", super::pages::sentence(&word))))
+            .tipped(format!("{whose}\n{}", super::pages::sentence(&word)))
             // Somebody else’s has a person to write to, and one’s own has only what can be set.
             .on_click(cx.listener(move |this, _, window, cx| match mine {
                 true => this.open_row(row.clone(), window, cx),
@@ -201,13 +202,12 @@ impl Shell {
         let head = parts::row(group.clone(), false)
             .group(group.clone())
             .mx_0()
-            .mt_2()
             .min_h(px(30.0))
             .child(parts::lead(parts::chevron("sign", open)))
             .child(div().flex_1().min_w_0().truncate().font_medium().child(env.name.clone()))
             .children(new.map(|new| div().flex_none().invisible().group_hover(group, |b| b.visible()).child(new)))
             .children(sign.map(parts::mark))
-            .tooltip(parts::tip(about))
+            .tipped(about)
             .on_click(cx.listener(move |this, _, _, cx| this.fold(&fold, cx)))
             .test_support();
         let mut lines = vec![head.into_any_element()];
@@ -243,13 +243,22 @@ impl Shell {
             let head = line(format!("settled-{}", env.name), Open::No, parts::chevron("sign", shown), "Settled")
                 .text_color(theme::muted())
                 .child(far(settled.len().to_string()))
-                .tooltip(parts::tip("What you put aside. A new message brings it back"))
+                .tipped("What you put aside. A new message brings it back")
                 .on_click(cx.listener(move |this, _, _, cx| this.fold(&all, cx)))
                 .test_support();
             lines.push(come("settled".into(), lines.len(), false, head.into_any_element()));
             for talk in settled.into_iter().filter(|_| shown) {
                 lines.push(come(format!("settled-{}", talk.thread.id), 0, true, self.talk_line(talk, cx)));
             }
+        }
+        if let Some(folder) = env.folder.clone() {
+            let clock = super::layers::small_icon(IconName::Clock);
+            let row = line(format!("earlier-{}", env.name), Open::No, clock, "Earlier sessions")
+                .text_color(theme::muted())
+                .tipped("Sessions of Claude Code that were begun in a terminal or elsewhere")
+                .on_click(cx.listener(move |this, _, window, cx| this.earlier(folder.clone(), window, cx)))
+                .test_support();
+            lines.push(come("earlier".into(), lines.len(), false, row.into_any_element()));
         }
         if lines.len() == 1 {
             lines.push(come("nothing".into(), 0, false, parts::muted("No sessions yet").pl_8().py_1().into_any_element()));
@@ -308,7 +317,7 @@ impl Shell {
                 .hover(|sign| sign.bg(theme::hover()))
                 .child(parts::icon(icon))
                 .aria_label(name)
-                .tooltip(parts::key_tip(name, does))
+                .key_tipped(name, does)
                 .on_click(cx.listener(move |_, _, window, cx| window.dispatch_action(act.boxed_clone(), cx)))
                 .test_support()
         });

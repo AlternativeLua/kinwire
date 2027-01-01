@@ -2,6 +2,7 @@ use crate::credit::CreditView;
 use crate::deliver::{self, Sender};
 use crate::guard::{self, Limit, Rates};
 use crate::home::Home;
+use crate::jobs::{Helper, JobView};
 use crate::locks::{LockView, Table};
 use crate::net::{Link, Network, PeerStatus};
 use crate::providers;
@@ -57,6 +58,12 @@ pub(crate) struct Inner {
     pub steps: Mutex<HashMap<String, Vec<Step>>>,
     /// Nor while this is.
     pub spending: Mutex<crate::usage::Spending>,
+    /// Likewise.
+    pub gauge: Mutex<crate::machine::Gauge>,
+    /// When the window of this computer last asked for work, and when something last worked here.
+    pub awake: Mutex<(i64, i64)>,
+    /// What the others were told last about taking work.
+    pub helped: Mutex<(String, bool, bool)>,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -216,6 +223,12 @@ pub struct Who {
     pub systems: Vec<(String, String)>,
     /// Where people can be written to, with the name of anyone but the user.
     pub people: Vec<(String, Option<String>)>,
+    /// Computers of the user that take tasks.
+    #[serde(default)]
+    pub helpers: Vec<Helper>,
+    /// What this session has handed out.
+    #[serde(default)]
+    pub jobs: Vec<JobView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +287,12 @@ pub struct Settings {
     /// Space-separated spare accounts. Empty means every other local account.
     #[serde(default)]
     pub account_spares: String,
+    /// Whether other computers of this person can begin sessions here, as `jobs::HELPS` names it.
+    #[serde(default)]
+    pub help: String,
+    /// After how many minutes without work this computer counts as idle.
+    #[serde(default)]
+    pub help_after: u64,
 }
 
 /// Which agent and account `kinwire open` opens for a folder, as `providers` writes them.
@@ -315,6 +334,11 @@ pub struct Overview {
     pub claims: Vec<LockView>,
     #[serde(default)]
     pub runs: Vec<RunView>,
+    #[serde(default)]
+    pub jobs: Vec<JobView>,
+    /// The other computers of this person, and whether they take work.
+    #[serde(default)]
+    pub helpers: Vec<Helper>,
     pub credits: Vec<CreditView>,
     pub settings: Settings,
     /// The computer that used an invite from here last, and when.
@@ -378,7 +402,7 @@ async fn hear_outcomes(
             }
             Answer::Refused { reason } if optional => (true, format!("skipped: {reason}")),
             Answer::Refused { reason } => (false, format!("refused: {reason}")),
-            Answer::Held { .. } | Answer::Page(_) | Answer::Usage(_) => (false, "refused".into()),
+            Answer::Held { .. } | Answer::Page(_) | Answer::Usage(_) | Answer::Machine(_) => (false, "refused".into()),
             Answer::Quiet { minutes } => (true, held(minutes)),
         };
     }
@@ -418,6 +442,9 @@ impl Node {
             last_paired: Mutex::default(),
             rates: Mutex::default(),
             locks: Mutex::default(),
+            gauge: Mutex::default(),
+            awake: Mutex::new((0, now())),
+            helped: Mutex::default(),
             started: std::time::Instant::now(),
             runs: Mutex::default(),
             steps: Mutex::default(),
@@ -963,6 +990,8 @@ impl Node {
             away,
             locks,
             people,
+            helpers: self.helpers()?.into_iter().filter(|h| !matches!(h.helps.as_str(), "" | "off")).collect(),
+            jobs: self.jobs()?.into_iter().filter(|j| j.session == id).take(20).collect(),
         })
     }
 
@@ -1783,6 +1812,10 @@ impl Node {
             "coauthor-hours" => {
                 ensure!(value.parse().is_ok_and(|h: u64| (1..=168).contains(&h)), "coauthor-hours is a number from 1 to 168")
             }
+            "help" => ensure!(crate::jobs::HELPS.contains(&value), "help can be off, asked or idle"),
+            "help-after" => {
+                ensure!(value.parse().is_ok_and(|m: u64| (1..=720).contains(&m)), "help-after is a number from 1 to 720")
+            }
             "account-switch" => drop(crate::switch::parse_mode(value)?),
             "account-spares" => {
                 let names = crate::switch::parse_spares(value)?;
@@ -1794,6 +1827,10 @@ impl Node {
         lock(&self.0.store).set(key, value)?;
         if key == "locks" || key == "lock-scope" {
             self.apply_lock_settings()?;
+        }
+        if key.starts_with("help") {
+            *lock(&self.0.helped) = self.helping()?;
+            self.presence_changed();
         }
         if (key, value) == ("receipts", "off") {
             lock(&self.0.store).no_receipts()?;
@@ -1885,6 +1922,8 @@ impl Node {
             show_rooms: text("show-rooms", "")?.split_whitespace().map(String::from).collect(),
             account_switch: text("account-switch", "off")?,
             account_spares: text("account-spares", "")?,
+            help: text("help", "off")?,
+            help_after: text("help-after", "10")?.parse().unwrap_or(10),
             credit,
         })
     }
@@ -1942,6 +1981,8 @@ impl Node {
             locks: self.locks()?,
             claims: self.claims()?,
             runs: self.runs()?,
+            jobs: self.jobs()?,
+            helpers: self.helpers()?,
             credits: self.credits()?,
             settings: self.settings()?,
             room_settings,
@@ -2004,6 +2045,9 @@ impl Node {
             self.locks_changed();
             self.renew_locks();
             self.status_changed();
+            if let Err(error) = tokio::task::block_in_place(|| self.look_whether_idle()) {
+                tracing::error!("could not look after the tasks: {error:#}");
+            }
             if let Err(error) = self.tidy_runs() {
                 tracing::error!("could not tidy up the test runs: {error:#}");
             }

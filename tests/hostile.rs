@@ -79,6 +79,10 @@ async fn eve(a: &Computer, says: Option<&str>) -> (Endpoint, Connection, Heard) 
         speaks: 4,
         system: Some("linux".into()),
         rooms: vec!["game".into()],
+        helps: String::new(),
+        open: false,
+        idle: false,
+        specs: String::new(),
     };
     tell(&conn, &hello).await;
     (end, conn, heard)

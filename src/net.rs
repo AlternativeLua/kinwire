@@ -355,7 +355,13 @@ impl Node {
         let mut later: Option<u64> = None;
         if link.hello_due.swap(false, Ordering::Relaxed) {
             let rooms = self.rooms()?.into_iter().map(|(name, _)| name).filter(|name| peer.may_use(Some(name))).collect();
+            let (helps, open, idle) = if peer.mine { self.helping()? } else { Default::default() };
+            let specs = if peer.mine { tokio::task::block_in_place(|| self.machine_here()).specs() } else { String::new() };
             let hello = Frame::Hello {
+                helps,
+                open,
+                idle,
+                specs,
                 system: Some(self.system()?),
                 rooms,
                 agents: self.visible_to(peer),
@@ -417,7 +423,7 @@ impl Node {
                 };
                 let answer = match answer {
                     Answer::Refused { reason } => Answer::Refused { reason: guard::one_line(&reason, 200) },
-                    Answer::Held { .. } | Answer::Page(_) | Answer::Usage(_) => {
+                    Answer::Held { .. } | Answer::Page(_) | Answer::Usage(_) | Answer::Machine(_) => {
                         Answer::Refused { reason: "it gave an answer that makes no sense".into() }
                     }
                     other => other,
@@ -477,8 +483,19 @@ impl Node {
                 // Access may have been taken away while it was waiting. What only gives a check back tells nothing.
                 let allowed = self.known(peer.id).is_some_and(|p| !p.paused && p.may_use(Some(&room)));
                 let silent = matches!(&frame, Frame::Mark { state, .. } if state == "free");
-                let answer = if allowed || silent { Some(ask(conn, &frame).await?) } else { None };
+                let answer = match &frame {
+                    Frame::Job(_) | Frame::JobNow { .. } if link.speaks() < 7 => {
+                        Some(Answer::Refused { reason: "its Kinwire is older than 0.11".into() })
+                    }
+                    _ if allowed || silent => Some(ask(conn, &frame).await?),
+                    _ => None,
+                };
                 match answer {
+                    Some(Answer::Refused { reason }) if matches!(frame, Frame::Job(_)) => {
+                        if let Frame::Job(job) = &frame {
+                            self.job_refused(peer, &job.id, &reason);
+                        }
+                    }
                     Some(Answer::Later { seconds }) => return Ok(Some(seconds)),
                     Some(Answer::Refused { reason }) => {
                         tracing::info!("{} did not take a test result: {}", peer.name, guard::one_line(&reason, 200))
@@ -569,6 +586,18 @@ impl Node {
                 }
                 Answer::Usage(tokio::task::block_in_place(|| self.usage_here()))
             }
+            Ok(Frame::Machine) => {
+                if !peer.mine {
+                    return refuse("how busy a computer is, is only shown on its owner’s computers");
+                }
+                let limit = Limit { key: format!("machine:{}", peer.id), cost: 1, per_minute: 90, per_hour: 4000 };
+                if !lock(&self.0.rates).allow(&[limit]) {
+                    return Answer::Later { seconds: 10 };
+                }
+                Answer::Machine(tokio::task::block_in_place(|| self.machine_here()))
+            }
+            Ok(Frame::Job(job)) => self.heard_job(&peer, job),
+            Ok(Frame::JobNow { id, state, note, agent }) => self.heard_job_now(&peer, &id, &state, &note, &agent),
             Ok(Frame::Run(run)) => self.heard_run(&peer, run),
             Ok(Frame::Runs { ids }) => {
                 self.heard_runs(&peer, &ids);
@@ -577,7 +606,7 @@ impl Node {
             Ok(Frame::Mark { run, check, agent, state, note, commit }) => {
                 self.marked(&peer, &run, check, &agent, &state, note, commit)
             }
-            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms }) => {
+            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms, helps, open, idle, specs }) => {
                 let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
                 if !lock(&self.0.rates).allow(&[limit]) {
                     return Answer::Later { seconds: 20 };
@@ -609,10 +638,17 @@ impl Node {
                     link.runs_changed();
                 }
                 let rooms = rooms.into_iter().take(100).filter(|r| guard::is_slug(r) && peer.may_use(Some(r))).collect();
-                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms };
+                let helps =
+                    crate::jobs::HELPS.iter().find(|h| peer.mine && **h == helps).map_or(String::new(), |h| h.to_string());
+                let specs = if peer.mine { guard::one_line(&specs, 120) } else { String::new() };
+                let (open, idle) = (open && !helps.is_empty(), idle && helps == "idle");
+                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms, helps, open, idle, specs };
                 if std::mem::replace(&mut *lock(&link.about), about.clone()) != about {
                     if let Ok(text) = serde_json::to_string(&about) {
                         let _ = lock(&self.0.store).set(&format!("about:{}", peer.id), &text);
+                    }
+                    if let Err(error) = self.give_to_idle() {
+                        tracing::error!("could not hand out a task: {error:#}");
                     }
                     if let Err(error) = self.look_after_runs() {
                         tracing::error!("could not look after the test runs: {error:#}");

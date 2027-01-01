@@ -63,9 +63,13 @@ fn a_terminal_keeps_its_colours_only_when_asked() {
     let mut window = Preview::new(1180.0, 760.0, false, true, false).unwrap();
     go(&mut window, &["click:new-session", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow"]);
     go(&mut window, &["wait:14 passed"]);
-    assert_eq!(window.colour().unwrap(), 0);
     go(&mut window, &["click:talk-more", "click:Go on in a terminal", "wait:inverse"]);
     assert!(window.colour().unwrap() > 60);
+    // Code and signs have some as well, until the person wants none.
+    go(&mut window, &["click:t-done"]);
+    assert!(window.colour().unwrap() > 30);
+    go(&mut window, &["press:cmd-,", "click:set-color", "press:escape"]);
+    assert_eq!(window.colour().unwrap(), 0);
 }
 
 fn a_session_works_asks_and_shows_what_it_changed() {
@@ -314,6 +318,43 @@ fn commands_files_and_pictures_go_into_a_message() {
     has(&mut window, "pictures: 0");
 }
 
+fn commands_of_the_window_are_done_and_not_sent() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:/", "wait:/model", "wait:/code-review", "press:enter", "wait:Haiku 5.5"]);
+    go(&mut window, &["type:hai", "press:enter"]);
+    has(&mut window, "place: new, \"\" in Options { model: \"haiku\"");
+    go(&mut window, &["type:/mode plan", "press:enter"]);
+    has(&mut window, "mode: Plan");
+    // Chosen for what comes next, and nothing was begun by it.
+    has(&mut window, "place: new");
+    go(&mut window, &["type:/mode sup", "press:enter", "type:show code", "press:enter", "wait:One import", "wait:runs: false"]);
+    has(&mut window, "model: \"haiku\"");
+    assert_eq!(window.colour().unwrap(), 0);
+    go(&mut window, &["type:/rename", "press:enter"]);
+    has(&mut window, "front: name?");
+    go(&mut window, &["press:escape", "type:/copy", "press:enter", "wait:The last answer is copied", "type:/new", "press:enter"]);
+    has(&mut window, "place: new");
+    // One that the window does not have goes to the agent, and so does a text that only begins like one.
+    go(&mut window, &["type:/new york in rain", "press:enter", "wait:Needs you"]);
+    has(&mut window, "You { text: \"/new york in rain\"");
+}
+
+fn sessions_of_other_programs_are_opened_here() {
+    let mut window = window();
+    // One that is over goes on here, with what was said in it.
+    go(&mut window, &["click:earlier-game"]);
+    has(&mut window, "search: [\"Why does the lobby flicker?\"]");
+    go(&mut window, &["press:enter", "wait:Two lights are in the same place"]);
+    has(&mut window, "place: talk \"Why does the lobby flicker?\"");
+    go(&mut window, &["type:/resume", "press:enter"]);
+    has(&mut window, "search: []");
+    // One that is open elsewhere is shown as it goes on, and can be written to.
+    go(&mut window, &["press:escape", "click:side-api@studio", "wait:the parts that nothing else depends on"]);
+    go(&mut window, &["type:Tests too, please", "press:enter", "wait:api@studio: delivered"]);
+    go(&mut window, &["click:letters-side"]);
+    has(&mut window, "live: None");
+}
+
 fn changes_are_committed_from_the_window() {
     let mut window = window();
     go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
@@ -444,6 +485,8 @@ fn main() {
         ("nothing_there_and_little_room_are_fine", nothing_there_and_little_room_are_fine),
         ("search_finds_sessions_pages_and_what_was_said", search_finds_sessions_pages_and_what_was_said),
         ("commands_files_and_pictures_go_into_a_message", commands_files_and_pictures_go_into_a_message),
+        ("commands_of_the_window_are_done_and_not_sent", commands_of_the_window_are_done_and_not_sent),
+        ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
         ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
         ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),
         ("computers_are_renamed_from_wherever_they_are_shown", computers_are_renamed_from_wherever_they_are_shown),

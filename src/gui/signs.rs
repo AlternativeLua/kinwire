@@ -23,6 +23,37 @@ pub fn of_step(step: &Step) -> IconName {
     }
 }
 
+/// By the name of its family, which is a part of every name a model has.
+pub fn of_model(name: &str) -> IconName {
+    let name = name.to_lowercase();
+    let families = [
+        ("fable", IconName::BookOpen),
+        ("opus", IconName::Gem),
+        ("sonnet", IconName::Feather),
+        ("haiku", IconName::Leaf),
+        ("mini", IconName::Zap),
+        ("codex", IconName::Terminal),
+        ("gpt", IconName::Sparkles),
+        ("grok", IconName::Rocket),
+        ("gemini", IconName::Sparkles),
+        ("coder", IconName::Terminal),
+    ];
+    let local = ["llama", "qwen", "gemma", "mistral", "deepseek", "phi"];
+    match families.into_iter().find(|(family, _)| name.contains(family)) {
+        Some((_, icon)) => icon,
+        None if local.iter().any(|family| name.contains(family)) => IconName::Brain,
+        None => IconName::Cpu,
+    }
+}
+
+pub fn of_effort(effort: &str) -> IconName {
+    match effort {
+        "low" => IconName::Zap,
+        "high" | "xhigh" | "max" => IconName::Brain,
+        _ => IconName::Gauge,
+    }
+}
+
 pub fn of_mode(mode: Mode) -> IconName {
     match mode {
         Mode::Supervised => IconName::Hand,
@@ -44,6 +75,8 @@ pub fn of_setting(set: &Set) -> IconName {
         Set::AccountSpares => IconName::Users,
         Set::Room(_) => IconName::Folder,
         Set::AddRoom => IconName::FolderPlus,
+        Set::Help => IconName::HandHelping,
+        Set::HelpAfter => IconName::Moon,
         Set::Level => IconName::Crown,
         Set::Locks => IconName::Lock,
         Set::LockMinutes => IconName::Timer,

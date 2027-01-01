@@ -2,10 +2,11 @@
 
 use super::chat::{LOOKED, Row, looked_at};
 use super::layers::small_icon;
-use super::parts::{self, Mark};
+use super::parts::{self, Mark, Tipped as _};
 use super::start::{converses, name_of, short};
 use super::talk::{Change, Item, Mode, Question, Reply, State, Step, Talk, Wants, Words};
-use super::{Place, Shell, motion, signs, theme};
+use super::theme::Tone;
+use super::{Place, Shell, code, morph, motion, signs, theme};
 use super::{SuggestAway, SuggestDown, SuggestTake, SuggestUp};
 use crate::providers::{self, Login};
 use crate::tui::view;
@@ -18,7 +19,6 @@ use gpui_kit::{
     component::{
         Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
-        clipboard::Clipboard,
         input::Textarea,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         text::TextView,
@@ -53,7 +53,15 @@ fn sum(changes: &[Change]) -> (usize, usize) {
 }
 
 fn count((more, less): (usize, usize)) -> Stateful<Div> {
-    let part = parts::figures(parts::muted(format!("+{more} −{less}")).flex_none());
+    let part = match theme::has_color() {
+        false => parts::muted(format!("+{more} −{less}")),
+        true => div()
+            .flex()
+            .gap_1()
+            .child(div().text_color(theme::sign(Tone::Good)).child(format!("+{more}")))
+            .child(div().text_color(theme::sign(Tone::Bad)).child(format!("−{less}"))),
+    };
+    let part = parts::figures(part.flex_none());
     parts::told(
         "count",
         part,
@@ -79,7 +87,7 @@ fn verb(step: &Step) -> String {
     now.into()
 }
 
-fn effort_name(effort: &str) -> String {
+pub(super) fn effort_name(effort: &str) -> String {
     match effort {
         "" => "Usual effort".into(),
         "xhigh" => "Extra high".into(),
@@ -215,7 +223,11 @@ impl Shell {
         let line = match row {
             Row::You(n) => {
                 let Some(Item::You { text, images, .. }) = items.get(n) else { return div().into_any_element() };
-                let words = text.split('\n').map(|l| div().min_h(px(20.0)).child(l.to_string()));
+                // Code in it looks like code. Everything else stays as it was typed.
+                let words: Vec<AnyElement> = match text.contains('`') {
+                    true => vec![markdown(format!("{}-{n}", talk.thread.id), text).into_any_element()],
+                    false => text.split('\n').map(|l| div().min_h(px(20.0)).child(l.to_string()).into_any_element()).collect(),
+                };
                 let bubble = div().max_w(px(COLUMN * 0.8)).rounded(px(14.0)).bg(theme::raised()).px_4().py_3();
                 let pictures = images.iter().map(|path| {
                     img(path.clone()).max_h(px(220.0)).max_w(px(320.0)).rounded(px(10.0)).object_fit(ObjectFit::Contain)
@@ -233,7 +245,7 @@ impl Shell {
             Row::Said(n) => {
                 let Some(Item::Said { text }) = items.get(n) else { return div().into_any_element() };
                 let id = SharedString::from(format!("{}-{n}", talk.thread.id));
-                div().py_2().child(TextView::markdown(id, text.clone()).selectable(true))
+                div().py_2().child(markdown(id, text))
             }
             Row::Note(n) => {
                 let Some(Item::Note { text, bad }) = items.get(n) else { return div().into_any_element() };
@@ -261,7 +273,7 @@ impl Shell {
                     return div().into_any_element();
                 };
                 let text = text.clone();
-                let copy = Clipboard::new(("copy-answer", said)).value(text);
+                let copy = parts::copy_button(format!("copy-answer-{said}"), text.into());
                 let when = (*at > 0).then(|| match view::ago(*at).as_str() {
                     "now" => "Just now".to_string(),
                     time => format!("{time} ago"),
@@ -276,7 +288,7 @@ impl Shell {
                     this.focus_back(window, cx);
                 });
                 let row = parts::row(("fold", end), false).gap_1().text_color(theme::muted()).on_click(press);
-                let row = row.tooltip(parts::tip(if open { "Show only the answer" } else { "Show what it did on the way" }));
+                let row = row.tipped(if open { "Show only the answer" } else { "Show what it did on the way" });
                 let row = row.child(parts::lead(small_icon(IconName::Clock)));
                 div()
                     .py_1()
@@ -319,6 +331,7 @@ impl Shell {
         };
         let has_more = !step.output.trim().is_empty() || !step.changes.is_empty();
         let first = step.what.lines().next().unwrap_or_default().to_string();
+        let wrong = code::in_words(code::troubles(&step.output)).filter(|_| step.verb == "Ran");
         let row = parts::row(("step", n), false)
             .min_h(px(28.0))
             .text_color(theme::muted())
@@ -330,6 +343,7 @@ impl Shell {
                 step.what.chars().take(600).collect::<String>(),
             ))
             .when(!step.changes.is_empty(), |row| row.child(count(sum(&step.changes))))
+            .when_some(wrong, |row, words| row.child(parts::state(Mark::Bad, words).flex_none().text_color(theme::text())))
             .when(has_more, |row| {
                 row.child(parts::chevron("chevron", open)).on_click(cx.listener(move |this, _, window, cx| {
                     this.unfold(n, cx);
@@ -342,9 +356,9 @@ impl Shell {
                 false => body.children(step.changes.iter().map(hunks)),
                 true => {
                     let all = step.output.lines().count();
-                    let words = step.output.lines().take(MOST_OUTPUT).collect::<Vec<_>>().join("\n");
-                    let words = if step.what.contains('\n') { format!("{}\n\n{words}", step.what) } else { words };
-                    let body = body.px_3().font_family(theme::MONO).text_size(px(12.0)).line_height(px(18.0)).child(words);
+                    let body = body.px_3().font_family(theme::MONO).text_size(px(12.0)).line_height(px(18.0));
+                    let whole = step.what.contains('\n').then(|| div().pb_2().child(listing("a.sh", &step.what)));
+                    let body = body.children(whole).child(output(step));
                     body.when(all > MOST_OUTPUT, |b| b.child(parts::muted(format!("{} more lines", all - MOST_OUTPUT))))
                 }
             }
@@ -478,7 +492,7 @@ impl Shell {
                 let detail = (!ask.detail.is_empty()).then(|| {
                     let words = div().id("ask-detail").mt_2().max_h(px(160.0)).overflow_y_scroll();
                     let words = words.font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted());
-                    words.children(ask.detail.lines().map(|l| div().child(l.to_string())))
+                    words.child(listing(if ask.title == "Run this command?" { "a.sh" } else { "" }, &ask.detail))
                 });
                 let no = parts::text_button("decline", "Decline").icon(IconName::X).tooltip("It goes on without this");
                 let no = no.on_click(press(Reply::No(String::new()), cx));
@@ -492,7 +506,7 @@ impl Shell {
             }
             Wants::Plan(plan) => {
                 let words = div().id("plan").mt_2().max_h(px(320.0)).overflow_y_scroll();
-                let words = words.child(TextView::markdown("plan-text", plan.clone()).selectable(true));
+                let words = words.child(markdown("plan-text", plan));
                 let no = parts::text_button("decline", "Keep planning")
                     .icon(IconName::ListTodo)
                     .on_click(press(Reply::No(String::new()), cx));
@@ -578,7 +592,10 @@ impl Shell {
             false => !empty,
         };
         let round = |id: &'static str, icon: IconName, name: &'static str| {
-            Button::new(id).primary().small().rounded(px(999.0)).icon(icon).accessibility_label(name).tooltip(name)
+            let of = self.chats.composer.as_ref().map_or("", |c| &c.of);
+            let sign = morph::morph(format!("press-{of}"), icon, 16.0, theme::on_fill());
+            let button = Button::new(id).primary().small().size(px(28.0)).p_0().rounded(px(999.0)).child(sign);
+            button.accessibility_label(name).tooltip(name)
         };
         // While it works there is a way to stop it, and what is written then waits for its turn.
         let press = match runs && empty {
@@ -598,11 +615,9 @@ impl Shell {
         let context = talk.and_then(|t| t.thread.context).map(|(used, size)| (used * 100 / size, used, size));
         let context = context.filter(|(part, ..)| *part >= 5).map(|(part, used, size)| {
             let about = format!("{} of {} tokens in mind", view::short(used), view::short(size));
-            parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tooltip(parts::tip(about))
+            parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tipped(about)
         });
         let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add).child(mode)).child(div().flex_1());
-        // One takes the place of the other while the agent works.
-        let press = motion::fade(div().child(press), if runs && empty { "stop-comes" } else { "send-comes" });
         let bar = bar.children(context).children(model).child(press);
         let area = self.chats.composer.as_ref().map(|c| {
             let this = cx.weak_entity();
@@ -664,17 +679,14 @@ impl Shell {
             parts::row(("offer", n), n == suggest.at)
                 .mx_0()
                 .min_h(px(30.0))
-                .child(parts::lead(small_icon(if offer.label.starts_with('/') {
-                    IconName::Terminal
-                } else {
-                    IconName::FileText
-                })))
+                .child(parts::lead(small_icon(offer.icon)))
                 .child(div().flex_none().child(offer.label.clone()))
                 .child(parts::muted(offer.about.clone()).flex_1().min_w_0().truncate())
                 .on_click(cx.listener(move |this, _, window, cx| this.take_offer(Some(n), window, cx)))
                 .test_support()
         });
-        let card = div().flex().flex_col().p_1().mb_2().rounded(px(12.0)).bg(theme::floating()).border_1();
+        let card = div().id("offered").flex().flex_col().p_1().mb_2().rounded(px(12.0)).bg(theme::floating()).border_1();
+        let card = card.max_h(px(264.0)).overflow_y_scroll().track_scroll(&self.chats.offered);
         let card = card.border_color(theme::line()).shadow(theme::shadow()).children(rows);
         Some(motion::come(card, "offers", 0).into_any_element())
     }
@@ -710,19 +722,22 @@ impl Shell {
             |m| m.name.trim_end_matches(" (usual)").to_string(),
         );
         let efforts = model.map(|m| m.efforts.clone()).unwrap_or_default();
+        let sign = signs::of_model(&format!("{name} {}", options.model));
         let label = if options.effort.is_empty() { name } else { format!("{name}  {}", effort_name(&options.effort)) };
         let this = cx.weak_entity();
         parts::text_button("model", label)
-            .icon(IconName::Cpu)
+            .icon(sign)
             .dropdown_caret(true)
             .tooltip("Model and effort")
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.check_side(Side::Right);
                 if models.is_empty() {
                     menu = menu.item(PopupMenuItem::new("Asking which models there are…").disabled(true));
                 }
                 for model in &models {
                     let (this, id, efforts) = (this.clone(), model.id.clone(), model.efforts.clone());
                     let item = PopupMenuItem::new(model.name.clone()).checked(model.id == options.model);
+                    let item = item.icon(signs::of_model(&format!("{} {}", model.name, model.id)));
                     menu = menu.item(item.on_click(move |_, _, cx| {
                         let change = |o: &mut super::talk::Options| {
                             o.model = id.clone();
@@ -740,6 +755,7 @@ impl Shell {
                 for effort in all {
                     let this = this.clone();
                     let item = PopupMenuItem::new(effort_name(&effort)).checked(effort == options.effort);
+                    let item = item.icon(signs::of_effort(&effort));
                     menu = menu.item(item.on_click(move |_, _, cx| {
                         let _ = this.update(cx, |this, cx| this.choose_options(|o| o.effort = effort.clone(), cx));
                     }));
@@ -919,46 +935,134 @@ pub(super) fn talk_menu(
         .item(item("Delete…", IconName::Trash, Shell::ask_to_delete))
 }
 
+/// What an agent says, with its code as code.
+pub(super) fn markdown(id: impl Into<gpui_kit::ElementId>, text: &str) -> TextView {
+    // Nothing knows this one, and it reads like its parent.
+    let text = text.replace("```luau", "```lua");
+    TextView::markdown(id, text).selectable(true).code_block_actions(|block, _, _| {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let code = block.code();
+        let mut key = DefaultHasher::new();
+        code.hash(&mut key);
+        let name = block.lang().filter(|l| !l.is_empty()).map(|l| parts::muted(l).text_size(px(11.0)));
+        let copy = parts::copy_button(format!("copy-code-{:x}", key.finish()), code);
+        div().flex().items_center().gap_1().pl_2().children(name).child(copy)
+    })
+}
+
+/// A line of code with what it is made of.
+fn read_line(text: String, parts: Option<&code::Parts>) -> gpui_kit::StyledText {
+    let line = gpui_kit::StyledText::new(text);
+    match parts {
+        Some(parts) if !parts.is_empty() => line.with_highlights(code::styles(parts)),
+        _ => line,
+    }
+}
+
+fn listing(name: &str, text: &str) -> Div {
+    let lines: Vec<String> = text.lines().take(MOST_OUTPUT).map(|l| l.replace('\t', "    ")).collect();
+    let parts = code::read(name, &lines, false);
+    div().children(lines.into_iter().enumerate().map(|(n, l)| div().min_h(px(18.0)).child(read_line(l, parts.get(n)))))
+}
+
+/// The number a line of a file begins with, where an agent was given them along.
+fn numbered(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start();
+    let (number, text) = rest.split_once(['\t', '→'])?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some((number, text))
+}
+
+/// What a step gave back. A file that was read looks like one, and what is wrong in the rest stands out.
+fn output(step: &Step) -> Div {
+    let lines: Vec<&str> = step.output.lines().take(MOST_OUTPUT).collect();
+    if step.verb == "Read" {
+        let split: Vec<_> = lines.iter().map(|l| numbered(l).map_or((None, *l), |(n, text)| (Some(n), text))).collect();
+        let texts: Vec<String> = split.iter().map(|(_, text)| text.replace('\t', "    ")).collect();
+        let parts = code::read(&step.what, &texts, false);
+        let some = split.iter().any(|(n, _)| n.is_some());
+        let rows = split.into_iter().zip(texts).enumerate().map(|(n, ((number, _), text))| {
+            let number = some.then(|| parts::muted(number.unwrap_or_default().to_string()).flex_none().w(px(40.0)));
+            let words = div().flex_1().min_w_0().child(read_line(text, parts.get(n)));
+            div().flex().items_start().min_h(px(18.0)).children(number).child(words)
+        });
+        return div().children(rows);
+    }
+    let some = lines.iter().any(|l| code::trouble(l).is_some());
+    div().children(lines.into_iter().map(|line| {
+        let trouble = code::trouble(line);
+        let sign = match trouble {
+            Some(code::Trouble::Error) => parts::mark(Mark::Bad),
+            Some(code::Trouble::Warning) => parts::mark(Mark::Waits),
+            None => parts::mark(Mark::None),
+        };
+        let words = div().flex_1().min_w_0().child(line.replace('\t', "    "));
+        // Where something is wrong, the rest steps back.
+        let words = match (some, trouble) {
+            (true, None) => words.text_color(theme::muted()),
+            (_, Some(code::Trouble::Error)) => words.font_weight(gpui_kit::FontWeight::BOLD).text_color(theme::sign(Tone::Bad)),
+            (_, Some(_)) => words.font_weight(gpui_kit::FontWeight::BOLD).text_color(theme::sign(Tone::Waits)),
+            _ => words,
+        };
+        div().flex().items_start().gap_2().min_h(px(18.0)).when(some, |row| row.child(sign.h(px(18.0)))).child(words)
+    }))
+}
+
 /// The lines that came and went. What came stands on a ground, and what went steps back.
 fn hunks(change: &Change) -> Div {
     let mut left = MOST_LINES;
-    let parts = change.hunks.iter().enumerate().map(|(n, hunk)| {
+    let blocks = change.hunks.iter().enumerate().map(|(n, hunk)| {
         let (mut old, mut new) = (hunk.old, hunk.new);
         let shown = left.min(hunk.lines.len());
         left -= shown;
-        let lines = hunk.lines.iter().take(shown).map(|line| {
+        let texts: Vec<String> = hunk.lines.iter().take(shown).map(|l| l.replace('\t', "    ")).collect();
+        let parts = code::read(&change.path, &texts, true);
+        let lines = texts.into_iter().enumerate().map(|(at, line)| {
             let sign = line.chars().next().unwrap_or(' ');
             let number = if sign == '-' { old } else { new };
             old += u64::from(sign != '+');
             new += u64::from(sign != '-');
-            let words = div().flex_1().min_w_0().child(line.get(1..).unwrap_or_default().replace('\t', "    "));
+            let text = line.get(1..).unwrap_or_default().to_string();
+            let words = div().flex_1().min_w_0().child(read_line(text, parts.get(at)));
             let row = div().flex().items_start().px_4().min_h(px(18.0));
             let row = row
                 .child(parts::muted(number.to_string()).flex_none().w(px(36.0)))
-                .child(div().flex_none().w(px(14.0)).child(if sign == '-' { "−".into() } else { sign.to_string() }))
+                .child(div().flex_none().w(px(14.0)).child(if sign == '-' { "−".into() } else { sign.to_string() }).map(|s| {
+                    match sign {
+                        '+' => s.text_color(theme::sign(Tone::Good)),
+                        '-' => s.text_color(theme::sign(Tone::Bad)),
+                        _ => s,
+                    }
+                }))
                 .child(words);
             match sign {
-                '+' => row.bg(theme::selected()),
-                '-' => row.text_color(theme::muted()).bg(theme::hover()),
+                '+' => row.bg(theme::behind_line(true)),
+                '-' => row.text_color(theme::muted()).bg(theme::behind_line(false)),
                 _ => row,
             }
         });
         let lines: Vec<Div> = lines.collect();
         div().when(n > 0, |d| d.pt_2()).children(lines)
     });
-    let parts: Vec<Div> = parts.collect();
+    let blocks: Vec<Div> = blocks.collect();
     let all: usize = change.hunks.iter().map(|h| h.lines.len()).sum();
     div()
         .font_family(theme::MONO)
         .text_size(px(12.0))
         .line_height(px(18.0))
-        .children(parts)
+        .children(blocks)
         .when(all > MOST_LINES, |d| d.child(parts::muted(format!("{} more lines", all - MOST_LINES)).px_4()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::lasted;
+    use super::{lasted, numbered};
+
+    #[test]
+    fn the_numbers_of_a_file_are_told_from_its_text() {
+        assert_eq!(numbered("    12→fn go()"), Some(("12", "fn go()")));
+        assert_eq!(numbered("3\t\tx"), Some(("3", "\tx")));
+        assert!(numbered("a\tb").is_none() && numbered("→ x").is_none() && numbered("12").is_none());
+    }
 
     #[test]
     fn times_are_said_shortly() {

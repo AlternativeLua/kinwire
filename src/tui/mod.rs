@@ -41,6 +41,8 @@ const CREDIT_HOURS: [u64; 6] = [1, 2, 4, 8, 24, 72];
 const INVITE_MINUTES: i64 = 15;
 const QUIET_MINUTES: [u64; 7] = [0, 30, 60, 120, 240, 480, 1440];
 const KEEP_DAYS: [u64; 7] = [1, 3, 7, 14, 30, 90, 365];
+const HELPS: [&str; 3] = crate::jobs::HELPS;
+const HELP_AFTER: [u64; 6] = [2, 5, 10, 30, 60, 180];
 const LEVELS: [&str; 3] = ["helper", "member", "lead"];
 const LOCK_MODES: [&str; 3] = ["auto", "manual", "off"];
 const LOCK_SCOPES: [&str; 2] = ["project", "branch"];
@@ -123,6 +125,8 @@ pub enum Set {
     AccountSpares,
     Room(String),
     AddRoom,
+    Help,
+    HelpAfter,
     Level,
     Locks,
     LockMinutes,
@@ -649,7 +653,9 @@ impl App {
                     Set::AccountSpares,
                 ];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
-                rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
+                rows.extend([Set::AddRoom, Set::Help]);
+                rows.extend((d.settings.help == "idle").then_some(Set::HelpAfter));
+                rows.extend([Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
                 rows.extend(
                     (d.settings.locks != "off"
@@ -1456,6 +1462,8 @@ impl App {
             (list.iter().map(|v| name(*v)).collect(), list.iter().position(|v| *v >= now).unwrap_or(list.len() - 1))
         };
         Some(match set {
+            Set::Help => words(&HELPS, if s.help.is_empty() { "off" } else { &s.help }, |v| view::help_name(v).into()),
+            Set::HelpAfter => numbers(&HELP_AFTER, s.help_after, view::span),
             Set::Level => words(&LEVELS, s.level.name(), |v| sentence(v.into())),
             Set::Locks => words(&LOCK_MODES, &s.locks, |v| view::locks_name(v).into()),
             Set::LockScope => words(&LOCK_SCOPES, &s.lock_scope, |v| view::scope_name(v).into()),
@@ -1486,6 +1494,18 @@ impl App {
         let set_to =
             |key: &str, value: String, shown: String| vec![Act::Call(Request::Configure { key: key.into(), value }, shown)];
         let layer = match set {
+            Set::Help => {
+                let value = next(&HELPS, &s.help);
+                return set_to(
+                    "help",
+                    value.clone(),
+                    format!("Work from your other computers: {}", view::help_name(&value).to_lowercase()),
+                );
+            }
+            Set::HelpAfter => {
+                let value = number(&HELP_AFTER, s.help_after);
+                return set_to("help-after", value.clone(), format!("This computer is idle after {value} minutes without work"));
+            }
             Set::Level => {
                 let value = next(&LEVELS, s.level.name());
                 return set_to("level", value.clone(), format!("New sessions here start as {value}"));

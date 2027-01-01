@@ -4,6 +4,7 @@
 pub mod claude;
 pub mod codex;
 pub mod git;
+pub mod past;
 pub mod process;
 pub mod store;
 

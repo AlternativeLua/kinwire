@@ -70,6 +70,14 @@ enum Cmd {
         #[command(subcommand)]
         command: Option<TestsCmd>,
     },
+    /// Begin a session with a task on another computer of yours, or on `any` that is idle: `kinwire hand-out desk Run the tests`
+    HandOut {
+        computer: String,
+        #[arg(required = true)]
+        task: Vec<String>,
+    },
+    /// Show the tasks that were handed out between your computers
+    Jobs,
     /// Show which agents have more say, or change it: `kinwire level api lead`
     Level {
         /// An open session here, or a paired computer (for the most say its agents can have here)
@@ -381,6 +389,7 @@ fn only_looks(command: &Cmd) -> bool {
             | Cmd::Ping { .. }
             | Cmd::Log { .. }
             | Cmd::Locks
+            | Cmd::Jobs
             | Cmd::Issues { command: None }
             | Cmd::Tests { command: None }
             | Cmd::Set { name: None, .. }
@@ -433,6 +442,8 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Status => commands::status(&home, &status).await,
         Cmd::Locks => commands::locks(&home).await,
         Cmd::Unlock { file } => commands::unlock(&home, file).await,
+        Cmd::HandOut { computer, task } => commands::hand_out(&home, computer, task.join(" ")).await,
+        Cmd::Jobs => commands::jobs(&home).await,
         Cmd::Issues { command } => commands::issue_command(&home, command).await,
         Cmd::Tests { command } => commands::test_command(&home, command).await,
         Cmd::Level { who: Some(who), level: Some(level) } => commands::set_level(&home, who, level).await,

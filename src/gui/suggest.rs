@@ -1,9 +1,12 @@
 //! What is offered while one writes: commands of the agent after a slash, and files of the project after an @.
 
 use super::talk::Command;
+use gpui_kit::assets::IconName;
 use std::ops::Range;
 
 const MOST: usize = 8;
+/// Commands are a list one looks through, so there are more of them.
+const MOST_COMMANDS: usize = 60;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
@@ -11,6 +14,9 @@ pub struct Offer {
     pub about: String,
     /// What takes the place of the word.
     pub text: String,
+    pub icon: IconName,
+    /// It is done as soon as it is chosen, instead of being written down.
+    pub runs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,24 +53,57 @@ fn fits(name: &str, wanted: &str) -> Option<(usize, usize)> {
     Some((rank, name.len()))
 }
 
-fn best<'a, T>(all: &'a [T], wanted: &str, name: impl Fn(&T) -> &str) -> Vec<&'a T> {
-    let mut found: Vec<_> = all.iter().filter_map(|one| Some((fits(name(one), wanted)?, one))).collect();
-    found.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| name(x).cmp(name(y))));
-    found.into_iter().take(MOST).map(|(_, one)| one).collect()
+pub fn rank(name: &str, wanted: &str) -> Option<(usize, usize)> {
+    fits(name, wanted)
 }
 
-pub fn suggest(text: &str, cursor: usize, commands: &[Command], files: &[String]) -> Option<Suggest> {
+fn best<'a, T>(all: &'a [T], wanted: &str, most: usize, name: impl Fn(&T) -> &str) -> Vec<&'a T> {
+    let mut found: Vec<_> = all.iter().filter_map(|one| Some((fits(name(one), wanted)?, one))).collect();
+    found.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| name(x).cmp(name(y))));
+    found.into_iter().take(most).map(|(_, one)| one).collect()
+}
+
+/// `own` are the commands of the window, and `after` is what can come after one of them, by its name and what is written so far.
+pub fn suggest(
+    text: &str,
+    cursor: usize,
+    own: &[Offer],
+    after: impl Fn(&str, &str) -> Vec<Offer>,
+    commands: &[Command],
+    files: &[String],
+) -> Option<Suggest> {
+    let before = text.get(..cursor)?;
+    if let Some((name, wanted)) = before.strip_prefix('/').and_then(|rest| rest.split_once(' '))
+        && own.iter().any(|o| !o.runs && o.label[1..] == *name)
+    {
+        let offers = after(name, wanted);
+        return (!offers.is_empty()).then_some(Suggest { word: 0..cursor, offers, at: 0 });
+    }
     let (word, sign, wanted) = word_at(text, cursor)?;
     let offers: Vec<Offer> = match sign {
-        '/' => best(commands, wanted, |c| &c.name)
-            .into_iter()
-            .map(|c| Offer { label: format!("/{}", c.name), about: c.about.clone(), text: format!("/{} ", c.name) })
-            .collect(),
-        _ => best(files, wanted, |f| f)
+        '/' => {
+            // What both have does the same, and the window shows it as well.
+            let theirs = commands.iter().filter(|c| !own.iter().any(|o| o.label[1..] == c.name));
+            let theirs = theirs.map(|c| Offer {
+                label: format!("/{}", c.name),
+                about: c.about.clone(),
+                text: format!("/{} ", c.name),
+                icon: IconName::Terminal,
+                runs: false,
+            });
+            let all: Vec<Offer> = own.iter().cloned().chain(theirs).collect();
+            match wanted.is_empty() {
+                // In the order they are in, as that is by how often one needs them.
+                true => all.into_iter().take(MOST_COMMANDS).collect(),
+                false => best(&all, wanted, MOST_COMMANDS, |o| &o.label[1..]).into_iter().cloned().collect(),
+            }
+        }
+        _ => best(files, wanted, MOST, |f| f)
             .into_iter()
             .map(|path| {
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-                Offer { label: name.into(), about: folder.into(), text: format!("@{path} ") }
+                let (label, about, text) = (name.into(), folder.into(), format!("@{path} "));
+                Offer { label, about, text, icon: IconName::FileText, runs: false }
             })
             .collect(),
     };
@@ -80,12 +119,22 @@ mod tests {
         let command = |name: &str| Command { name: name.into(), about: String::new() };
         let commands = [command("compact"), command("code-review"), command("clear")];
         let files = ["src/net/predict.rs", "src/predict/mod.rs", "README.md", "é/x.rs"].map(String::from);
-        let ask = |text: &str| suggest(text, text.len(), &commands, &files);
+        let own = |name: &str, runs| {
+            let (label, text) = (format!("/{name}"), format!("/{name} "));
+            Offer { label, about: String::new(), text, icon: IconName::Cpu, runs }
+        };
+        let owns = [own("model", false), own("clear", true)];
+        let after = |name: &str, wanted: &str| vec![own(&format!("{name}={wanted}"), true)];
+        let ask = |text: &str| suggest(text, text.len(), &owns, after, &commands, &files);
         let labels =
             |text: &str| ask(text).map(|s| s.offers.into_iter().map(|o| o.label).collect::<Vec<_>>()).unwrap_or_default();
         assert_eq!(labels("/c"), ["/clear", "/compact", "/code-review"]);
         assert_eq!(labels("/cr"), ["/clear", "/code-review"]);
         assert!(ask("and /c").is_none() && ask("/compact now").is_none() && ask("a@b ").is_none() && ask("mail a@b").is_none());
+        // All of them, and what both have only once. Then what can come after one.
+        assert_eq!(labels("/"), ["/model", "/clear", "/compact", "/code-review"]);
+        assert_eq!(labels("/model ha"), ["/model=ha"]);
+        assert!(ask("/clear now").is_none());
         // The name counts more than its folder.
         assert_eq!(labels("look at @pred"), ["predict.rs", "mod.rs"]);
         let found = ask("é @read").unwrap();

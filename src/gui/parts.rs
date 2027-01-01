@@ -1,17 +1,18 @@
 //! The few building blocks every page uses, so that they look like one app. The rules behind them: one left edge, space
 //! before lines, two text colours, and at most three quiet actions in a header.
 
-use super::{CONTEXT, motion, theme};
+use super::theme::Tone;
+use super::{CONTEXT, morph, motion, theme};
 use crate::tui::view::Sign;
 use gpui_kit::{
-    Action, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, FontFeatures,
+    Action, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, ElementId, FontFeatures,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window,
+    StatefulInteractiveElement, Styled, Window,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
-        tooltip::Tooltip,
+        tooltip::{Tooltip, TooltipDefaults},
     },
     div,
     prelude::FluentBuilder as _,
@@ -20,6 +21,7 @@ use gpui_kit::{
 use std::f32::consts::FRAC_PI_2;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Height of the strip at the top, level with the window's own buttons.
 pub const HEADER: f32 = 52.0;
@@ -61,7 +63,7 @@ pub fn side() -> f32 {
 /// The widest a column of text gets.
 pub const READING: f32 = 720.0;
 
-/// What stands before a word that says a state. Told apart by shape, as there are no colours.
+/// What stands before a word that says a state. Told apart by shape, as not everybody sees colours or wants them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
     /// Turns: something goes on right now.
@@ -103,12 +105,12 @@ pub fn mark(mark: Mark) -> Div {
     let place = div().flex().flex_none().items_center().justify_center().size(px(12.0));
     let dot = div().size(px(8.0)).rounded_full();
     match mark {
-        Mark::Works => place.child(motion::turning().size(px(12.0)).text_color(theme::text())),
-        Mark::Full => place.child(dot.bg(theme::text())),
-        Mark::Waits => place.child(dot.border_2().border_color(theme::text())),
+        Mark::Works => place.child(motion::turning().size(px(12.0)).text_color(theme::sign(Tone::Works))),
+        Mark::Full => place.child(dot.bg(theme::sign(Tone::Good))),
+        Mark::Waits => place.child(dot.border_2().border_color(theme::sign(Tone::Waits))),
         Mark::Empty => place.child(dot.border_1().border_color(theme::muted())),
-        Mark::Good => place.child(Icon::new(IconName::Check).size(px(12.0)).text_color(theme::text())),
-        Mark::Bad => place.child(Icon::new(IconName::TriangleAlert).size(px(12.0)).text_color(theme::text())),
+        Mark::Good => place.child(Icon::new(IconName::Check).size(px(12.0)).text_color(theme::sign(Tone::Good))),
+        Mark::Bad => place.child(Icon::new(IconName::TriangleAlert).size(px(12.0)).text_color(theme::sign(Tone::Bad))),
         Mark::None => place,
     }
 }
@@ -176,6 +178,36 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, name: &'static str)
     Button::new(id).ghost().small().icon(icon).accessibility_label(name).tooltip(name)
 }
 
+/// An icon that turns into another one when what it does changes.
+pub fn morph_button(id: &'static str, icon: IconName, name: &'static str) -> Button {
+    let sign = morph::morph(id, icon, 14.0, theme::text());
+    Button::new(id).ghost().small().size(px(24.0)).p_0().child(sign).accessibility_label(name).tooltip(name)
+}
+
+/// What was copied last, and when.
+static COPIED: Mutex<Option<(SharedString, Instant)>> = Mutex::new(None);
+/// For how long the button says so.
+const SAYS_SO: Duration = Duration::from_millis(1600);
+
+pub fn copy_button(id: impl Into<SharedString>, text: SharedString) -> Button {
+    let id = id.into();
+    let known = COPIED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let done = known.is_some_and(|(last, since)| last == id && since.elapsed() < SAYS_SO);
+    let sign = if done { IconName::Check } else { IconName::Copy };
+    let name = if done { "Copied" } else { "Copy" };
+    let button = Button::new(id.clone()).ghost().small().size(px(24.0)).p_0().accessibility_label(name).tooltip(name);
+    button.child(morph::morph(id.clone(), sign, 14.0, theme::muted())).on_click(move |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        *COPIED.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.clone(), Instant::now()));
+        window.refresh();
+        let back = window.spawn(cx, async move |cx| {
+            cx.background_executor().timer(SAYS_SO).await;
+            let _ = cx.update(|window, _| window.refresh());
+        });
+        back.detach();
+    })
+}
+
 /// The same for what has a key as well, which the tooltip shows.
 pub fn key_button(id: impl Into<ElementId>, icon: IconName, name: &'static str, does: &dyn Action) -> Button {
     icon_button(id, icon, name).tooltip_with_action(name, does, Some(CONTEXT))
@@ -239,39 +271,105 @@ pub fn pressed(at: Point<Pixels>) {
     *PRESSED.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
 }
 
+/// How long the mouse rests on something before it is said what that is.
+const RESTS: Duration = Duration::from_millis(450);
+/// As soon as this for the next thing, once one was said.
+const SOON: Duration = Duration::from_millis(40);
+/// For how long after a tooltip the next one still comes that soon.
+const WARM: Duration = Duration::from_millis(700);
+
+/// When a tooltip was there last, and whether one is there now.
+static TOLD: Mutex<(Option<Instant>, usize)> = Mutex::new((None, 0));
+
+fn is_warm() -> bool {
+    let (last, now) = *TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    now > 0 || last.is_some_and(|last| last.elapsed() < WARM)
+}
+
+/// How long the tooltips of the kit wait, which buttons have.
+pub fn time_tooltips(cx: &mut App) {
+    let wait = if is_warm() { SOON } else { RESTS };
+    TooltipDefaults::new().with_show_delay(wait).install(cx);
+}
+
 /// Comes like the tooltips of the buttons do. Whoever has pressed something knows what it is, and what they opened may lie
 /// there by now, so nothing comes until the mouse has moved on.
-struct Tip(Option<AnyView>);
+struct Tip {
+    words: Option<AnyView>,
+    there: bool,
+}
 
 impl Tip {
     fn view(words: Tooltip, window: &mut Window, cx: &mut App) -> AnyView {
         let pressed = *PRESSED.lock().unwrap_or_else(|e| e.into_inner());
         let words = (pressed != Some(window.mouse_position())).then(|| words.build(window, cx));
-        cx.new(|_| Tip(words)).into()
+        let some = words.is_some();
+        let tip = cx.new(|_| Tip { words, there: false });
+        if some {
+            let wait = if is_warm() { Duration::ZERO } else { RESTS - SOON };
+            let later = tip.downgrade();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(wait).await;
+                let shown = later.update(cx, |tip, cx| {
+                    tip.there = true;
+                    TOLD.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+                    time_tooltips(cx);
+                    cx.notify();
+                });
+                // Back to the usual, once none was there for a while.
+                while shown.is_ok() {
+                    cx.background_executor().timer(WARM).await;
+                    if !is_warm() {
+                        return cx.update(time_tooltips);
+                    }
+                }
+            })
+            .detach();
+        }
+        tip.into()
+    }
+}
+
+impl Drop for Tip {
+    fn drop(&mut self) {
+        if self.there {
+            let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+            *told = (Some(Instant::now()), told.1.saturating_sub(1));
+        }
     }
 }
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        motion::come(div().children(self.0.clone()), "tip", 0)
+        let words = div().children(self.words.clone().filter(|_| self.there));
+        motion::come(words, if self.there { "tip" } else { "no-tip" }, 0)
     }
 }
 
-pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text = text.into();
-    move |window, cx| Tip::view(Tooltip::new(text.clone()).max_w(px(380.0)), window, cx)
+/// Says what something is, once the mouse rests on it.
+pub trait Tipped: StatefulInteractiveElement {
+    fn tipped(self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        let tip = move |window: &mut Window, cx: &mut App| Tip::view(Tooltip::new(text.clone()).max_w(px(380.0)), window, cx);
+        self.tooltip(tip).tooltip_show_delay(SOON)
+    }
+
+    /// The same with the key that does it.
+    fn key_tipped(self, text: &'static str, does: Box<dyn Action>) -> Self {
+        let tip = move |window: &mut Window, cx: &mut App| {
+            Tip::view(Tooltip::new(text).action(does.as_ref(), Some(CONTEXT)), window, cx)
+        };
+        self.tooltip(tip).tooltip_show_delay(SOON)
+    }
 }
 
-/// The same with the key that does it.
-pub fn key_tip(text: &'static str, does: Box<dyn Action>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |window, cx| Tip::view(Tooltip::new(text).action(does.as_ref(), Some(CONTEXT)), window, cx)
-}
+impl<E: StatefulInteractiveElement> Tipped for E {}
 
 /// Says more about a part of a row. Only for what the row leaves out or cuts off.
 pub fn told(id: impl Into<ElementId>, part: Div, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     let quiet = text.is_empty();
-    part.id(id).when(!quiet, |part| part.tooltip(tip(text)))
+    part.id(id).when(!quiet, |part| part.tipped(text))
 }
 
 /// A place in the sidebar.

@@ -188,6 +188,8 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
             | "coauthor"
             | "coauthor-hours"
             | "receipts"
+            | "help"
+            | "help-after"
             | "keep-days"
             | "account-switch"
             | "account-spares"
@@ -412,6 +414,8 @@ pub async fn settings(home: &Home) -> Result<()> {
     println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
     println!("lock-minutes    {:<10} how long a file stays locked after an edit", s.lock_minutes);
     println!("lock-scope      {:10} project (locks count everywhere) or branch (only on the same git branch)", s.lock_scope);
+    println!("help            {:10} off, asked or idle: your other computers can begin sessions here", s.help);
+    println!("help-after      {:10} minutes without work until this computer is idle", s.help_after);
     println!("receipts        {:10} on or off: tell senders when their message was read", if s.receipts { "on" } else { "off" });
     println!("keep-days       {:<10} how long messages are kept here", s.keep_days);
     println!("level           {:10} lead, member or helper: what new sessions here start as", s.level.name());
@@ -857,5 +861,34 @@ pub async fn network(home: &Home, mode: String) -> Result<()> {
     ipc::ensure_running(home).await?;
     println!("Network is now {mode}.");
 
+    Ok(())
+}
+
+pub async fn hand_out(home: &Home, to: String, text: String) -> Result<()> {
+    let folder = std::env::current_dir()?;
+    let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+    let here = rooms.into_iter().filter(|(_, path)| folder.starts_with(path)).max_by_key(|(_, path)| path.components().count());
+    let room = here.map(|(name, _)| name);
+    let job: kinwire::jobs::JobView = ipc::call(home, &Request::HandWork { caller: None, to, text, room }).await?;
+    match job.to.is_empty() {
+        true => println!("No computer is idle right now. The first one that is gets the task."),
+        false => println!("{} gets the task.", job.to),
+    }
+    Ok(())
+}
+
+pub async fn jobs(home: &Home) -> Result<()> {
+    let d: kinwire::node::Overview = ipc::call(home, &Request::Overview).await?;
+    if d.jobs.is_empty() {
+        println!("No tasks are handed out. Begin one with: kinwire hand-out <computer> <task>");
+    }
+    for j in &d.jobs {
+        let to = if j.to.is_empty() { "any computer" } else { &j.to };
+        let what: String = j.text.lines().next().unwrap_or_default().chars().take(70).collect();
+        println!("{} from {} to {to}, {}: {what}", j.id, j.by, j.state);
+        if !j.note.is_empty() {
+            println!("    {}", j.note);
+        }
+    }
     Ok(())
 }

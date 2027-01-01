@@ -57,7 +57,7 @@ fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, 
 /// What a few lines are about at their left, and the lines beside it.
 fn block(label: &'static str, lines: Vec<AnyElement>) -> Div {
     let label = parts::muted(label).flex_none().w(px(84.0)).pt(px(7.0)).pl_6();
-    div().flex().items_start().gap_4().pt_2().child(label).child(div().flex().flex_col().flex_1().min_w_0().children(lines))
+    div().flex().items_start().gap_4().child(label).child(div().flex().flex_col().flex_1().min_w_0().children(lines))
 }
 
 impl Shell {
@@ -397,7 +397,7 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll[Tab::Overview as usize])
-            .gap_4()
+            .gap_1()
             .px(px(parts::EDGE))
             .pt_1()
             .pb_8()

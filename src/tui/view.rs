@@ -1199,7 +1199,9 @@ pub(crate) fn setting(app: &App, d: &Overview, set: &Set, width: usize) -> Optio
             (first.then_some("Rooms"), format!("#{name}"), format!("{path}{own}"), false)
         }
         Set::AddRoom => (d.rooms.is_empty().then_some("Rooms"), "Link a project folder".into(), String::new(), false),
-        Set::Level => (Some("Agents"), "New sessions start as".into(), s.level.name().into(), true),
+        Set::Help => (Some("Agents"), "Work from my computers".into(), help_name(&s.help).into(), true),
+        Set::HelpAfter => (None, "Idle after".into(), span(s.help_after), true),
+        Set::Level => (None, "New sessions start as".into(), s.level.name().into(), true),
         Set::Locks => (None, "File locks".into(), locks_name(&s.locks).into(), true),
         Set::LockMinutes => (None, "Locked after an edit".into(), format!("{} min", s.lock_minutes), true),
         Set::LockScope => (None, "Locks count".into(), scope_name(&s.lock_scope).into(), true),
@@ -1223,6 +1225,14 @@ pub(crate) fn setting(app: &App, d: &Overview, set: &Set, width: usize) -> Optio
 }
 
 /// What a setting means.
+pub(crate) fn help_name(help: &str) -> &'static str {
+    match help {
+        "asked" => "When this one is chosen",
+        "idle" => "Also by itself when idle",
+        _ => "Off",
+    }
+}
+
 pub(crate) fn about_setting(set: &Set) -> &'static str {
     match set {
         Set::Device => "Part of each address, such as api@laptop.",
@@ -1242,6 +1252,12 @@ pub(crate) fn about_setting(set: &Set) -> &'static str {
         }
         Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
         Set::AddRoom => "A room is one project folder that you can share with other people.",
+        Set::Help => {
+            "Agents on your other computers can begin sessions here, in folders that are linked. It needs Kinwire’s window open here."
+        }
+        Set::HelpAfter => {
+            "Without work here for this long, and with the processor mostly free, it takes what waits for any computer."
+        }
         Set::Level => {
             "Leads decide how shared work is split, and can take over file locks. One session’s level is set on the overview."
         }
