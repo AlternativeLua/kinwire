@@ -24,6 +24,8 @@ fn everything_is_grey() {
             go(&mut window, &[&format!("click:page-{page}")]);
             assert_eq!(window.colour().unwrap(), 0, "{page}, light {light}");
         }
+        go(&mut window, &["click:page-Overview", "click:graphs"]);
+        assert_eq!(window.colour().unwrap(), 0, "graphs, light {light}");
         go(&mut window, &["click:page-Overview", "click:agent-api@studio"]);
         assert_eq!(window.colour().unwrap(), 0, "a dialog, light {light}");
         for kind in ["Window", "Computers", "Agents"] {
@@ -171,6 +173,22 @@ fn the_context_is_shown_and_its_size_chosen() {
     assert!(!shown(&mut window, "mind-pane"));
     go(&mut window, &["click:context", "click:summarise", "wait:/compact"]);
     assert!(!shown(&mut window, "mind-pane"));
+}
+
+fn graphs_of_computers_are_there_only_when_asked() {
+    let mut window = window();
+    let shown = |window: &mut Preview, id: &str| window.step(&format!("hover:{id}")).is_ok();
+    assert!(!shown(&mut window, "graph-card-studio-0") && shown(&mut window, "busy-studio"));
+    go(&mut window, &["click:graphs"]);
+    for id in ["graph-card-studio-0", "graph-card-studio-1", "graph-card-studio-2", "graph-card-desk-0", "disk-studio"] {
+        assert!(shown(&mut window, id), "{id}");
+    }
+    assert!(!shown(&mut window, "busy-studio"));
+    // The view of one computer has them as well, and turns them off for both.
+    go(&mut window, &["click:this-computer", "click:dialog-graphs"]);
+    assert!(!shown(&mut window, "graph-dialog-studio-0"));
+    go(&mut window, &["click:dialog-graphs", "hover:graph-dialog-studio-0", "click:dialog-graphs", "press:escape"]);
+    assert!(!shown(&mut window, "graph-card-studio-0") && shown(&mut window, "busy-studio"));
 }
 
 fn a_terminal_runs_ends_and_starts_again() {
@@ -932,6 +950,7 @@ fn main() {
         ("sessions_are_settled_renamed_and_deleted", sessions_are_settled_renamed_and_deleted),
         ("a_choice_counts_for_the_next_message", a_choice_counts_for_the_next_message),
         ("the_context_is_shown_and_its_size_chosen", the_context_is_shown_and_its_size_chosen),
+        ("graphs_of_computers_are_there_only_when_asked", graphs_of_computers_are_there_only_when_asked),
         ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),
         ("what_was_begun_is_not_lost", what_was_begun_is_not_lost),
         ("quitting_asks_while_an_agent_works", quitting_asks_while_an_agent_works),

@@ -18,6 +18,7 @@ mod context;
 mod dictate;
 mod env;
 mod github;
+mod graphs;
 mod history;
 mod layers;
 mod letters;
@@ -123,6 +124,7 @@ icon_assets!(
         MessageCircle,
         Gauge,
         Layers,
+        ChartLine,
         SquarePen,
         ListFilter,
         Lock,
@@ -371,7 +373,9 @@ pub struct Shell {
     notices: notices::Notices,
     /// What each computer is made of, and how busy each was lately.
     machines: Vec<(String, crate::wire::Machine)>,
-    busy: std::collections::HashMap<String, std::collections::VecDeque<[f32; 3]>>,
+    busy: std::collections::HashMap<String, std::collections::VecDeque<graphs::Sample>>,
+    /// Which graph the mouse is on, the computer it is of, and the look it is nearest to.
+    graph_at: Option<(gpui_kit::SharedString, String, i64)>,
     measuring: bool,
     /// Counts on with every look at the background program.
     beat: usize,
@@ -438,6 +442,7 @@ impl Shell {
             notices: Default::default(),
             machines: Vec::new(),
             busy: Default::default(),
+            graph_at: None,
             measuring: false,
             beat: 0,
             fields: None,

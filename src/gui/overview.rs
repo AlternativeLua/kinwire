@@ -338,7 +338,7 @@ impl Shell {
             .children(self.battery_sign(&d.device))
             .when(hush > 0, |line| line.child(time(format!("quiet, {hush} min"))));
         let mut lines = vec![here.test_support().into_any_element()];
-        lines.extend(self.machine_line(&d.device).map(|line| line.into_any_element()));
+        lines.extend(self.machine_line(&d.device, cx).map(|line| line.into_any_element()));
         for p in &d.peers {
             let whose = if p.mine { "yours".to_string() } else { p.person.clone() };
             let (sign, word) = computer_state(p);
@@ -355,13 +355,15 @@ impl Shell {
                 .children(self.battery_sign(&p.name))
                 .child(parts::told("speed", time(speed), "How long a message takes there and back"));
             lines.push(line.test_support().into_any_element());
-            lines.extend(self.machine_line(&p.name).map(|line| line.into_any_element()));
+            lines.extend(self.machine_line(&p.name, cx).map(|line| line.into_any_element()));
         }
         if d.peers.is_empty() {
             lines.push(quiet_line("Add another one to work together with its agents"));
         }
         let lines = div().flex().flex_col().pt_1().children(lines);
-        card().child(head(IconName::Network, "Computers", div(), vec![add.into_any_element()])).child(lines)
+        card()
+            .child(head(IconName::Network, "Computers", div(), vec![self.graphs_button("graphs", cx), add.into_any_element()]))
+            .child(lines)
     }
 
     pub(super) fn overview_page(&mut self, cx: &mut Context<Self>) -> AnyElement {

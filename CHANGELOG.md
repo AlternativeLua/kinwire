@@ -18,6 +18,7 @@
 - The settings have a page for what agents can reach: MCP servers, which can be added, removed and signed in to, the connectors of your Claude account, and plugins, which can be found, installed, switched off and removed. Codex has its servers there as well.
 - A browser beside each session, for the agent and for you, with Cmd+B (Ctrl+B on Linux). Claude Code, Codex and Grok Build can open pages in it, read them, click, type, take pictures and look at the console, for example to try what they build. You see all of it live and can use the same page. It is apart from your own browser, has no sign-ins but those you make in it, and can be turned off or emptied in the settings. It needs Chrome, Chromium, Edge or Brave on the computer.
 - See how full the battery of each of your laptops is, whether it charges, and how long it lasts: in the overview, in the sidebar and in the view of a computer.
+- See the use of your computers over the last ten minutes as graphs: processor, graphics and memory. A button on the card “Computers” and in the view of a computer turns them on and off, and pointing at one tells what it was at that moment.
 - Automations begin a session by themselves: on chosen days at a time, every few minutes or hours, once, when a project has new commits, or when an issue is assigned to you on GitHub. Each has its own project, agent and limits, and can work in a worktree or wait until a laptop is plugged in. They run while the window is open, and what was missed runs once when it opens again.
 
 ### Fixes

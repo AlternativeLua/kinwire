@@ -594,8 +594,14 @@ impl Preview {
                 shell.event(Event::Issues(issues()), window, cx);
                 shell.event(Event::Limits(Ok(!empty)), window, cx);
                 if !empty {
-                    for busy in [12.0, 30.0, 55.0, 41.0, 78.0, 23.0] {
-                        shell.measured(machines(busy), cx);
+                    // The last minutes, with a break in them, as when nobody was connected.
+                    let now = crate::wire::now();
+                    for n in (0..90).filter(|n| !(18..50).contains(n)) {
+                        let wave = (n as f32 * 0.37).sin() * 14.0 + (n as f32 * 0.11).sin() * 22.0;
+                        shell.measured_at(now - (100 - n) * 5_500, machines((38.0 + wave).clamp(2.0, 99.0)), cx);
+                    }
+                    for (n, busy) in [12.0, 30.0, 55.0, 41.0, 78.0, 23.0].into_iter().enumerate() {
+                        shell.measured_at(now - (5 - n as i64) * 8_000, machines(busy), cx);
                     }
                 }
                 shell.go(crate::tui::Tab::Overview, window, cx);

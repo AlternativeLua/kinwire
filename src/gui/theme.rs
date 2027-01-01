@@ -80,6 +80,8 @@ pub struct Look {
     pub remote: bool,
     /// Whether agents may use the browser of this window.
     pub browser: bool,
+    /// Whether the use of computers is shown as graphs over time.
+    pub graphs: bool,
     /// What sessions may do here that another computer of the person began.
     pub help_mode: Mode,
     pub tells: Tells,
@@ -95,6 +97,7 @@ impl Default for Look {
             details: true,
             remote: true,
             browser: true,
+            graphs: false,
             help_mode: Mode::default(),
             tells: Tells::default(),
         }
