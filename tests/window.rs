@@ -789,6 +789,26 @@ fn a_project_comes_from_github() {
     has(&mut window, "front: clone into");
 }
 
+fn servers_and_plugins_are_looked_after_in_the_settings() {
+    let mut window = window();
+    go(
+        &mut window,
+        &["press:cmd-,", "click:kind-Plugins", "click:new-server", "type:docs", "click:server-token", "type:very-secret"],
+    );
+    go(&mut window, &["press:enter", "wait:Nothing is changed in a preview"]);
+    has_not(&mut window, "very-secret");
+    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-Plugins", "click:remove-server-docs"]);
+    has(&mut window, "front: remove docs?");
+    // What belongs to the account on claude.ai cannot be removed here.
+    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-Plugins"]);
+    let ids = window.ids().unwrap();
+    assert!(!ids.iter().any(|id| id.starts_with("remove-server-claude.ai")), "{ids:#?}");
+    // What a plugin may do is said before it is there.
+    go(&mut window, &["type:find install", "click:new-plugin", "type:style", "click:offer-formatter@official"]);
+    has(&mut window, "front: new plugin Some(\"formatter@official\")");
+    go(&mut window, &["click:install", "wait:Nothing is changed in a preview"]);
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -846,6 +866,7 @@ fn main() {
         ("a_key_is_asked_for_and_never_shown", a_key_is_asked_for_and_never_shown),
         ("a_pull_request_is_shown_and_handed_to_the_agent", a_pull_request_is_shown_and_handed_to_the_agent),
         ("a_project_comes_from_github", a_project_comes_from_github),
+        ("servers_and_plugins_are_looked_after_in_the_settings", servers_and_plugins_are_looked_after_in_the_settings),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let mut failed = 0;

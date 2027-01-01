@@ -13,6 +13,7 @@
 - See how many tokens each message and session used, and with an API key what that costs.
 - The pull request of a session stands beside its name, with its checks and the open review comments. One button each writes what failed, or what was said, into your message for the agent.
 - Sign in to GitHub from the settings, and get one of your repositories as a new project.
+- The settings have a page for what agents can reach: MCP servers, which can be added, removed and signed in to, the connectors of your Claude account, and plugins, which can be found, installed, switched off and removed. Codex has its servers there as well.
 
 ### Fixes
 - Files that were dropped right after typing were ignored.

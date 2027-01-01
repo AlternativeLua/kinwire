@@ -154,6 +154,20 @@ impl Shell {
                 let body = vec![self.clone_dialog(cloning, cx).into_any_element()];
                 Card { title: "Get a repository from GitHub".into(), body, wide: 560.0 }
             }
+            Some(Front::Server(new)) => {
+                let body = vec![self.server_dialog(new, cx).into_any_element()];
+                Card { title: "Add an MCP server".into(), body, wide: 480.0 }
+            }
+            Some(Front::Plugin(new)) => {
+                let body = vec![self.plugin_dialog(new, cx).into_any_element()];
+                Card { title: "Find a plugin".into(), body, wide: 560.0 }
+            }
+            Some(Front::Drop(gone)) => {
+                let (title, text, gone) = (format!("Remove {}?", gone.name()), self.drop_words(gone), gone.clone());
+                let yes = parts::primary_button("drop-it", "Remove").icon(IconName::Trash);
+                let yes = yes.on_click(cx.listener(move |this, _, window, cx| this.drop_tool(&gone, window, cx)));
+                self.sure(&title, &text, yes, cx)
+            }
             Some(Front::Key(adding)) => {
                 let body = vec![self.key_dialog(adding, cx).into_any_element()];
                 Card { title: "Add an API key".into(), body, wide: 480.0 }

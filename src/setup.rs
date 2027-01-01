@@ -50,7 +50,7 @@ pub fn steps(login: &Login) -> Vec<String> {
 }
 
 /// Its program, for the account that is meant.
-fn command(login: &Login) -> Result<Command> {
+pub fn command(login: &Login) -> Result<Command> {
     let path = login.provider.path().with_context(|| login.provider.missing())?;
     let mut command = Command::new(path);
     if !login.account.is_empty() {

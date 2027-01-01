@@ -840,7 +840,9 @@ mod tests {
         let turn = |talk: &mut Talk, news: Vec<News>| {
             talk.say(&"Go".into());
             talk.heard(News::Session("s".into()));
-            news.into_iter().for_each(|n| drop(talk.heard(n)));
+            for n in news {
+                talk.heard(n);
+            }
             talk.heard(News::Ended { problem: None });
             match talk.thread.items.last() {
                 Some(Item::End { spent, .. }) => (spent.input, spent.dollars),

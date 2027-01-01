@@ -559,6 +559,7 @@ impl Preview {
             ..Pull::default()
         };
         chats.pulls.insert(game.clone(), pull.into());
+        chats.tools = crate::gui::tools::Tools::sample();
         chats.github = Some(crate::gui::github::Signed::Out);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),

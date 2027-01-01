@@ -49,6 +49,7 @@ const COMPUTERS: &str = "Computers";
 const ENVIRONMENTS: &str = "Environments";
 pub const AGENTS: &str = "Agents";
 pub const ACCOUNTS: &str = "Accounts";
+pub const PLUGINS: &str = "Plugins";
 const NOTIFICATIONS: &str = "Notifications";
 
 /// The kind a setting belongs to. The overview in the terminal has them all below each other.
@@ -457,6 +458,9 @@ impl Shell {
         }
         let hub = self.github_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
         kinds.push(("GitHub", IconName::GitPullRequest, hub));
+        let tools = self.tool_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+        let at = kinds.iter().position(|(name, ..)| *name == AGENTS).map_or(kinds.len(), |at| at + 1);
+        kinds.insert(at, (PLUGINS, IconName::Plug, tools));
         let tells = self.tell_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
         kinds.insert(1, (NOTIFICATIONS, IconName::Bell, tells));
         kinds
@@ -476,6 +480,9 @@ impl Shell {
                         (sheet.kind, sheet.room) = (name, None);
                         sheet.scroll.set_offset(point(px(0.0), px(0.0)));
                         sheet.search.clone().update(cx, |search, cx| search.set_value("", window, cx));
+                    }
+                    if name == PLUGINS {
+                        this.look_at_tools(window, cx);
                     }
                     cx.notify();
                 });

@@ -44,6 +44,7 @@ mod talk;
 mod team;
 mod terminal;
 mod theme;
+mod tools;
 
 use crate::home::Home;
 use crate::ipc::{self, Request};
@@ -146,6 +147,8 @@ icon_assets!(
         GitPullRequest,
         FolderGit2,
         CircleUserRound,
+        Plug,
+        Puzzle,
         Laptop,
         ListTodo,
         Mail,
@@ -302,6 +305,9 @@ enum Front {
     Name(String, Entity<InputState>),
     Key(api::Adding),
     Clone(github::Cloning),
+    Server(tools::NewServer),
+    Plugin(tools::NewPlugin),
+    Drop(tools::Gone),
     Team(team::Setup),
     /// Whether this agent may be set up, and what that means.
     SetUp(crate::providers::Login, Vec<String>),
@@ -1082,6 +1088,9 @@ impl Shell {
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Key(adding)) => adding.state(),
             Some(Front::Clone(cloning)) => cloning.state(),
+            Some(Front::Server(new)) => new.state(),
+            Some(Front::Plugin(new)) => new.state(),
+            Some(Front::Drop(gone)) => format!("remove {}?", gone.name()),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),

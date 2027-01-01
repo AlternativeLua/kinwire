@@ -277,6 +277,8 @@ pub struct Chats {
     pub pulls: HashMap<PathBuf, super::github::Known>,
     /// Who is signed in to GitHub, once that was asked.
     pub github: Option<super::github::Signed>,
+    /// The servers and plugins of one login.
+    pub tools: super::tools::Tools,
     /// Conversations whose terminal is open, and the terminals there are.
     pub drawers: HashSet<String>,
     pub shells: HashMap<String, (Entity<Terminal>, Subscription)>,
@@ -331,6 +333,7 @@ impl Chats {
             shows_pull: false,
             pulls: HashMap::new(),
             github: None,
+            tools: Default::default(),
             drawers: HashSet::new(),
             shells: HashMap::new(),
             asked_models: HashSet::new(),
