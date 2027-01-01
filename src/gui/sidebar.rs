@@ -3,6 +3,7 @@
 use super::chat::Chats;
 use super::chat_view::talk_menu;
 use super::env::Env;
+use super::menu::{PopupMenuItem, with_menu};
 use super::parts::{self, Mark, Tipped as _};
 use super::start::short;
 use super::talk::Talk;
@@ -14,15 +15,8 @@ use crate::providers;
 use crate::tui::{Row, Tab, view};
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    assets::IconName,
-    component::{
-        StyledExt as _,
-        menu::{ContextMenuExt as _, PopupMenuItem},
-    },
-    div,
-    prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, assets::IconName, component::StyledExt as _, div,
+    prelude::FluentBuilder as _, px,
 };
 
 /// Whether something in the sidebar is what the person is in, or open beside it.
@@ -81,7 +75,8 @@ impl Shell {
         let (to, about, this) = (id.clone(), id.clone(), cx.weak_entity());
         let (settled, has_session, remote) = (t.settled, t.session.is_some(), talk.remote.clone());
         let news = t.news || !talk.asks.is_empty();
-        line(id.clone(), self.opened(&Place::Talk(id)), parts::agent_icon(icon), t.title.clone())
+        let whose = format!("talk-{id}");
+        let row = line(id.clone(), self.opened(&Place::Talk(id)), parts::agent_icon(icon), t.title.clone())
             .when(news, |row| row.font_medium())
             .child(right)
             .tipped(whole)
@@ -89,8 +84,8 @@ impl Shell {
                 true => this.open_beside(&to, window, cx),
                 false => this.go_to_talk(&to, window, cx),
             }))
-            .test_support()
-            .context_menu(move |menu, _, _| talk_menu(menu, &about, settled, has_session, remote.clone(), &this))
+            .test_support();
+        with_menu(whose, row, move |menu, _, _| talk_menu(menu, &about, settled, has_session, remote.clone(), &this))
             .into_any_element()
     }
 
@@ -133,7 +128,7 @@ impl Shell {
         let person = format!("human@{}", p.name);
         let new = self.unread(&person) > 0;
         let icon = super::layers::small_icon(if p.mine { IconName::Laptop } else { IconName::UserRound });
-        let whose = if p.mine { "Your computer".into() } else { format!("The computer of {}", p.person) };
+        let owner = if p.mine { "Your computer".into() } else { format!("The computer of {}", p.person) };
         let place = Place::Agent(person.clone());
         let (row, name, mine, this) = (Row::Computer(p.name.clone()), p.name.clone(), p.mine, cx.weak_entity());
         let label = if p.mine { p.name.clone() } else { format!("{}, {}", p.name, p.person) };
@@ -147,30 +142,47 @@ impl Shell {
                 }),
             )
         };
-        line(group.clone(), self.opened(&place), icon, label)
+        let whose = group.clone();
+        let row = line(group.clone(), self.opened(&place), icon, label)
             .group(group.clone())
             .when(new, |row| row.font_medium())
             .child(div().flex_none().invisible().group_hover(group, |b| b.visible()).child(rename))
             .child(if new { unread() } else { parts::mark(sign) })
-            .tipped(format!("{whose}\n{}", super::pages::sentence(&word)))
+            .tipped(format!("{owner}\n{}{}", super::pages::sentence(&word), self.machine_words(&p.name)))
             // Somebody else’s has a person to write to, and one’s own has only what can be set.
             .on_click(cx.listener(move |this, _, window, cx| match mine {
                 true => this.open_row(row.clone(), window, cx),
                 false => this.go_to_agent(&person, window, cx),
             }))
+            .test_support();
+        with_menu(whose, row, move |menu, _, _| {
+            let item = |label: &'static str, icon: IconName, renames: bool| {
+                let (this, name) = (this.clone(), name.clone());
+                PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| match renames {
+                        true => this.rename_computer(Some(&name), window, cx),
+                        false => this.open_row(Row::Computer(name.clone()), window, cx),
+                    });
+                })
+            };
+            menu.item(item("Rename…", IconName::Pencil, true)).item(item("More…", IconName::Ellipsis, false))
+        })
+        .into_any_element()
+    }
+
+    /// A task that no session stands for yet.
+    fn job_side_line(&self, job: &crate::jobs::JobView, cx: &mut Context<Self>) -> AnyElement {
+        let (id, title) = (job.id.clone(), super::talk::title_of(&job.text));
+        let icon = super::layers::small_icon(IconName::HandHelping);
+        let (sign, about) = match job.state.as_str() {
+            "waits" => (Mark::Waits, if job.to.is_empty() { "Waits for an idle computer" } else { "Not begun there yet" }),
+            _ => (Mark::Works, "Begins there"),
+        };
+        line(format!("side-job-{id}"), Open::No, icon, title.clone())
+            .child(parts::mark(sign))
+            .tipped(format!("{title}\n{about}"))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_job(&id, window, cx)))
             .test_support()
-            .context_menu(move |menu, _, _| {
-                let item = |label: &'static str, icon: IconName, renames: bool| {
-                    let (this, name) = (this.clone(), name.clone());
-                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| match renames {
-                            true => this.rename_computer(Some(&name), window, cx),
-                            false => this.open_row(Row::Computer(name.clone()), window, cx),
-                        });
-                    })
-                };
-                menu.item(item("Rename…", IconName::Pencil, true)).item(item("More…", IconName::Ellipsis, false))
-            })
             .into_any_element()
     }
 
@@ -190,6 +202,13 @@ impl Shell {
                 },
             ))
         });
+        let gear = env.room.clone().filter(|_| env.folder.is_some()).map(|room| {
+            let button = parts::icon_button(format!("set-room-{room}"), IconName::Settings, "Settings of this environment");
+            button.on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_room(&room, window, cx);
+            }))
+        });
         // What goes on inside is only said where it cannot be seen.
         let sign = match (open, standing.waits, standing.works) {
             (true, ..) | (_, 0, 0) => None,
@@ -205,11 +224,17 @@ impl Shell {
             .min_h(px(30.0))
             .child(parts::lead(parts::chevron("sign", open)))
             .child(div().flex_1().min_w_0().truncate().font_medium().child(env.name.clone()))
-            .children(new.map(|new| div().flex_none().invisible().group_hover(group, |b| b.visible()).child(new)))
+            .children(
+                gear.into_iter()
+                    .chain(new)
+                    .map(|b| div().flex_none().invisible().group_hover(group.clone(), |b| b.visible()).child(b)),
+            )
             .children(sign.map(parts::mark))
             .tipped(about)
             .on_click(cx.listener(move |this, _, _, cx| this.fold(&fold, cx)))
             .test_support();
+        let (of, this) = (env.clone(), cx.weak_entity());
+        let head = with_menu(format!("head-{key}"), head, move |menu, _, _| Self::env_menu(menu, &of, &this));
         let mut lines = vec![head.into_any_element()];
         if !open {
             return lines;
@@ -230,8 +255,15 @@ impl Shell {
             for a in agents.iter().filter(|a| a.address.ends_with(&at(&d.device))) {
                 lines.push(come(a.address.clone(), lines.len(), false, self.agent_line(a, cx)));
             }
+            let jobs = env.room.as_ref().map(|room| self.open_jobs(room)).unwrap_or_default();
+            for job in jobs.iter().filter(|j| j.to.is_empty()) {
+                lines.push(come(job.id.clone(), lines.len(), false, self.job_side_line(job, cx)));
+            }
             for p in self.computers_in(d, env) {
                 lines.push(come(p.name.clone(), lines.len(), false, self.computer_line(env, p, cx)));
+                for job in jobs.iter().filter(|j| j.to == p.name) {
+                    lines.push(come(job.id.clone(), lines.len(), true, self.job_side_line(job, cx)));
+                }
                 for a in agents.iter().filter(|a| a.address.ends_with(&at(&p.name))) {
                     lines.push(come(a.address.clone(), lines.len(), true, self.agent_line(a, cx)));
                 }
@@ -336,7 +368,16 @@ impl Shell {
             .flex_col()
             .w(px(parts::SIDEBAR))
             .h_full()
-            .child(parts::drags_window(div()).flex_none().h(px(parts::HEADER)))
+            .child(
+                parts::drags_window(div())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .h(px(parts::HEADER))
+                    .pr(px(SIDE_EDGE))
+                    .child(div().occlude().child(self.bell(cx))),
+            )
             .child(div().flex_none().px(px(SIDE_EDGE)).pb_2().child(find).child(new).children(self.callers(cx)))
             .child(
                 div()

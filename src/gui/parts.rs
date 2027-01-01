@@ -243,6 +243,17 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
     div().flex().flex_none().items_center().min_h(px(34.0)).font_medium().child(text.into())
 }
 
+/// A button whose words are its children.
+pub fn quiet(button: Button) -> Button {
+    button.ghost().small()
+}
+
+/// Points down, and up while what belongs to it is open above.
+pub fn turned_chevron(id: impl Into<ElementId>, open: bool) -> impl IntoElement {
+    let icon = Icon::new(IconName::ChevronDown).size(px(14.0)).text_color(theme::muted());
+    motion::follow(icon, id, if open { 1.0 } else { 0.0 }, None, |icon, t| icon.rotate(radians(t * 2.0 * FRAC_PI_2)))
+}
+
 /// Points to the right, and down once what belongs to it is shown.
 pub fn chevron(id: impl Into<ElementId>, open: bool) -> impl IntoElement {
     let icon = Icon::new(IconName::ChevronRight).size(px(14.0)).text_color(theme::muted());

@@ -2,6 +2,7 @@
 
 use super::chat::{LOOKED, Row, looked_at};
 use super::layers::small_icon;
+use super::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use super::parts::{self, Mark, Tipped as _};
 use super::start::{converses, name_of, short};
 use super::talk::{Change, Item, Mode, Question, Reply, State, Step, Talk, Wants, Words};
@@ -15,12 +16,10 @@ use gpui_kit::{
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
-    base::Side,
     component::{
         Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         input::Textarea,
-        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         text::TextView,
     },
     div, img, list,
@@ -162,7 +161,7 @@ impl Shell {
                     this.chats.shown.list.scroll_to_end();
                     cx.notify();
                 }));
-            let round = div().rounded_full().bg(theme::floating()).border_1().border_color(theme::rim()).shadow(theme::shadow());
+            let round = div().rounded_full().bg(theme::floating()).shadow(theme::shadow());
             let round = motion::come(round.child(down), "newest-comes", 0);
             div().absolute().bottom_2().left_0().right_0().flex().justify_center().child(round)
         });
@@ -585,8 +584,7 @@ impl Shell {
 
         let talks_here = to.is_some() || login.as_ref().is_some_and(converses);
         let mode = self.mode_menu(options.mode, login.as_ref(), cx);
-        let model =
-            login.as_ref().filter(|l| to.is_none() && talks_here && !l.provider.is_local()).map(|l| self.model_menu(l, cx));
+        let model = to.is_none().then(|| self.model_button(cx));
         let ready = match new {
             true => self.chats.draft.folder.is_some() && !self.chats.draft.making && (!empty || !talks_here),
             false => !empty,
@@ -617,7 +615,14 @@ impl Shell {
             let about = format!("{} of {} tokens in mind", view::short(used), view::short(size));
             parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tipped(about)
         });
-        let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add).child(mode)).child(div().flex_1());
+        let speak = (super::dictate::THERE && talks_here).then(|| {
+            parts::icon_button("dictate", IconName::Mic, "Dictate")
+                .on_click(cx.listener(|this, _, window, cx| this.dictate(window, cx)))
+        });
+        let lead = if to.is_none() && talks_here { self.lead_menu(cx) } else { None };
+        let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add));
+        let bar =
+            bar.children(speak).when(talks_here && to.is_none(), |bar| bar.child(mode)).children(lead).child(div().flex_1());
         let bar = bar.children(context).children(model).child(press);
         let area = self.chats.composer.as_ref().map(|c| {
             let this = cx.weak_entity();
@@ -685,9 +690,9 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.take_offer(Some(n), window, cx)))
                 .test_support()
         });
-        let card = div().id("offered").flex().flex_col().p_1().mb_2().rounded(px(12.0)).bg(theme::floating()).border_1();
+        let card = div().id("offered").flex().flex_col().p_1().mb_2().rounded(px(12.0)).bg(theme::floating());
         let card = card.max_h(px(264.0)).overflow_y_scroll().track_scroll(&self.chats.offered);
-        let card = card.border_color(theme::line()).shadow(theme::shadow()).children(rows);
+        let card = card.shadow(theme::shadow()).children(rows);
         Some(motion::come(card, "offers", 0).into_any_element())
     }
 
@@ -700,7 +705,7 @@ impl Shell {
             .dropdown_menu(move |menu, _, _| {
                 // The others can neither plan nor judge by themselves.
                 let modes = Mode::ALL.into_iter().filter(|m| claude || !matches!(m, Mode::Auto | Mode::Plan));
-                modes.fold(menu.check_side(Side::Right), |menu, mode| {
+                modes.fold(menu, |menu, mode| {
                     let this = this.clone();
                     let label = format!("{}: {}", mode.name(), mode.about());
                     menu.item(PopupMenuItem::new(label).icon(signs::of_mode(mode)).checked(mode == now).on_click(
@@ -713,58 +718,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn model_menu(&self, login: &Login, cx: &mut Context<Self>) -> AnyElement {
-        let options = self.open_talk().map_or(&self.chats.draft.options, |t| &t.thread.options).clone();
-        let models = self.chats.models.get(&login.key()).cloned().unwrap_or_default();
-        let model = models.iter().find(|m| m.id == options.model);
-        let name = model.map_or_else(
-            || if options.model.is_empty() { "Usual model".to_string() } else { options.model.clone() },
-            |m| m.name.trim_end_matches(" (usual)").to_string(),
-        );
-        let efforts = model.map(|m| m.efforts.clone()).unwrap_or_default();
-        let sign = signs::of_model(&format!("{name} {}", options.model));
-        let label = if options.effort.is_empty() { name } else { format!("{name}  {}", effort_name(&options.effort)) };
-        let this = cx.weak_entity();
-        parts::text_button("model", label)
-            .icon(sign)
-            .dropdown_caret(true)
-            .tooltip("Model and effort")
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.check_side(Side::Right);
-                if models.is_empty() {
-                    menu = menu.item(PopupMenuItem::new("Asking which models there are…").disabled(true));
-                }
-                for model in &models {
-                    let (this, id, efforts) = (this.clone(), model.id.clone(), model.efforts.clone());
-                    let item = PopupMenuItem::new(model.name.clone()).checked(model.id == options.model);
-                    let item = item.icon(signs::of_model(&format!("{} {}", model.name, model.id)));
-                    menu = menu.item(item.on_click(move |_, _, cx| {
-                        let change = |o: &mut super::talk::Options| {
-                            o.model = id.clone();
-                            if !efforts.contains(&o.effort) {
-                                o.effort.clear();
-                            }
-                        };
-                        let _ = this.update(cx, |this, cx| this.choose_options(change, cx));
-                    }));
-                }
-                if !efforts.is_empty() {
-                    menu = menu.separator();
-                }
-                let all = std::iter::once(String::new()).chain(efforts.iter().cloned()).filter(|_| !efforts.is_empty());
-                for effort in all {
-                    let this = this.clone();
-                    let item = PopupMenuItem::new(effort_name(&effort)).checked(effort == options.effort);
-                    let item = item.icon(signs::of_effort(&effort));
-                    menu = menu.item(item.on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |this, cx| this.choose_options(|o| o.effort = effort.clone(), cx));
-                    }));
-                }
-                menu.scrollable(true).max_h(px(420.0))
-            })
-            .into_any_element()
-    }
-
     /// The page for the next conversation: only the place to write, and below it where and with whom.
     pub(super) fn new_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let draft = &self.chats.draft;
@@ -772,16 +725,16 @@ impl Shell {
         let private = place.is_some_and(|f| self.room_of(f).is_none());
         let branch = place.and_then(|f| self.chats.branches.get(f)).cloned();
         let where_to = div().flex().flex_wrap().items_center().gap_1().pt_2().pl_2();
-        let where_to = where_to.child(self.project_menu(cx)).child(self.agent_menu(cx));
+        let where_to = where_to.child(self.project_menu(cx));
         let where_to = where_to.when_some(branch, |row, branch| row.child(self.checkout_menu(branch, cx)));
         let head = match place {
             Some(folder) => format!("What should happen in {}?", self.project_of(folder)),
             None => "Choose a project first".into(),
         };
         let note = match (self.chats.draft.making, private) {
-            (true, _) => Some("Making its worktree…"),
-            (_, true) => Some("This folder is in no room, so only your own computers can reach the session."),
-            _ => None,
+            (true, _) => Some("Making its worktree…".to_string()),
+            (_, true) => Some("This folder is in no room, so only your own computers can reach the session.".into()),
+            _ => self.lead_note(),
         };
         let logo = div().flex().justify_center().pb_5().child(Icon::default().path(super::LOGO).size(px(44.0)));
         let title = div().text_size(px(22.0)).line_height(px(30.0)).font_medium().text_center().pb_6().child(head);
@@ -812,7 +765,6 @@ impl Shell {
         let button = parts::text_button("project", label).icon(IconName::Folder).dropdown_caret(true).tooltip(about);
         button
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.check_side(Side::Right);
                 for (name, path) in &rooms {
                     let (this, path) = (this.clone(), path.clone());
                     let item = PopupMenuItem::new(format!("{name}  {}", short(&path)))
@@ -831,42 +783,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn agent_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.weak_entity();
-        let (own, with) = (self.login_of(self.chats.draft.folder.as_deref()), self.chats.draft.login.clone());
-        let logins = self.chats.logins.clone();
-        let label = with.as_ref().unwrap_or(&own).label();
-        let button = parts::text_button("agent", label).dropdown_caret(true).tooltip("Which agent and account");
-        button
-            .dropdown_menu(move |menu, _, _| {
-                let choose = |login: Option<Login>| {
-                    let this = this.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let _ = this.update(cx, |this, cx| {
-                            // Another agent has other models.
-                            if this.draft_login().key() != login.as_ref().map(Login::key).unwrap_or_default() {
-                                (this.chats.draft.options.model, this.chats.draft.options.effort) = Default::default();
-                            }
-                            this.chats.draft.login = login.clone();
-                            this.ask_models(cx);
-                            cx.notify();
-                        });
-                    }
-                };
-                let usual = PopupMenuItem::new(format!("{} (as the project says)", own.label()));
-                let mut menu = menu.item(usual.checked(with.is_none()).on_click(choose(None))).separator();
-                if logins.is_none() {
-                    menu = menu.item(PopupMenuItem::new("Looking for agents…").disabled(true));
-                }
-                for login in logins.iter().flatten() {
-                    let item = PopupMenuItem::new(login.label()).checked(with.as_ref() == Some(login));
-                    menu = menu.item(item.on_click(choose(Some(login.clone()))));
-                }
-                menu.scrollable(true).max_h(px(360.0))
-            })
-            .into_any_element()
-    }
-
     fn checkout_menu(&self, branch: String, cx: &mut Context<Self>) -> AnyElement {
         let (this, own) = (cx.weak_entity(), self.chats.draft.worktree);
         let label = if own { "New worktree".to_string() } else { branch.clone() };
@@ -876,7 +792,7 @@ impl Shell {
             .dropdown_menu(move |menu, _, _| {
                 let itself = (false, IconName::Folder, format!("The project itself, on {branch}"));
                 [itself, (true, IconName::GitBranch, format!("New worktree, from {branch}"))].into_iter().fold(
-                    menu.check_side(Side::Right),
+                    menu,
                     |menu, (to, icon, label)| {
                         let this = this.clone();
                         menu.item(PopupMenuItem::new(label).icon(icon).checked(to == own).on_click(move |_, _, cx| {

@@ -63,6 +63,10 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub efforts: Vec<String>,
+    /// Which one it stands for, where the agent says so.
+    pub real: String,
+    /// It is only still there for whoever wants it.
+    pub old: bool,
 }
 
 /// Something an agent does when a message begins with its name, such as `/compact`.
@@ -329,6 +333,18 @@ pub struct Worktree {
     pub branch: String,
 }
 
+/// Which computers work on a conversation, as the person wants it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Team {
+    /// The one that leads, or nothing for this one.
+    pub lead: String,
+    /// What the others do. Without words, the lead decides.
+    pub parts: std::collections::BTreeMap<String, String>,
+    /// Computers that are idle join by themselves.
+    pub idle: bool,
+}
+
 /// What is kept of a conversation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -349,6 +365,11 @@ pub struct Thread {
     pub draft: Words,
     /// Tokens the agent has in mind, and how many fit.
     pub context: Option<(u64, u64)>,
+    pub team: Team,
+    /// What the agent was told of that last.
+    pub told: Team,
+    /// The task of another computer that it was begun for, until that is done.
+    pub job: Option<String>,
     pub items: Vec<Item>,
 }
 
@@ -391,6 +412,9 @@ pub struct Talk {
     pub run: u64,
     /// Held by the program that runs, so that the next one waits for its end.
     pub one_at_a_time: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Computers that joined because they were idle, and whether its agent was made a lead.
+    pub joined: std::collections::HashSet<String>,
+    pub leads: bool,
 }
 
 impl Talk {

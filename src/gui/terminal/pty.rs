@@ -142,7 +142,9 @@ impl Pty {
         for (name, value) in [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Kinwire")] {
             command.env(name, value);
         }
-        if let Some(path) = &launch.path {
+        let path = launch.path.as_ref().map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+        let own = std::env::current_exe().ok();
+        if let Some(path) = crate::gui::chat::with_own(path.unwrap_or_default(), own.as_deref()) {
             command.env("PATH", path);
         }
         // Opened from the desktop there is no language, and programs then avoid UTF-8.

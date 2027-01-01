@@ -103,6 +103,15 @@ impl Shell {
                 let foot = div().flex().justify_end().pt_6().child(done).into_any_element();
                 Card { title: "Rename".into(), body: vec![field, foot], wide: 420.0 }
             }
+            Some(Front::Team(setup)) => Card {
+                title: "Who works on this".into(),
+                body: vec![self.setup_dialog(setup, cx).into_any_element()],
+                wide: 560.0,
+            },
+            Some(Front::Job(id)) => {
+                let (title, body) = self.job_dialog(id, cx);
+                Card { title, body: vec![body.into_any_element()], wide: 560.0 }
+            }
             Some(Front::Quit) => {
                 let running = self.running();
                 let title = match running {
@@ -146,8 +155,6 @@ impl Shell {
             .max_h(high * 0.82)
             .rounded(px(14.0))
             .bg(theme::pane())
-            .border_1()
-            .border_color(theme::rim())
             .shadow(theme::shadow())
             .map(|panel| match matches!(self.front, Some(Front::Search(_))) {
                 // Only its field and what it finds, up to the edges.

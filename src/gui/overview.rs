@@ -240,6 +240,11 @@ impl Shell {
         lines
     }
 
+    /// What computers do for each other here, and what they did lately.
+    fn task_entries(&self, d: &Overview, room: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        d.jobs.iter().filter(|j| j.room == room).take(8).map(|j| self.job_line(j, cx)).collect()
+    }
+
     fn lock_entries(&self, d: &Overview, room: &str, order: &mut Vec<Row>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let locks = d.locks.iter().filter(|l| l.room == room);
         let lines = locks.map(|l| {
@@ -286,6 +291,7 @@ impl Shell {
         if let Some(room) = &env.room {
             let more = [
                 ("Issues", self.issue_entries(room, env, order, cx)),
+                ("Tasks", self.task_entries(d, room, cx)),
                 ("Tests", self.test_entries(d, room, order, cx)),
                 ("Locked", self.lock_entries(d, room, order, cx)),
             ];
@@ -328,6 +334,7 @@ impl Shell {
             .child(parts::muted("this computer").flex_1())
             .when(hush > 0, |line| line.child(time(format!("quiet, {hush} min"))));
         let mut lines = vec![here.into_any_element()];
+        lines.extend(self.machine_line(&d.device).map(|line| line.into_any_element()));
         for p in &d.peers {
             let whose = if p.mine { "yours".to_string() } else { p.person.clone() };
             let (sign, word) = computer_state(p);
@@ -343,6 +350,7 @@ impl Shell {
                 .child(parts::state(sign, word).flex_1())
                 .child(parts::told("speed", time(speed), "How long a message takes there and back"));
             lines.push(line.test_support().into_any_element());
+            lines.extend(self.machine_line(&p.name).map(|line| line.into_any_element()));
         }
         if d.peers.is_empty() {
             lines.push(quiet_line("Add another one to work together with its agents"));

@@ -79,6 +79,8 @@
 <tr><td><code>lock-scope</code></td><td><code>project</code> or <code>branch</code></td></tr>
 <tr><td><code>level</code></td><td><code>lead</code>, <code>member</code> or <code>helper</code>. What new sessions start as</td></tr>
 <tr><td><code>receipts</code></td><td><code>on</code> or <code>off</code>. Whether others see that you read something</td></tr>
+<tr><td><code>help</code></td><td><code>off</code>, <code>asked</code> or <code>idle</code>. Whether your other computers can begin sessions here: never, when this one is chosen, or also by itself when it is idle. Off until you turn it on. Kinwire’s window has to be open here</td></tr>
+<tr><td><code>help-after</code></td><td>1 to 720. Minutes without work until this computer counts as idle. Usually 10</td></tr>
 <tr><td><code>keep-days</code></td><td>1 to 365. Usually 30</td></tr>
 <tr><td><code>account</code></td><td>The agent and account of one room, such as <code>work</code>, <code>codex</code>, <code>grok/work</code> or <code>ollama/qwen3:8b</code>. See <a href="./#agents">all of them</a>. Only with <code>--room</code>. Then open the project with <code>kinwire open</code></td></tr>
 <tr><td><code>account-switch</code></td><td><code>off</code>, <code>hit</code>, <code>near</code>, or 1 to 100. Off until you turn it on. Then <code>kinwire open</code> can use another account when a Claude limit is reached. Also with <code>--room</code>. Needs <code>plan-limits</code> on</td></tr>

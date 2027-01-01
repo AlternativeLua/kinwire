@@ -1,5 +1,6 @@
 //! What happens with conversations: starting them, sending, answering, and going on with one from yesterday.
 
+use super::notices;
 use super::parts::Mark;
 use super::start::{arguments, converses};
 use super::suggest::{Suggest, suggest};
@@ -20,7 +21,7 @@ use crate::providers::{self, Kind, Login};
 use crate::{guard, launch, wire};
 use gpui_kit::{
     AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, Focusable as _, FollowMode, ImageFormat, ListAlignment,
-    ListState, PathPromptOptions, Subscription, SystemNotification, Window,
+    ListState, PathPromptOptions, Subscription, Window,
     component::input::{InputEvent, InputState, TextareaState},
     px,
 };
@@ -72,6 +73,7 @@ pub struct Draft {
     pub options: Options,
     pub worktree: bool,
     pub words: Words,
+    pub team: super::talk::Team,
     /// Its worktree is being made.
     pub making: bool,
 }
@@ -247,6 +249,9 @@ pub struct Chats {
     pub files: HashMap<PathBuf, Arc<Vec<String>>>,
     pub suggest: Option<Suggest>,
     pub offered: gpui_kit::ScrollHandle,
+    /// The menu for the model, and where the press was that closed it.
+    pub picker: Option<super::picker::Picker>,
+    pub picked: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// Messages to other agents that were begun, by whom they are for.
     pub notes: HashMap<String, Words>,
     /// What is not committed, by where it was looked at.
@@ -268,6 +273,8 @@ pub struct Chats {
     pub folded: BTreeSet<String>,
     /// Sessions that other programs began, once they were looked for.
     pub past: Option<Vec<super::talk::past::Past>>,
+    /// What was chosen for single rooms.
+    pub rooms: HashMap<String, super::rooms::Kept>,
 }
 
 impl Chats {
@@ -280,6 +287,7 @@ impl Chats {
         }
         let draft = Draft { folder: last.folder, options, worktree: last.worktree, ..Draft::default() };
         let talks = store.all().into_iter().map(Talk::kept).collect();
+        let rooms = store.rooms();
         Self {
             engine,
             store,
@@ -290,6 +298,8 @@ impl Chats {
             files: HashMap::new(),
             suggest: None,
             offered: gpui_kit::ScrollHandle::new(),
+            picker: None,
+            picked: None,
             notes: HashMap::new(),
             uncommitted: HashMap::new(),
             all_changes: false,
@@ -303,6 +313,7 @@ impl Chats {
             changes: false,
             folded: last.folded,
             past: None,
+            rooms,
         }
     }
 
@@ -390,6 +401,10 @@ impl Shell {
         let asked = talk.asks.len();
         let keep = matches!(news, News::Session(_) | News::Login(_) | News::Closed { .. });
         let ended = talk.heard(news);
+        let (begun, asks) = (keep && talk.runs(), talk.asks.len() > asked);
+        if ended || begun || asks {
+            self.report_job(id, ended, asks);
+        }
         self.notify_away(id, ended, asked, cx);
         let Some(talk) = self.chats.talk_mut(id) else { return };
         if looks {
@@ -415,21 +430,32 @@ impl Shell {
     }
 
     /// Tells the person through the system, if they are in another program, that a session needs them or is done.
-    fn notify_away(&self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
+    fn notify_away(&mut self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
         let Some(talk) = self.chats.talk(id) else { return };
         let asks = talk.asks.len() > asked;
-        if !(asks || ended && talk.queue.is_empty()) || cx.active_window().is_some() {
+        if !(asks || ended && talk.queue.is_empty()) {
             return;
         }
         let body = match talk.asks.last().filter(|_| asks) {
             Some(ask) => format!("{} {}", ask.title, ask.detail.lines().next().unwrap_or_default()),
             None => Chats::state(talk).map_or("Done", |(_, word)| word).to_string(),
         };
-        cx.show_system_notification(SystemNotification {
-            tag: id.to_string().into(),
-            title: talk.thread.title.clone().into(),
-            body: body.trim().to_string().into(),
-            actions: Vec::new(),
+        let bad = !asks && matches!(Chats::state(talk), Some((Mark::Bad, _)));
+        let (title, kind) = (talk.thread.title.clone(), if asks { notices::Kind::Needs } else { notices::Kind::Done });
+        self.tell_person_of(kind, &title, body.trim(), Some(Place::Talk(id.into())), bad, cx);
+    }
+
+    pub(super) fn dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_back(window, cx);
+        // Where it writes has to be there before the system asks for it.
+        cx.defer_in(window, |this, _, cx| {
+            if !super::dictate::begin() {
+                this.say(
+                    false,
+                    "The system did not begin to listen. Turn on Dictation in the system settings, under Keyboard".into(),
+                );
+                cx.notify();
+            }
         });
     }
 
@@ -683,6 +709,7 @@ impl Shell {
         self.brain.layers.clear();
         self.turn_to(&Place::New);
         self.place = Place::New;
+        self.take_team();
         self.write_here(window, cx);
         self.look_at_branches(cx);
         self.ask_models(cx);
@@ -766,6 +793,7 @@ impl Shell {
 
     pub(super) fn go_to_talk(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let place = Place::Talk(id.into());
+        self.was_seen(&place);
         self.turn_to(&place);
         self.place = place;
         self.front = None;
@@ -782,6 +810,7 @@ impl Shell {
 
     /// The place to write for what is open, with what was begun there.
     pub(super) fn write_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chats.picker = None;
         let (of, text) = match &self.place {
             Place::New => ("new".to_string(), self.chats.draft.words.text.clone()),
             Place::Talk(id) => (id.clone(), self.chats.talk(id).map(|t| t.thread.draft.text.clone()).unwrap_or_default()),
@@ -888,12 +917,16 @@ impl Shell {
             return;
         }
         self.keep_last();
+        if self.begin_there(&words, window, cx) {
+            return cx.notify();
+        }
         let draft = &mut self.chats.draft;
         let mut options = draft.options.clone();
         if login.provider.is_local() {
             (options.model, options.effort) = Default::default();
         }
-        let thread = Thread { id: wire::new_id("t"), folder: folder.clone(), login: login.key(), options, ..Thread::default() };
+        let (id, team) = (wire::new_id("t"), draft.team.clone());
+        let thread = Thread { id, folder: folder.clone(), login: login.key(), options, team, ..Thread::default() };
         // The project's own account can be another one by now, for example when a limit was reached.
         let ask = draft.login.is_none();
         if !draft.worktree {
@@ -936,16 +969,20 @@ impl Shell {
         self.deliver_first(id, words, false, cx);
     }
 
-    fn deliver_first(&mut self, id: &str, words: &Words, ask: bool, cx: &mut Context<Self>) {
+    pub(super) fn deliver_first(&mut self, id: &str, words: &Words, ask: bool, cx: &mut Context<Self>) {
         let Some(talk) = self.chats.talk_mut(id) else { return };
         talk.say(words);
         // What was chosen since then takes a new start, which goes on with the same conversation.
         if talk.orders.is_none() || talk.runs_with != talk.thread.options {
             self.start(id, ask);
         }
+        let mut words = words.clone();
+        if let Some(news) = self.team_news(id, &words.text) {
+            words.text = format!("{}\n\n{news}", words.text);
+        }
         let talk = self.chats.talk(id);
         if let Some(orders) = talk.and_then(|t| t.orders.as_ref()) {
-            let _ = orders.send(Order::Say(words.clone()));
+            let _ = orders.send(Order::Say(words));
         }
         self.save(id);
         cx.notify();
@@ -1088,6 +1125,7 @@ impl Shell {
 
     pub(super) fn set_project(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         self.chats.draft.folder = folder;
+        self.take_team();
         self.look_at_branches(cx);
         self.look_at_files(cx);
         self.ask_models(cx);
@@ -1173,7 +1211,10 @@ impl Shell {
 
     /// Writes down where every conversation stands, and lets their programs end.
     pub(super) fn leave_talks(&mut self) {
+        let begun: Vec<String> = self.chats.talks.iter().filter_map(|t| t.thread.job.clone()).collect();
+        begun.iter().for_each(|job| self.job_now(job, "failed", "Kinwire was closed there before it was done", None));
         for talk in &mut self.chats.talks {
+            talk.thread.job = None;
             let changed = talk.runs() || !talk.queue.is_empty();
             if changed {
                 // What waits is not sent any more, and not lost either.
@@ -1228,9 +1269,18 @@ fn place(command: &mut std::process::Command, folder: &Path, path: Option<&str>)
     for name in NOT_PASSED_ON.iter().filter(|name| **name != providers::LOGIN) {
         command.env_remove(name);
     }
-    if let Some(path) = path {
+    let path = path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+    if let Some(path) = with_own(path.unwrap_or_default(), std::env::current_exe().ok().as_deref()) {
         command.env("PATH", path);
     }
+}
+
+/// The folders for programs with that of this one first, so that the plugin of an agent finds this Kinwire and not an older one
+/// that is installed as well.
+pub(in crate::gui) fn with_own(path: std::ffi::OsString, own: Option<&Path>) -> Option<std::ffi::OsString> {
+    let own = own.filter(|own| own.file_name().is_some_and(|name| name == "kinwire")).and_then(Path::parent);
+    let all = own.map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&path).filter(|p| Some(p.as_path()) != own));
+    std::env::join_paths(all).ok().filter(|all| !all.is_empty())
 }
 
 type Prepared = (std::process::Command, Box<dyn Talks>, Option<String>);
@@ -1260,6 +1310,14 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_find_the_kinwire_of_the_window_first() {
+        let with = |path: &str, own: &str| with_own(path.into(), Some(Path::new(own))).unwrap();
+        assert_eq!(with("/bin:/a/b:/usr/bin", "/a/b/kinwire"), "/a/b:/bin:/usr/bin");
+        // Another program around it, such as a test, is not one the plugin could use.
+        assert_eq!(with("/bin:/usr/bin", "/a/b/window-123"), "/bin:/usr/bin");
+    }
 
     fn step(changes: Vec<Change>) -> Item {
         let (id, verb, what, output) = Default::default();

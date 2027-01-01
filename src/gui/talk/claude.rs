@@ -163,6 +163,8 @@ fn models(answer: &Value) -> Vec<Model> {
                 _ => m["displayName"].as_str().unwrap_or(id).into(),
             },
             efforts: efforts.filter_map(|e| Some(e.as_str()?.to_string())).collect(),
+            real: m["resolvedModel"].as_str().unwrap_or_default().into(),
+            old: m["overflow"].as_bool().unwrap_or_default(),
         })
     })
     .collect()

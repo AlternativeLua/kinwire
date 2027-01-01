@@ -9,19 +9,25 @@ mod chat_view;
 mod code;
 mod commands;
 mod commit;
+mod dictate;
 mod env;
 mod layers;
 mod letters;
 mod live;
+mod machines;
+mod menu;
 mod morph;
 mod motion;
+mod notices;
 mod overview;
 mod pages;
 mod panes;
 mod parts;
+mod picker;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
+mod rooms;
 mod search;
 mod settings;
 mod sidebar;
@@ -29,6 +35,7 @@ mod signs;
 mod start;
 mod suggest;
 mod talk;
+mod team;
 mod terminal;
 mod theme;
 
@@ -163,6 +170,8 @@ icon_assets!(
         FlaskConical,
         Hammer,
         HandHelping,
+        Bell,
+        Eye,
         Moon
     ]
 );
@@ -253,6 +262,9 @@ enum Front {
     Settings(settings::Sheet),
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
+    Team(team::Setup),
+    /// What there is to say about a task, by its name.
+    Job(String),
     Quit,
 }
 
@@ -287,6 +299,13 @@ pub struct Shell {
     next: u64,
     front: Option<Front>,
     chats: chat::Chats,
+    notices: notices::Notices,
+    /// What each computer is made of, and how busy each was lately.
+    machines: Vec<(String, crate::wire::Machine)>,
+    busy: std::collections::HashMap<String, std::collections::VecDeque<f32>>,
+    measuring: bool,
+    /// Counts on with every look at the background program.
+    beat: usize,
     fields: Option<Fields>,
     reading: ListState,
     fetching: bool,
@@ -345,6 +364,11 @@ impl Shell {
             next: 0,
             front: None,
             chats,
+            notices: Default::default(),
+            machines: Vec::new(),
+            busy: Default::default(),
+            measuring: false,
+            beat: 0,
             fields: None,
             reading: ListState::new(0, ListAlignment::Bottom, px(600.0)),
             fetching: false,
@@ -446,6 +470,15 @@ impl Shell {
         }
         self.read_letters(window, cx);
         self.follow_live(window, cx);
+        self.measure(window, cx);
+        if self.beat.is_multiple_of(6) {
+            self.look_for_work(window, cx);
+            self.gather(window, cx);
+        }
+        self.beat += 1;
+        if self.has_new_notices() {
+            cx.notify();
+        }
         // The time it has worked for goes on.
         let mut runs = false;
         self.on_each_side(|this| runs |= this.open_talk().is_some_and(talk::Talk::runs));
@@ -477,7 +510,11 @@ impl Shell {
             },
             _ => {}
         }
+        let fresh = matches!(event, Event::Data(Ok(_)));
         self.tell(event, window, cx);
+        if fresh {
+            self.notice_news(cx);
+        }
         if let Some((back, before)) = page {
             let now = self.pieces();
             match (before, back) {
@@ -813,6 +850,21 @@ impl Shell {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What was opened from the settings lies on top of them.
+        if self.close_picker(window, cx) {
+            return;
+        }
+        if std::mem::take(&mut self.notices.open) {
+            return cx.notify();
+        }
+        // From the page of one environment to all of them.
+        if let Some(Front::Settings(sheet)) = self.front.as_mut().filter(|_| self.brain.layers.is_empty())
+            && sheet.room.is_some()
+        {
+            sheet.show_room(None);
+            // What had the focus can be gone with that page.
+            self.focus_back(window, cx);
+            return cx.notify();
+        }
         let below = matches!(self.front, Some(Front::Settings(_))) && self.layer().is_some();
         if !below && self.front.take().is_some() {
             self.focus_back(window, cx);
@@ -828,6 +880,11 @@ impl Shell {
         let held = event.keystroke.modifiers;
         if !self.focus.is_focused(window) || held.platform || held.control || held.alt {
             return;
+        }
+        if self.chats.picker.is_some() {
+            self.keys = true;
+            self.picker_key(&event.keystroke.key, window, cx);
+            return cx.stop_propagation();
         }
         let asks = self.layer().is_some();
         if self.front.is_some() && !(asks && matches!(self.front, Some(Front::Settings(_)))) {
@@ -885,6 +942,8 @@ impl Shell {
             Some(Front::Quit) => "quit?".into(),
             Some(Front::Delete(id)) => format!("delete {id}?"),
             Some(Front::Name(..)) => "name?".into(),
+            Some(Front::Team(_)) => "team?".into(),
+            Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::Search(palette)) => palette.state(),
             Some(Front::Commit(c)) => c.state(),
             Some(Front::Settings(sheet)) => format!("{}, {:?}", sheet.state(), self.brain.layers.last()),
@@ -893,7 +952,10 @@ impl Shell {
         let place = match self.place.clone() {
             Place::Page => self.brain.tab.name().to_string(),
             Place::Terminal(id) => format!("terminal {id}"),
-            Place::New => format!("new, {:?} in {:?}", self.chats.draft.words.text, self.chats.draft.options),
+            Place::New => format!(
+                "new, {:?} in {:?}, led by {:?}",
+                self.chats.draft.words.text, self.chats.draft.options, self.chats.draft.team
+            ),
             Place::Talk(id) => match self.chats.talk(&id) {
                 Some(t) => {
                     let (t, items) = (t, format!("{:?}", t.thread.items));
@@ -903,8 +965,9 @@ impl Shell {
                     let queue = t.queue.iter().map(|w| w.text.as_str()).collect::<Vec<_>>();
                     let pictures = t.thread.draft.images.len();
                     format!(
-                        "talk {title:?}, followed: {}, runs: {runs}, asks: {asks:?}, queue: {queue:?}, pictures: {pictures}, {options:?}, {items}",
-                        t.remote.is_some()
+                        "talk {title:?}, followed: {}, runs: {runs}, asks: {asks:?}, queue: {queue:?}, pictures: {pictures}, {options:?}, {items}, led by {:?}",
+                        t.remote.is_some(),
+                        t.thread.team
                     )
                 }
                 None => "a talk that is gone".into(),
@@ -924,9 +987,12 @@ impl Shell {
         let talks = talks.collect::<Vec<_>>().join(", ");
         let offers = self.chats.suggest.iter().flat_map(|s| &s.offers).map(|o| o.label.as_str()).collect::<Vec<_>>();
         let left = self.chats.uncommitted.values().flatten().flatten().map(|c| c.path.as_str()).collect::<Vec<_>>();
+        let jobs = self.brain.data.iter().flat_map(|d| &d.jobs).map(|j| format!("{} to {}: {}", j.state, j.to, j.text));
+        let jobs = jobs.collect::<Vec<_>>();
         let (offers, drawers) = (format!("offers: {offers:?}"), format!("drawers: {}", self.chats.drawers.len()));
         format!(
-            "{offers}\n{drawers}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            "{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            self.notices.state(),
             self.unread_from(),
             self.beside.as_ref().map(|b| &b.place),
             sessions.join(", ")
@@ -1039,8 +1105,6 @@ impl Shell {
             .py_2()
             .rounded(px(10.0))
             .bg(theme::floating())
-            .border_1()
-            .border_color(theme::rim())
             .shadow(theme::shadow())
             .child(parts::mark(sign))
             .child(div().min_w_0().child(text.clone()));
@@ -1154,6 +1218,7 @@ impl Render for Shell {
                 |all, t| all.opacity(t),
             ))
             .children(front)
+            .children(self.new_notices(cx))
             .children(self.notice())
     }
 }

@@ -13,15 +13,23 @@
 - Sessions in that window are conversations. Say what should happen, allow or decline each step where it asks, answer its questions, and see what it changed. Choose the model, the effort and how much it may do for every message.
 - Several sessions work side by side, each in the project itself or in a git worktree of its own. They stay when you quit, and you can settle, rename or delete them, or go on in a terminal.
 - Search with Cmd+K finds sessions by their name or by what was said in them, projects and pages.
-- While you write, `/` offers the agent's commands and `@` the files of the project. Pictures can be pasted, dropped or chosen.
+- While you write, `/` offers commands: those of the window, such as `/model`, `/lead`, `/resume` and `/commit`, and those of the agent. `@` offers the files of the project. Pictures can be pasted, dropped or chosen.
 - See what a session changed next to everything that is not committed. Choose files, write a message and commit, and push it or open a pull request if you want.
 - Each session has a terminal of your own shell in its folder, with Cmd+J. The sidebar hides with Cmd+\.
-- A notice from the system says when a session needs you or is done while you are in another program. This needs `Kinwire.app`.
+- Notifications say when a session needs you or is done, when someone writes, and when computers work for each other. They wait behind the bell, and come through the system while you are in another program. Choose which ones in the settings, or turn them off for one environment.
 - A free issue can begin a session, with the first message already written for you to check.
 - On a Mac the window is glass: what lies behind it shows through, blurred, and the sidebar and the page are one surface. It stays readable over anything, turns solid when the Mac is set to reduce transparency, and can be switched off in the settings.
 - Icons say what each line, button and setting is about, and tooltips show keys, whole paths and what a word means. A button beside the window's own hides the sidebar.
 - Lists, dialogs, panels and new messages move into place, and a turning ring shows what goes on right now. All of it stays still when the Mac is set to reduce motion.
-- The window is grey, dark or light, and so is what agents draw in it. Their own colours can be turned on in the settings.
+- The window is grey, dark or light. Only code, errors and the signs for how something stands have a colour, which the settings can turn off.
+- Go on with any earlier session of Claude Code, also one from a terminal, under “Earlier sessions” or with `/resume`. A session that is open elsewhere, here or on another computer of yours, is shown live, and you can write to it.
+- Choose which computer leads a session, at the bottom of it, and say what the others do or let the lead decide. The lead can begin sessions on your other computers with the new tool `hand_out`, and is told how they went.
+- A computer takes work from your other computers only once you turn that on there: when it is chosen, or also by itself when it is idle. What such a session may do without asking is chosen there as well. `kinwire hand-out` and `kinwire jobs` do the same in a terminal.
+- See what each of your computers is made of, and how much of its processor, memory and disk is in use.
+- Each environment has a page of settings: who can reach it, which agent opens, file locks, its lead and its notifications.
+- Code in answers, files and changes is highlighted and can be copied, and errors and warnings in the output of a command stand out.
+- The menu for the model has the models of today, the effort, the provider and the older models one below the other, with keys for them.
+- Dictate a message with the microphone button, on a Mac with Dictation turned on.
 
 ## 0.10.0
 

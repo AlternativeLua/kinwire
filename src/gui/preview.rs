@@ -7,13 +7,15 @@ use super::talk::{Item, Thread, Worktree, git, store::Store};
 use super::{Icons, Shell, init, theme::Look, theme::Shade};
 use crate::credit::CreditView;
 use crate::issues::{Issue, Issues};
-use crate::jobs::Helper;
+use crate::jobs::{Helper, JobView};
 use crate::locks::LockView;
 use crate::net::PeerStatus;
 use crate::node::{Letter, Overview, Seen, Settings, Step};
 use crate::runs::RunView;
 use crate::tui::{Act, Event};
-use crate::wire::{Agent, Check, Computer, Credit, Level, Mark, Page, Piece, Plan, Run, Spent, Status, Usage, Window, now};
+use crate::wire::{
+    Agent, Check, Computer, Credit, Level, Machine, Mark, Page, Piece, Plan, Run, Spent, Status, Usage, Window, now,
+};
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, HeadlessAppContext, Image, ImageFormat,
@@ -287,6 +289,30 @@ fn project(folder: &Path) -> Result<PathBuf> {
     Ok(folder.canonicalize()?)
 }
 
+fn machines(busy: f32) -> Vec<(String, Machine)> {
+    let own = Machine {
+        system: "macOS 27.0".into(),
+        chip: "Apple M1 Max".into(),
+        cores: 10,
+        memory: 32 << 30,
+        disk: 994 * 1_000_000_000,
+        busy,
+        memory_used: 21 << 30,
+        disk_free: 310 * 1_000_000_000,
+        up_seconds: 190_000,
+    };
+    let desk = Machine {
+        system: "Arch Linux".into(),
+        chip: "AMD Ryzen 9 7950X".into(),
+        cores: 16,
+        memory: 64 << 30,
+        busy: 94.0,
+        disk_free: 120 * 1_000_000_000,
+        ..own.clone()
+    };
+    vec![("studio".into(), own), ("desk".into(), desk)]
+}
+
 /// A session as Claude Code writes it down.
 fn past(folder: &Path) -> Result<PathBuf> {
     let (file, at) = (folder.join("s-past.jsonl"), "2026-12-01T10:00:00.000Z");
@@ -395,7 +421,7 @@ wants() { say '{"type":"control_request","request_id":"'"$1"'","request":{"subty
 P='src/net/predict.rs'
 while read -r line; do case "$line" in
 *'"initialize"'*)
-  say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}],"commands":[{"name":"compact","description":"Summarise what was said so far"},{"name":"code-review","description":"Look for mistakes in the changes"},{"name":"clear","description":"Begin with nothing in mind"}]}}}' ;;
+  say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","resolvedModel":"o-55","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"opus","resolvedModel":"o-55","displayName":"Opus 5.5","supportedEffortLevels":["low"]},{"value":"fable","displayName":"Fable 5.2","supportedEffortLevels":["low","high"]},{"value":"sonnet","displayName":"Sonnet 5.5","supportedEffortLevels":["low","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]},{"value":"claude-opus-5","displayName":"Opus 5","overflow":true},{"value":"claude-opus-4-8","displayName":"Opus 4.8","overflow":true}],"commands":[{"name":"compact","description":"Summarise what was said so far"},{"name":"code-review","description":"Look for mistakes in the changes"},{"name":"clear","description":"Begin with nothing in mind"}]}}}' ;;
 *'"remote_control"'*'true'*) say '{"type":"control_response","response":{"subtype":"success","response":{"session_url":"https://claude.ai/code/session_made_up"}}}' ;;
 *'"interrupt"'*) say '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
 *'"type":"user"'*)
@@ -492,7 +518,8 @@ impl Preview {
             || -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> { gpui_platform::current_headless_renderer() },
         );
         cx.allow_parking();
-        let look = Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, color: colored, glass, remote: true };
+        let look =
+            Look { shade: if light { Shade::Light } else { Shade::Dark }, colored, color: colored, glass, ..Look::default() };
         cx.update(|cx| init(look, cx));
         let mut kept = None;
         let handle = cx.open_window(size(px(wide), px(high)), |window, cx| {
@@ -510,6 +537,11 @@ impl Preview {
                 shell.event(Event::Usage(if empty { Vec::new() } else { usage() }), window, cx);
                 shell.event(Event::Issues(issues()), window, cx);
                 shell.event(Event::Limits(Ok(!empty)), window, cx);
+                if !empty {
+                    for busy in [12.0, 30.0, 55.0, 41.0, 78.0, 23.0] {
+                        shell.measured(machines(busy), cx);
+                    }
+                }
                 shell.go(crate::tui::Tab::Overview, window, cx);
             });
             kept = Some(shell.clone());
@@ -663,6 +695,18 @@ impl Preview {
                         anyhow::Ok(())
                     })?,
                     "press" => window.press(&rest, cx),
+                    // As if another computer of the person asked for something here.
+                    "job" => shell.update(cx, |shell, cx| {
+                        let (by, room, at) = ("ui@desk".into(), "game".into(), now());
+                        let job = JobView { id: "j-1".into(), by, room, text: rest, here: true, at, ..JobView::default() };
+                        shell.begin_job(job, cx);
+                    }),
+                    // As if the newest task that was handed out came to this.
+                    "ends" => shell.update(cx, |shell, cx| {
+                        let Some(mut d) = shell.brain.data.clone() else { return };
+                        d.jobs.iter_mut().take(1).for_each(|j| (j.state, j.note) = (rest.clone(), "All 14 pass".into()));
+                        shell.event(Event::Data(Ok(Box::new(d))), window, cx);
+                    }),
                     // As if the background program were of another version.
                     "older" => shell.update(cx, |shell, _| shell.other_version = Some(rest)),
                     "read" => shell.update(cx, |shell, cx| {

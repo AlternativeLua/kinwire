@@ -2249,7 +2249,7 @@ fn switch_in_room(d: &Overview, room: &str) -> (String, Choice) {
 }
 
 /// What counts in this room, where it differs from everywhere else.
-fn room_menu(d: &Overview, room: &str) -> Layer {
+pub(crate) fn room_menu(d: &Overview, room: &str) -> Layer {
     let own = |key: &str| d.room_settings.iter().find(|(r, k, _)| r == room && k == key).map(|(.., v)| v.clone());
     let choose = |title: &str, key: &str, options: Vec<(String, String)>| {
         let own = own(key);

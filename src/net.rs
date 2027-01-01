@@ -485,7 +485,7 @@ impl Node {
                 let silent = matches!(&frame, Frame::Mark { state, .. } if state == "free");
                 let answer = match &frame {
                     Frame::Job(_) | Frame::JobNow { .. } if link.speaks() < 7 => {
-                        Some(Answer::Refused { reason: "its Kinwire is older than 0.11".into() })
+                        Some(Answer::Refused { reason: "its Kinwire has to be updated first".into() })
                     }
                     _ if allowed || silent => Some(ask(conn, &frame).await?),
                     _ => None,

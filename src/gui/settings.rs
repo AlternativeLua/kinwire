@@ -1,6 +1,7 @@
 //! The settings, in a window in front of everything: kinds of settings at the left, with a search above them.
 
 use super::layers::small_icon;
+use super::menu::{DropdownMenu as _, PopupMenuItem};
 use super::parts;
 use super::{Front, Shell, motion, signs, theme};
 use crate::node::Overview;
@@ -14,7 +15,6 @@ use gpui_kit::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu as _, PopupMenuItem},
         switch::Switch,
     },
     div, point,
@@ -26,6 +26,8 @@ pub struct Sheet {
     pub search: Entity<InputState>,
     /// The kind that is open, by its name.
     kind: &'static str,
+    /// The environment whose page is open.
+    pub room: Option<String>,
     scroll: ScrollHandle,
 }
 
@@ -39,13 +41,15 @@ type Kind = (&'static str, IconName, Vec<Line>);
 
 const WINDOW: &str = "Window";
 const COMPUTERS: &str = "Computers";
+const ENVIRONMENTS: &str = "Environments";
+const NOTIFICATIONS: &str = "Notifications";
 
 /// The kind a setting belongs to. The overview in the terminal has them all below each other.
 fn kind_of(set: &Set) -> (&'static str, IconName) {
     match set {
         Set::Device | Set::Person | Set::Network => ("This computer", IconName::Laptop),
         Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares => ("Accounts", IconName::Gauge),
-        Set::Room(_) | Set::AddRoom => ("Environments", IconName::Folder),
+        Set::Room(_) | Set::AddRoom => (ENVIRONMENTS, IconName::Folder),
         Set::Help | Set::HelpAfter => (COMPUTERS, IconName::Network),
         Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => ("Agents", IconName::Bot),
         Set::Quiet | Set::Receipts | Set::KeepDays | Set::Forget => ("Messages", IconName::Mail),
@@ -54,7 +58,13 @@ fn kind_of(set: &Set) -> (&'static str, IconName) {
 }
 
 /// What a setting is, what it means, and at the right how it stands.
-fn setting_line(row: Stateful<Div>, icon: IconName, label: &str, about: &'static str, value: impl IntoElement) -> Stateful<Div> {
+pub(super) fn setting_line(
+    row: Stateful<Div>,
+    icon: IconName,
+    label: &str,
+    about: &'static str,
+    value: impl IntoElement,
+) -> Stateful<Div> {
     let words = div().flex().flex_col().flex_1().min_w_0().child(label.to_string());
     let words = words.when(!about.is_empty(), |w| w.child(parts::muted(about).text_size(px(12.0)).line_height(px(17.0))));
     // The icon stands beside the label, also where more lines are below that.
@@ -63,9 +73,15 @@ fn setting_line(row: Stateful<Div>, icon: IconName, label: &str, about: &'static
 }
 
 impl Sheet {
+    /// Goes to the page of an environment, or back to all of them.
+    pub fn show_room(&mut self, room: Option<String>) {
+        (self.kind, self.room) = (ENVIRONMENTS, room);
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+
     #[cfg(feature = "gui-preview")]
     pub fn state(&self) -> String {
-        format!("settings: {}", self.kind)
+        format!("settings: {}{}", self.kind, self.room.as_ref().map(|r| format!(" #{r}")).unwrap_or_default())
     }
 }
 
@@ -84,7 +100,7 @@ impl Shell {
         .detach();
         search.update(cx, |search, cx| search.focus(window, cx));
         self.brain.layers.clear();
-        self.front = Some(Front::Settings(Sheet { search, kind: WINDOW, scroll: ScrollHandle::new() }));
+        self.front = Some(Front::Settings(Sheet { search, kind: WINDOW, room: None, scroll: ScrollHandle::new() }));
         cx.notify();
     }
 
@@ -246,7 +262,13 @@ impl Shell {
         for row in self.brain.rows_of(Tab::Settings) {
             let Row::Set(set) = row else { continue };
             let (name, icon) = kind_of(&set);
-            let Some(line) = self.set_line(d, &set, cx) else { continue };
+            let line = match &set {
+                Set::Room(room) => {
+                    self.room_line(room, cx).map(|element| Line { words: format!("{room} environment room folder"), element })
+                }
+                _ => self.set_line(d, &set, cx),
+            };
+            let Some(line) = line else { continue };
             match kinds.iter_mut().find(|(known, ..)| *known == name) {
                 Some((.., lines)) => lines.push(line),
                 None => kinds.push((name, icon, vec![line])),
@@ -254,8 +276,20 @@ impl Shell {
         }
         // What is set for all of them stands below them.
         let sets = kinds.iter().position(|(name, ..)| *name == COMPUTERS).map(|at| kinds.remove(at).2).unwrap_or_default();
-        let lines = self.computer_lines(d, cx).into_iter().chain(sets).collect();
+        let about = "For sessions that another computer of yours begins here. They then ask you on this computer.";
+        let mode = setting_line(
+            parts::row("look-help-mode", false),
+            IconName::Hand,
+            "What they may do without asking",
+            about,
+            self.help_mode_menu(cx),
+        );
+        let mode = (d.settings.help == "asked" || d.settings.help == "idle")
+            .then(|| Line { words: format!("What they may do without asking {about}"), element: mode.into_any_element() });
+        let lines = self.computer_lines(d, cx).into_iter().chain(sets).chain(mode).collect();
         kinds.insert(2.min(kinds.len()), (COMPUTERS, IconName::Network, lines));
+        let tells = self.tell_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+        kinds.insert(1, (NOTIFICATIONS, IconName::Bell, tells));
         kinds
     }
 
@@ -270,7 +304,7 @@ impl Shell {
                 let name = *name;
                 let press = cx.listener(move |this, _, window: &mut Window, cx| {
                     if let Some(Front::Settings(sheet)) = &mut this.front {
-                        sheet.kind = name;
+                        (sheet.kind, sheet.room) = (name, None);
                         sheet.scroll.set_offset(point(px(0.0), px(0.0)));
                         sheet.search.clone().update(cx, |search, cx| search.set_value("", window, cx));
                     }
@@ -289,6 +323,12 @@ impl Shell {
             wanted.iter().all(|w| words.contains(w))
         };
         let mut shown = Vec::new();
+        let page = sheet.room.as_ref().filter(|_| !searches).map(|room| self.room_page(room, cx));
+        let kinds = if page.is_some() { Vec::new() } else { kinds };
+        if let (Some(page), Some(room)) = (page, &sheet.room) {
+            let id = SharedString::from(format!("page-of-{room}"));
+            shown.push(motion::come(div().flex().flex_none().flex_col().children(page), id, 0));
+        }
         for (name, _, lines) in kinds {
             let whole = searches && wanted.iter().all(|w| name.to_lowercase().contains(w));
             let lines: Vec<AnyElement> = match searches {
@@ -327,8 +367,6 @@ impl Shell {
             .h((size.height - px(64.0)).min(px(620.0)))
             .rounded(px(14.0))
             .bg(theme::pane())
-            .border_1()
-            .border_color(theme::rim())
             .shadow(theme::shadow())
             .overflow_hidden()
             .child(div().flex().flex_none().flex_col().w(px(208.0)).p_3().child(field).child(tabs))

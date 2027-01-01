@@ -143,6 +143,15 @@ fn a_choice_counts_for_the_next_message() {
     go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
     go(&mut window, &["click:model", "click:Haiku 5.5"]);
     has(&mut window, "model: \"haiku\"");
+    // With the keys: the effort is beside it, and the older models are as well.
+    go(&mut window, &["click:model", "press:down", "press:enter", "press:down", "press:down", "press:enter"]);
+    has(&mut window, "effort: \"high\"");
+    go(&mut window, &["click:model", "hover:more-models", "click:model-claude-opus-5"]);
+    has(&mut window, "model: \"claude-opus-5\", effort: \"\"");
+    go(&mut window, &["click:model", "press:2"]);
+    has(&mut window, "model: \"fable\"");
+    // Away with it, and one writes on.
+    go(&mut window, &["click:model", "press:escape"]);
     go(&mut window, &["type:Again", "press:enter", "wait:Needs you"]);
 }
 
@@ -301,7 +310,7 @@ fn search_finds_sessions_pages_and_what_was_said() {
 fn commands_files_and_pictures_go_into_a_message() {
     let mut window = window();
     go(&mut window, &["press:cmd-n", "type:/c", "wait:/compact"]);
-    has(&mut window, "offers: [\"/clear\", \"/compact\", \"/code-review\"]");
+    has(&mut window, "offers: [\"/clear\", \"/compact\", \"/computers\", \"/code-review\"");
     go(&mut window, &["press:down", "press:enter"]);
     has(&mut window, "place: new, \"/compact \"");
     go(&mut window, &["type:@pred", "wait:offers: [\"predict.rs\"]", "press:tab"]);
@@ -353,6 +362,60 @@ fn sessions_of_other_programs_are_opened_here() {
     go(&mut window, &["type:Tests too, please", "press:enter", "wait:api@studio: delivered"]);
     go(&mut window, &["click:letters-side"]);
     has(&mut window, "live: None");
+}
+
+fn another_computer_leads_and_does_its_part() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:lead", "press:escape"]);
+    has(&mut window, "led by Team { lead: \"\"");
+    go(&mut window, &["type:/computers", "press:enter", "click:takes-part-desk", "click:part-desk", "type:Test on Linux"]);
+    go(&mut window, &["click:team-done", "type:Hide the lag", "press:enter", "wait:Needs you"]);
+    // The person sees what they wrote and who does what, and only the agent is told the rest.
+    has(&mut window, "You { text: \"Hide the lag\"");
+    has(&mut window, "This computer leads. desk: Test on Linux");
+    has_not(&mut window, "hand_out");
+    // Chosen once for this project, it is there again for the next session in it.
+    go(&mut window, &["press:cmd-n"]);
+    has(&mut window, "parts: {\"desk\": \"Test on Linux\"}");
+    // With another one in the lead, the session begins there.
+    go(&mut window, &["type:/lead desk", "press:enter", "type:Fix the lobby", "press:enter"]);
+    has(&mut window, "waits to desk: Fix the lobby");
+    has_not(&mut window, "Test on Linux.\\nGive");
+    has(&mut window, "place: new, \"\"");
+    go(&mut window, &["ends:done"]);
+    has(&mut window, "desk is done: Fix the lobby: All 14 pass");
+    assert!(window.step("click:bell").is_ok());
+    go(&mut window, &["press:escape"]);
+}
+
+fn work_for_another_computer_begins_here() {
+    let mut window = window();
+    go(&mut window, &["job:Run the tests on main", "wait:\"Run the tests on main\" Needs you"]);
+    // It asks on this computer, as what it may do is only chosen here.
+    has(&mut window, "Run the tests on main: Change this file?");
+    go(&mut window, &["click:bell", "click:Run the tests on main"]);
+    has(&mut window, "place: talk \"Run the tests on main\"");
+    has(&mut window, "mode: Supervised");
+    has(&mut window, "Asked for by ui@desk");
+    has(&mut window, "notices: 0 new");
+}
+
+fn an_environment_has_a_page_of_settings() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Environments", "click:room-game"]);
+    has(&mut window, "front: settings: Environments #game");
+    go(&mut window, &["click:room-set-1", "click:Off"]);
+    has(&mut window, "File locks in #game: off");
+    go(&mut window, &["click:reach-arch"]);
+    has(&mut window, "arch no longer reaches #game");
+    // Hushed, its sessions say nothing any more.
+    go(&mut window, &["click:room-tells", "press:escape"]);
+    has(&mut window, "front: settings: Environments, None");
+    go(
+        &mut window,
+        &["press:escape", "press:cmd-n", "type:Hide the lag", "press:enter", "press:cmd-1", "wait:\"Hide the lag\" Needs you"],
+    );
+    has(&mut window, "notices: 0 new of []");
 }
 
 fn changes_are_committed_from_the_window() {
@@ -487,6 +550,9 @@ fn main() {
         ("commands_files_and_pictures_go_into_a_message", commands_files_and_pictures_go_into_a_message),
         ("commands_of_the_window_are_done_and_not_sent", commands_of_the_window_are_done_and_not_sent),
         ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
+        ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
+        ("work_for_another_computer_begins_here", work_for_another_computer_begins_here),
+        ("an_environment_has_a_page_of_settings", an_environment_has_a_page_of_settings),
         ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
         ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),
         ("computers_are_renamed_from_wherever_they_are_shown", computers_are_renamed_from_wherever_they_are_shown),

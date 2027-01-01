@@ -3,6 +3,8 @@
 //! Read them while drawing, as the person can change between dark and light at any time.
 
 use super::code::Part;
+use super::notices::Tells;
+use super::talk::Mode;
 use crate::home::{Home, private};
 use anyhow::Result;
 use gpui_kit::{
@@ -74,11 +76,22 @@ pub struct Look {
     pub glass: bool,
     /// Whether sessions can be followed from the Claude app.
     pub remote: bool,
+    /// What sessions may do here that another computer of the person began.
+    pub help_mode: Mode,
+    pub tells: Tells,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { shade: Shade::default(), colored: false, color: true, glass: true, remote: true }
+        Self {
+            shade: Shade::default(),
+            colored: false,
+            color: true,
+            glass: true,
+            remote: true,
+            help_mode: Mode::default(),
+            tells: Tells::default(),
+        }
     }
 }
 
@@ -200,8 +213,6 @@ greys! {
     hover: 0xffffff0f, 0x0000000a, 0xffffff0d, 0x00000009;
     selected: 0xffffff1c, 0x00000014, 0xffffff17, 0x00000012;
     line: 0xffffff1f, 0x00000021, 0xffffff29, 0x00000024;
-    /// The edge of a pane, where glass catches the light.
-    rim: 0xffffff1f, 0x00000021, 0xffffff33, 0xffffffb3;
     text: 0xedededff, 0x1a1a1aff, 0xfafafaff, 0x111111ff;
     /// Everything that supports the text. There is no third text colour.
     muted: 0xa6a6a6ff, 0x616161ff, 0xd6d6d6ff, 0x474747ff;
@@ -298,12 +309,12 @@ fn knob() -> Hsla {
 
 /// A pane in front of everything, which catches the light from above.
 pub fn pane() -> Background {
-    // A little shows through it, as the page behind steps back while it is there.
-    let color = if is_glass() { floating().alpha(if is_dark() { 0.9 } else { 0.96 }) } else { floating() };
+    // Solid, as words that show through without being blurred only disturb.
+    let color = floating();
     if !is_glass() {
         return color.into();
     }
-    let lit = floating().blend(white().opacity(if is_dark() { 0.05 } else { 1.0 })).alpha(color.a);
+    let lit = color.blend(white().opacity(if is_dark() { 0.05 } else { 1.0 }));
     linear_gradient(180.0, linear_color_stop(lit, 0.0), linear_color_stop(color, 0.3))
 }
 
@@ -324,11 +335,12 @@ pub fn behind() -> Hsla {
 
 /// What everything that floats throws on the page: a thin one close to it, and a wide one further down.
 pub fn shadow() -> Vec<BoxShadow> {
-    let ink = if is_dark() { [0.5, 0.5] } else { [0.08, 0.14] };
+    // Nothing else says where it ends, so this has to.
+    let ink = if is_dark() { [0.55, 0.6] } else { [0.16, 0.22] };
     let layer = |down: f32, blur: f32, spread: f32, ink: f32| {
         BoxShadow::new(px(0.0), px(down), black().opacity(ink)).blur_radius(px(blur)).spread_radius(px(spread))
     };
-    vec![layer(1.0, 3.0, 0.0, ink[0]), layer(18.0, 48.0, -6.0, ink[1])]
+    vec![layer(1.0, 4.0, 0.0, ink[0]), layer(18.0, 48.0, -6.0, ink[1])]
 }
 
 pub fn init(cx: &mut App) {

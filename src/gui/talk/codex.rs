@@ -139,6 +139,7 @@ impl Codex {
                         id: m["model"].as_str()?.into(),
                         name: m["displayName"].as_str().or(m["model"].as_str())?.into(),
                         efforts: efforts.filter_map(|e| Some(e["reasoningEffort"].as_str()?.to_string())).collect(),
+                        ..Model::default()
                     })
                 });
                 (vec![News::Models(models.collect())], Vec::new())

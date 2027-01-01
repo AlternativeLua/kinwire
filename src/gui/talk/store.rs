@@ -2,9 +2,11 @@
 
 use super::git::git;
 use super::{Options, Thread};
+use crate::gui::rooms::Kept;
 use crate::home::{Home, private};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -86,6 +88,15 @@ impl Store {
 
     pub fn last(&self) -> Last {
         fs::read(self.0.join("last.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// What was chosen for single rooms, by their names.
+    pub fn rooms(&self) -> HashMap<String, Kept> {
+        fs::read(self.0.join("rooms.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn set_rooms(&self, rooms: &HashMap<String, Kept>) -> Result<()> {
+        self.write("rooms.json", rooms)
     }
 
     pub fn set_last(&self, last: &Last) -> Result<()> {

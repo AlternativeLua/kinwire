@@ -51,6 +51,7 @@ impl Shell {
 
     pub(super) fn go_to_agent(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let place = Place::Agent(address.into());
+        self.was_seen(&place);
         self.turn_to(&place);
         self.place = place;
         self.front = None;
