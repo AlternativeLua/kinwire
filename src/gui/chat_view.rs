@@ -698,14 +698,13 @@ impl Shell {
 
     fn mode_menu(&self, now: Mode, login: Option<&Login>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
-        let claude = login.is_some_and(|l| !l.provider.hooked());
+        let modes = login.map_or_else(|| Mode::ALL.into(), |l| Mode::of(l.provider));
+        let now = if modes.contains(&now) { now } else { modes[0] };
         parts::text_button("mode", now.name())
             .icon(signs::of_mode(now))
             .tooltip(super::pages::sentence(now.about()))
             .dropdown_menu(move |menu, _, _| {
-                // The others can neither plan nor judge by themselves.
-                let modes = Mode::ALL.into_iter().filter(|m| claude || !matches!(m, Mode::Auto | Mode::Plan));
-                modes.fold(menu, |menu, mode| {
+                modes.iter().copied().fold(menu, |menu, mode| {
                     let this = this.clone();
                     let label = format!("{}: {}", mode.name(), mode.about());
                     menu.item(PopupMenuItem::new(label).icon(signs::of_mode(mode)).checked(mode == now).on_click(

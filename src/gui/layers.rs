@@ -108,6 +108,10 @@ impl Shell {
                 body: vec![self.setup_dialog(setup, cx).into_any_element()],
                 wide: 560.0,
             },
+            Some(Front::Connect(login)) => {
+                let title = format!("Add Kinwire to {}?", login.name());
+                Card { title, body: vec![self.connect_dialog(login, cx).into_any_element()], wide: 480.0 }
+            }
             Some(Front::Computer(name)) => {
                 Card { title: name.clone(), body: vec![self.machine_dialog(name, cx).into_any_element()], wide: 640.0 }
             }

@@ -46,7 +46,11 @@ fn events(provider: &Provider) -> &'static [(&'static str, &'static str, Option<
 }
 
 fn program() -> Result<String> {
-    let path = std::env::current_exe().context("cannot tell where kinwire is")?;
+    let own = std::env::current_exe().context("cannot tell where kinwire is")?;
+    // One that was only built to try it is gone after a while, and the one that is installed stays.
+    let built = own.parent().is_some_and(|f| f.ends_with("target/debug") || f.ends_with("target/release"));
+    let installed = std::env::home_dir().map(|home| home.join(".cargo/bin/kinwire")).filter(|p| built && p.is_file());
+    let path = installed.unwrap_or(own);
     Ok(path.to_str().context("the path of kinwire has unusual characters")?.to_string())
 }
 

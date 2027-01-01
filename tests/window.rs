@@ -338,7 +338,7 @@ fn commands_of_the_window_are_done_and_not_sent() {
     has(&mut window, "mode: Plan");
     // Chosen for what comes next, and nothing was begun by it.
     has(&mut window, "place: new");
-    go(&mut window, &["type:/mode sup", "press:enter", "type:show code", "press:enter", "wait:One import", "wait:runs: false"]);
+    go(&mut window, &["type:/mode auto", "press:enter", "type:show code", "press:enter", "wait:One import", "wait:runs: false"]);
     has(&mut window, "model: \"haiku\"");
     assert_eq!(window.colour().unwrap(), 0);
     go(&mut window, &["type:/rename", "press:enter"]);
@@ -370,7 +370,7 @@ fn another_computer_leads_and_does_its_part() {
     let mut window = window();
     go(&mut window, &["press:cmd-n", "click:lead", "press:escape"]);
     has(&mut window, "led by Team { lead: \"\"");
-    go(&mut window, &["type:/computers", "press:enter", "click:takes-part-desk", "click:part-desk", "type:Test on Linux"]);
+    go(&mut window, &["type:/computers", "press:enter", "click:role-desk", "click:Something else…", "type:Test on Linux"]);
     go(&mut window, &["click:team-done", "type:Hide the lag", "press:enter", "wait:Needs you"]);
     // The person sees what they wrote and who does what, and only the agent is told the rest.
     has(&mut window, "You { text: \"Hide the lag\"");
@@ -379,6 +379,13 @@ fn another_computer_leads_and_does_its_part() {
     // Chosen once for this project, it is there again for the next session in it.
     go(&mut window, &["press:cmd-n"]);
     has(&mut window, "parts: {\"desk\": \"Test on Linux\"}");
+    // Each has one role, and there is always one that leads.
+    go(&mut window, &["type:/computers", "press:enter", "click:role-desk", "click:Lead: splits the work and puts it together"]);
+    go(&mut window, &["click:role-studio", "click:Review", "click:team-done"]);
+    has(&mut window, "led by Team { lead: \"desk\", parts: {\"studio\": \"Review the changes\"}");
+    go(&mut window, &["type:/computers", "press:enter", "click:role-desk", "click:Auto: the lead decides", "click:team-done"]);
+    // The other one keeps the role it was given.
+    has(&mut window, "led by Team { lead: \"\", parts: {\"studio\": \"Review the changes\"}");
     // With another one in the lead, the session begins there.
     go(&mut window, &["type:/lead desk", "press:enter", "type:Fix the lobby", "press:enter"]);
     has(&mut window, "waits to desk: Fix the lobby");
@@ -397,7 +404,7 @@ fn work_for_another_computer_begins_here() {
     has(&mut window, "Run the tests on main: Change this file?");
     go(&mut window, &["click:bell", "click:Run the tests on main"]);
     has(&mut window, "place: talk \"Run the tests on main\"");
-    has(&mut window, "mode: Supervised");
+    has(&mut window, "mode: Auto");
     has(&mut window, "Asked for by ui@desk");
     has(&mut window, "notices: 0 new");
 }
@@ -414,6 +421,21 @@ fn computers_show_what_they_are_and_how_busy() {
     go(&mut window, &["click:on-it-api@studio"]);
     has(&mut window, "place: agent api@studio");
     has(&mut window, "front: None");
+}
+
+fn other_agents_are_connected_and_work_here() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Agents", "click:connect-grok"]);
+    // It changes the settings of another program, so it is said first.
+    has(&mut window, "front: connect grok?");
+    go(&mut window, &["click:no", "press:cmd-,", "click:kind-Agents", "click:begin-grok"]);
+    has(&mut window, "place: new");
+    go(&mut window, &["click:model"]);
+    // What it cannot do is not offered, and one is found by its name.
+    go(&mut window, &["press:escape", "click:mode"]);
+    assert!(window.step("click:Plan first: makes a plan and changes nothing").is_err());
+    go(&mut window, &["press:escape", "press:cmd-,", "type:antigravity", "wait:front: settings"]);
+    assert!(window.ids().unwrap().iter().any(|id| id.starts_with("get-antigravity")));
 }
 
 fn an_environment_has_a_page_of_settings() {
@@ -569,6 +591,7 @@ fn main() {
         ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
         ("work_for_another_computer_begins_here", work_for_another_computer_begins_here),
         ("computers_show_what_they_are_and_how_busy", computers_show_what_they_are_and_how_busy),
+        ("other_agents_are_connected_and_work_here", other_agents_are_connected_and_work_here),
         ("an_environment_has_a_page_of_settings", an_environment_has_a_page_of_settings),
         ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
         ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),

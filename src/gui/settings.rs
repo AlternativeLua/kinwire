@@ -42,6 +42,7 @@ type Kind = (&'static str, IconName, Vec<Line>);
 const WINDOW: &str = "Window";
 const COMPUTERS: &str = "Computers";
 const ENVIRONMENTS: &str = "Environments";
+pub const AGENTS: &str = "Agents";
 const NOTIFICATIONS: &str = "Notifications";
 
 /// The kind a setting belongs to. The overview in the terminal has them all below each other.
@@ -51,7 +52,7 @@ fn kind_of(set: &Set) -> (&'static str, IconName) {
         Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares => ("Accounts", IconName::Gauge),
         Set::Room(_) | Set::AddRoom => (ENVIRONMENTS, IconName::Folder),
         Set::Help | Set::HelpAfter => (COMPUTERS, IconName::Network),
-        Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => ("Agents", IconName::Bot),
+        Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => (AGENTS, IconName::Bot),
         Set::Quiet | Set::Receipts | Set::KeepDays | Set::Forget => ("Messages", IconName::Mail),
         Set::Coauthor | Set::CoauthorHours | Set::Me | Set::Credit(_) => ("Co-authors", IconName::Users),
     }
@@ -99,8 +100,21 @@ impl Shell {
         })
         .detach();
         search.update(cx, |search, cx| search.focus(window, cx));
+        self.look_at_agents(cx);
         self.brain.layers.clear();
         self.front = Some(Front::Settings(Sheet { search, kind: WINDOW, room: None, scroll: ScrollHandle::new() }));
+        cx.notify();
+    }
+
+    /// Opens them at one of their kinds.
+    pub(super) fn open_settings_at(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.front, Some(Front::Settings(_))) {
+            self.front = None;
+            self.open_settings(window, cx);
+        }
+        if let Some(Front::Settings(sheet)) = &mut self.front {
+            (sheet.kind, sheet.room) = (kind, None);
+        }
         cx.notify();
     }
 
@@ -288,6 +302,14 @@ impl Shell {
             .then(|| Line { words: format!("What they may do without asking {about}"), element: mode.into_any_element() });
         let lines = self.computer_lines(d, cx).into_iter().chain(sets).chain(mode).collect();
         kinds.insert(2.min(kinds.len()), (COMPUTERS, IconName::Network, lines));
+        // First who can work here, and below that what counts for all of them.
+        if let Some((.., rules)) = kinds.iter_mut().find(|(name, ..)| *name == AGENTS) {
+            let mut lines: Vec<Line> = self.agent_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+            let head = parts::heading("How they work together").pt_2().into_any_element();
+            lines.push(Line { words: String::new(), element: head });
+            lines.append(rules);
+            *rules = lines;
+        }
         let tells = self.tell_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
         kinds.insert(1, (NOTIFICATIONS, IconName::Bell, tells));
         kinds
@@ -320,7 +342,7 @@ impl Shell {
 
         let fits = |line: &Line| {
             let words = line.words.to_lowercase();
-            wanted.iter().all(|w| words.contains(w))
+            !words.is_empty() && wanted.iter().all(|w| words.contains(w))
         };
         let mut shown = Vec::new();
         let page = sheet.room.as_ref().filter(|_| !searches).map(|room| self.room_page(room, cx));

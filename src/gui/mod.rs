@@ -4,6 +4,7 @@
 //! How it looks follows a few rules. Everything is grey, and what something means is said by a shape and a word. Space groups
 //! things, not boxes and lines. There is one primary button at most, and an empty page says in one line what to do.
 
+mod agents;
 mod chat;
 mod chat_view;
 mod code;
@@ -263,6 +264,8 @@ enum Front {
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
     Team(team::Setup),
+    /// Whether Kinwire may be added to this agent.
+    Connect(crate::providers::Login),
     /// One of the computers, by its name.
     Computer(String),
     /// What there is to say about a task, by its name.
@@ -954,6 +957,7 @@ impl Shell {
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
+            Some(Front::Connect(login)) => format!("connect {}?", login.key()),
             Some(Front::Computer(name)) => format!("computer {name}"),
             Some(Front::Search(palette)) => palette.state(),
             Some(Front::Commit(c)) => c.state(),

@@ -263,7 +263,8 @@ mod tests {
 
     #[test]
     fn a_conversation_begins_and_what_was_said_early_waits() {
-        let mut codex = Codex::new("/work".into(), Options::default(), None);
+        let asks = Options { mode: Mode::Supervised, ..Options::default() };
+        let mut codex = Codex::new("/work".into(), asks, None);
         assert_eq!(codex.hello()[0]["method"], "initialize");
         assert!(codex.order(Order::Say("Hello".into())).is_empty());
         let (_, back) = codex.heard(&json!({ "id": HELLO, "result": {} }));

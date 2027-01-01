@@ -21,6 +21,8 @@ pub struct Last {
     pub worktree: bool,
     /// What is folded in the sidebar.
     pub folded: std::collections::BTreeSet<String>,
+    /// Whether the mode is one that the person chose.
+    pub chose_mode: bool,
 }
 
 #[derive(Debug, Clone)]

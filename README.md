@@ -33,7 +33,7 @@ both and ask one of them: *"Who is on kinwire?"*
 
 `kinwire app` opens a window with sessions in it as conversations, sorted by project: say what should happen in which
 project, allow or decline each step, see what was changed, and go on tomorrow. Each can work in a git worktree of its own.
-Claude Code, Codex and models on your computer talk this way; Grok Build and Antigravity open in a terminal there.
+Claude Code, Codex, Grok Build, Antigravity and models on your computer all talk this way. The settings show under Agents which ones are here, and connect them. Antigravity cannot ask you anything there: what its own settings do not allow is refused.
 Type `/` for commands and `@` for a file, paste or drop pictures, and press Cmd+K (Ctrl+K on Linux) to find a session by its name or by what was said. What a session changed can be committed, pushed and opened as a pull request from there, and each session has a terminal of its own.
 Two sessions fit side by side (Cmd+Shift+S). Claude sessions also show up in the Claude app through Remote Control, unless you turn that off in the settings of the window.
 “Earlier sessions” goes on with what you began in a terminal. Sessions that are open elsewhere, here or on your other computers, are shown live, and you can write to them.

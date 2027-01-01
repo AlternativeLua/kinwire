@@ -9,8 +9,8 @@ use super::talk::store::{self, Last, Store};
 use super::talk::{
     Change, Command, Item, Mode, Model, News, Options, Order, Reply, State, Step, Talk, Talks, Thread, Wants, Words,
 };
+use super::talk::{antigravity, claude::Claude, codex::Codex, git, grok};
 use super::talk::{claude, title_of};
-use super::talk::{claude::Claude, codex::Codex, git};
 use super::terminal::pty::{Launch, NOT_PASSED_ON};
 use super::terminal::{Terminal, Told};
 use super::{Front, Place, Shell, motion, reach};
@@ -273,6 +273,10 @@ pub struct Chats {
     pub folded: BTreeSet<String>,
     /// Sessions that other programs began, once they were looked for.
     pub past: Option<Vec<super::talk::past::Past>>,
+    /// Whether the person chose the mode themselves, and did not only leave it as it was.
+    pub chose_mode: bool,
+    /// How the agents on this computer stand, once they were looked at.
+    pub agents: Option<Vec<(Login, super::agents::Standing)>>,
     /// What was chosen for single rooms.
     pub rooms: HashMap<String, super::rooms::Kept>,
 }
@@ -282,8 +286,8 @@ impl Chats {
         let last = store.last();
         let mut options = last.options;
         // Going on without ever being asked is something to choose each time.
-        if options.mode == Mode::Full {
-            options.mode = Mode::Supervised;
+        if options.mode == Mode::Full || !last.chose_mode {
+            options.mode = Mode::default();
         }
         let draft = Draft { folder: last.folder, options, worktree: last.worktree, ..Draft::default() };
         let talks = store.all().into_iter().map(Talk::kept).collect();
@@ -313,6 +317,8 @@ impl Chats {
             changes: false,
             folded: last.folded,
             past: None,
+            chose_mode: last.chose_mode,
+            agents: None,
             rooms,
         }
     }
@@ -351,7 +357,8 @@ impl Shell {
     pub(super) fn keep_last(&mut self) {
         let draft = &self.chats.draft;
         let (folder, options, worktree) = (draft.folder.clone(), draft.options.clone(), draft.worktree);
-        let last = Last { folder, options, worktree, folded: self.chats.folded.clone() };
+        let chose_mode = self.chats.chose_mode;
+        let last = Last { folder, options, worktree, folded: self.chats.folded.clone(), chose_mode };
         if let Err(error) = self.chats.store.set_last(&last) {
             self.say(false, format!("What you chose was not kept: {error:#}"));
         }
@@ -751,7 +758,7 @@ impl Shell {
     pub(super) fn ask_models(&mut self, cx: &mut Context<Self>) {
         let login = self.draft_login();
         let key = login.key();
-        let known = self.chats.models.contains_key(&key) || login.provider.is_local() || !converses(&login);
+        let known = self.chats.models.contains_key(&key) || !super::start::tells_models(&login);
         if known || !self.chats.asked_models.insert(key.clone()) {
             return;
         }
@@ -1095,7 +1102,11 @@ impl Shell {
     /// Changes what counts for the open conversation, or for the next one.
     pub(super) fn choose_options(&mut self, change: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
         match self.place.clone() {
-            Place::New => change(&mut self.chats.draft.options),
+            Place::New => {
+                let before = self.chats.draft.options.mode;
+                change(&mut self.chats.draft.options);
+                self.chats.chose_mode |= self.chats.draft.options.mode != before;
+            }
             Place::Talk(id) => {
                 let Some(talk) = self.chats.talk_mut(&id) else { return };
                 let before = talk.thread.options.mode;
@@ -1202,7 +1213,11 @@ impl Shell {
             return self.say(false, "Wait until it is done, or stop it first".into());
         }
         talk.orders = None;
-        let resume = if matches!(login.provider.kind, Kind::Folder { .. }) { "resume" } else { "--resume" };
+        let resume = match login.provider.id {
+            "codex" => "resume",
+            "antigravity" => "--conversation",
+            _ => "--resume",
+        };
         let args = arguments(Some(&login), &[resume, &session]);
         let folder = talk.thread.place().to_path_buf();
         let launch = Launch { program: self.program.clone(), args, folder, path: self.path.clone() };
@@ -1290,13 +1305,22 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
     let folder = thread.place().to_path_buf();
     anyhow::ensure!(folder.is_dir(), "The folder {} is not there any more", folder.display());
     let (mut command, note) = engine.command(&login)?;
+    let session = thread.session.as_deref();
     let talks: Box<dyn Talks> = match login.provider.kind {
+        _ if login.provider.id == "grok" => {
+            command.args(grok::arguments(&thread.options));
+            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()))
+        }
+        Kind::Single => {
+            command.args(antigravity::arguments(&thread.options, session));
+            Box::new(antigravity::Antigravity::new(folder.clone()))
+        }
         Kind::Folder { .. } => {
             command.arg("app-server");
             Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()))
         }
         _ => {
-            command.args(claude::arguments(&thread.options, thread.session.as_deref()));
+            command.args(claude::arguments(&thread.options, session));
             // As the agent names them, where the way to the project goes through a link.
             let talks = Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone()));
             // A model on this computer has nothing to do with an account that could be followed from elsewhere.

@@ -1,13 +1,16 @@
 //! Conversations with agents, as the window keeps them. An agent's own way to talk is translated in `claude` and `codex`, and
 //! everything else only knows what is here.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod git;
+pub mod grok;
 pub mod past;
 pub mod process;
 pub mod store;
 
+use crate::providers::Provider;
 use crate::wire::now;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,9 +19,10 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    #[default]
     Supervised,
     Edits,
+    /// Where an agent or its model cannot judge by itself, it asks as if it were supervised.
+    #[default]
     Auto,
     Plan,
     Full,
@@ -26,6 +30,16 @@ pub enum Mode {
 
 impl Mode {
     pub const ALL: [Mode; 5] = [Mode::Supervised, Mode::Edits, Mode::Auto, Mode::Plan, Mode::Full];
+
+    /// Those an agent knows. One that cannot ask here has only two.
+    pub fn of(provider: &Provider) -> Vec<Mode> {
+        match provider.id {
+            "codex" => vec![Mode::Supervised, Mode::Edits, Mode::Auto, Mode::Full],
+            "grok" => vec![Mode::Supervised, Mode::Edits, Mode::Auto, Mode::Full],
+            "antigravity" => vec![Mode::Auto, Mode::Full],
+            _ => Self::ALL.into(),
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -324,6 +338,10 @@ pub trait Talks: Send {
     /// What a line means, and what has to be sent back.
     fn heard(&mut self, line: &Value) -> (Vec<News>, Vec<Value>);
     fn order(&mut self, order: Order) -> Vec<Value>;
+    /// Whether it can only be stopped by ending it.
+    fn ends_to_stop(&self) -> bool {
+        false
+    }
 }
 
 /// A worktree made for one conversation.
@@ -339,7 +357,7 @@ pub struct Worktree {
 pub struct Team {
     /// The one that leads, or nothing for this one.
     pub lead: String,
-    /// What the others do. Without words, the lead decides.
+    /// What the others do. Whatever is not in it, the lead decides about, and `-` is left out.
     pub parts: std::collections::BTreeMap<String, String>,
     /// Computers that are idle join by themselves.
     pub idle: bool,
@@ -366,8 +384,8 @@ pub struct Thread {
     /// Tokens the agent has in mind, and how many fit.
     pub context: Option<(u64, u64)>,
     pub team: Team,
-    /// What the agent was told of that last.
-    pub told: Team,
+    /// What the agent was told of that last, if anything.
+    pub told: Option<Team>,
     /// The task of another computer that it was begun for, until that is done.
     pub job: Option<String>,
     pub items: Vec<Item>,
@@ -577,7 +595,10 @@ impl Talk {
             News::Closed { problem } => {
                 self.orders = None;
                 self.remote = None;
-                if runs {
+                if runs && self.stopping {
+                    items.push(Item::Note { text: "You stopped it".into(), bad: false });
+                    self.end();
+                } else if runs {
                     let text = problem.unwrap_or_else(|| "The agent ended before it was done".into());
                     items.push(Item::Note { text, bad: true });
                     self.end();

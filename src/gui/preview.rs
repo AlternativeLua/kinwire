@@ -2,6 +2,7 @@
 //!
 //!     cargo run --features gui-preview --example window -- shot:overview click:page-Messages shot:messages
 
+use super::agents::Standing;
 use super::chat::{Chats, Engine};
 use super::talk::{Item, Thread, Worktree, git, store::Store};
 use super::{Icons, Shell, init, theme::Look, theme::Shade};
@@ -506,6 +507,15 @@ impl Preview {
             earlier(&game).iter().try_for_each(|thread| store.save(thread))?;
         }
         let mut chats = Chats::new(engine, store);
+        let agent = |key: &str, stands| (crate::providers::parse(key).expect("it is known"), stands);
+        chats.agents = Some(vec![
+            agent("", Standing::Connected),
+            agent("codex", Standing::Connected),
+            agent("grok", Standing::Alone),
+            agent("antigravity", Standing::Missing),
+            agent("ollama", Standing::Models(3)),
+            agent("lmstudio", Standing::Asleep("lms server start")),
+        ]);
         chats.past = Some(vec![crate::gui::talk::past::Past {
             session: "s-past".into(),
             login: String::new(),

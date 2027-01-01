@@ -91,13 +91,19 @@ pub fn quietly(home: &Home, login: &Login) -> Result<(Command, Option<String>)> 
         }
         Kind::Folder { var, .. } => {
             if !crate::connect::connected(login) {
-                note = Some("Kinwire is not part of this agent yet. Add it with: kinwire connect".into());
+                note = Some("Kinwire is not part of this agent yet. Add it in the settings, under Agents".into());
             }
             if !login.account.is_empty() {
                 agent.env(var, login.folder()?);
             }
         }
-        Kind::Single => {}
+        Kind::Single => {
+            let added = crate::connect::connected(login);
+            let first =
+                "Antigravity cannot ask you here. What its own settings do not allow is refused, so allow it there first.";
+            let second = if added { "" } else { " Kinwire is not part of it yet. Add it in the settings, under Agents." };
+            note = Some(format!("{first}{second}"));
+        }
     }
     Ok((agent, note))
 }

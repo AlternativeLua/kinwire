@@ -83,7 +83,7 @@ impl Shell {
     }
 
     fn picked_models(&self) -> Vec<Model> {
-        let login = self.picked_login().filter(|l| !l.provider.is_local() && super::start::converses(l));
+        let login = self.picked_login().filter(|l| !l.provider.is_local());
         login.and_then(|l| self.chats.models.get(&l.key()).cloned()).unwrap_or_default()
     }
 
@@ -103,11 +103,11 @@ impl Shell {
             None => {
                 let mut rows: Vec<Row> = now.into_iter().map(model_row).collect();
                 if rows.is_empty() {
-                    let waits = login.as_ref().is_some_and(|l| super::start::converses(l) && !l.provider.is_local());
+                    let waits = login.as_ref().is_some_and(super::start::tells_models);
                     let label = match &login {
                         _ if waits => "Asking which models there are…".to_string(),
                         Some(l) if l.provider.is_local() => l.account.clone(),
-                        _ => "Its own models, in a terminal".into(),
+                        _ => "Its usual model".into(),
                     };
                     rows.push(Row { chosen: !waits, ..row("no-model", label, Does::Nothing) });
                 }
@@ -350,7 +350,7 @@ impl Shell {
         let name = match (models.iter().find(|m| m.id == options.model), &login) {
             (Some(model), _) => bare(&model.name).to_string(),
             (_, Some(l)) if l.provider.is_local() => l.account.clone(),
-            (_, Some(l)) if !super::start::converses(l) => l.provider.name.into(),
+            (_, Some(l)) if !super::start::tells_models(l) && options.model.is_empty() => l.provider.name.into(),
             _ if options.model.is_empty() => "Usual model".into(),
             _ => options.model.clone(),
         };

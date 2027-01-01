@@ -67,6 +67,10 @@ pub async fn run(
                 out = back;
             }
             order = orders.recv() => match order {
+                Some(Order::Stop) if talks.ends_to_stop() => {
+                    let _ = child.kill().await;
+                    break true;
+                }
                 Some(order) => out = talks.order(order),
                 None => break true,
             },
@@ -90,7 +94,7 @@ pub fn orders() -> (UnboundedSender<Order>, UnboundedReceiver<Order>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Item, Mode, Options, Reply, State, Talk, claude};
+    use super::super::{Item, Mode, Options, Reply, State, Talk, antigravity, claude, grok};
     use super::*;
     use std::path::Path;
 
@@ -166,5 +170,57 @@ mod tests {
             let Some(News::Closed { problem: Some(problem) }) = heard.recv().await else { panic!("it said nothing") };
             assert!(problem.contains(words), "{problem}");
         }
+    }
+
+    /// One message to a stand-in for an agent, which is a script that answers with what the documentation says.
+    async fn with(script: &str, talks: Box<dyn Talks>, talk: &mut Talk, stop: bool) {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", script]);
+        let (orders, received) = orders();
+        let (news, mut heard) = unbounded_channel();
+        let running = tokio::spawn(run(command, talks, received, move |n| drop(news.send(n))));
+        talk.orders = Some(orders.clone());
+        talk.say(&"Go".into());
+        orders.send(Order::Say("Go".into())).unwrap();
+        while talk.runs() {
+            let news = tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.unwrap().expect("it ended early");
+            let begins = matches!(news, News::Text(_));
+            talk.heard(news);
+            if stop && begins {
+                talk.stop();
+            }
+        }
+        talk.orders = None;
+        drop(orders);
+        tokio::time::timeout(Duration::from_secs(10), running).await.expect("it did not end").unwrap();
+    }
+
+    #[tokio::test]
+    async fn antigravity_is_ended_to_stop_it_and_goes_on_later() {
+        let script = r#"read -r said
+            echo '{"event":"init","conversation_id":"c-1","init":{}}'
+            echo '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"I begin"}}'
+            exec sleep 60"#;
+        let mut talk = Talk::default();
+        with(script, Box::new(antigravity::Antigravity::new("/".into())), &mut talk, true).await;
+        assert!(talk.thread.items.contains(&Item::Note { text: "You stopped it".into(), bad: false }), "{:?}", talk.thread.items);
+        let args = antigravity::arguments(&talk.thread.options, talk.thread.session.as_deref());
+        assert!(args.ends_with(&["--conversation".into(), "c-1".into()]));
+    }
+
+    #[tokio::test]
+    async fn grok_is_opened_and_answers() {
+        // It answers only what it was asked, so a wrong or missing request would hold it up.
+        let script = r#"read -r a; case "$a" in *initialize*) echo '{"id":1,"result":{"authMethods":[{"id":"cached_token"}]}}';; esac
+            read -r a; case "$a" in *authenticate*) echo '{"id":2,"result":{}}';; esac
+            read -r a; case "$a" in *session/new*) echo '{"id":3,"result":{"sessionId":"s-1"}}';; esac
+            read -r a; case "$a" in *session/prompt*)
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Done"}}}}'
+            echo '{"id":11,"result":{"stopReason":"end_turn"}}';; esac
+            read -r a"#;
+        let mut talk = Talk::default();
+        with(script, Box::new(grok::Grok::new("/".into(), Options::default(), None)), &mut talk, false).await;
+        assert_eq!(talk.thread.session.as_deref(), Some("s-1"));
+        assert!(talk.thread.items.iter().any(|i| matches!(i, Item::Said { text } if text == "Done")), "{:?}", talk.thread.items);
     }
 }

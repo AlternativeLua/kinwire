@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 
 /// Whether an agent can be talked to in a conversation, and not only in a terminal.
 pub fn converses(login: &Login) -> bool {
-    !matches!(login.provider.id, "grok" | "antigravity")
+    !login.provider.id.is_empty()
+}
+
+/// Whether its models can be asked for before a session begins. The others tell them with their first one, or not at all.
+pub fn tells_models(login: &Login) -> bool {
+    matches!(login.provider.id, "claude" | "codex")
 }
 
 /// What `kinwire open` is told. The rest goes to the agent, for example to go on with a conversation.

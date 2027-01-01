@@ -23,11 +23,13 @@
 - Lists, dialogs, panels and new messages move into place, and a turning ring shows what goes on right now. All of it stays still when the Mac is set to reduce motion.
 - The window is grey, dark or light. Only code, errors and the signs for how something stands have a colour, which the settings can turn off.
 - Go on with any earlier session of Claude Code, also one from a terminal, under “Earlier sessions” or with `/resume`. A session that is open elsewhere, here or on another computer of yours, is shown live, and you can write to it.
-- Choose which computer leads a session, at the bottom of it, and say what the others do or let the lead decide. The lead can begin sessions on your other computers with the new tool `hand_out`, and is told how they went.
+- Give each computer its role in a session, at the bottom of it: lead, test, build, review, research, your own words, or not part of it. With Auto, which is the default, the lead decides. The lead can begin sessions on your other computers with the new tool `hand_out`, and is told how they went.
 - A computer takes work from your other computers only once you turn that on there: when it is chosen, or also by itself when it is idle. What such a session may do without asking is chosen there as well. `kinwire hand-out` and `kinwire jobs` do the same in a terminal.
 - See what each of your computers is made of, and how much of its processor, graphics card, memory and disk is in use. Click one for its own view. A computer with an older Kinwire says that it has to be updated first.
 - Each environment has a page of settings: who can reach it, which agent opens, file locks, its lead and its notifications.
 - Code in answers, files and changes is highlighted and can be copied, and errors and warnings in the output of a command stand out.
+- New sessions use Auto mode until you choose another one: the agent judges by itself what is safe, and asks about the rest. Models that cannot do that ask as before.
+- Grok Build and Antigravity are conversations in the window as well, like Claude Code and Codex. The settings show all agents under Agents, with a button to get, connect or open each.
 - The menu for the model has the models of today, the effort, the provider and the older models one below the other, with keys for them.
 - Dictate a message with the microphone button, on a Mac with Dictation turned on.
 
