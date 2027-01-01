@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 ### Features
-- When switching is on, a session can also move to another agent on this computer, such as Codex or a model here, once every Claude account that may take over is full. The settings list each account with a switch, instead of one line of names.
+- When switching is on, a session can also move to another agent on this computer, such as Codex or a model here, once every Claude account that may take over is full. The settings list each account by agent, with its usage and a switch, instead of one line of names.
 - When switching is on, a session can also move to another model. The settings list the models to try, in order: Fable, then Opus, Sonnet and Haiku unless you name another order. A model’s own weekly limit counts, and the window hears the limits of Claude Code even when it talks to it as a conversation.
-- `kinwire app` opens Kinwire in a window, with its sessions, an overview, usage and settings. It is left out unless built with `--features gui`.
+- Kinwire is an app as well, for a Mac with Apple silicon and for Linux. Both are previews: the one for a Mac is not signed yet, and the one for Linux is new. It has everything that the command line has, and `kinwire app` opens it.
+- One command installs Kinwire or its newer version, with or without the app. The app for a Mac offers to add the command `kinwire`, which agents need.
+- The app opens with its sessions, an overview, usage and settings.
 - The sidebar lists your environments. Each project unfolds into its sessions, and into the computers that take part with their agents. A sign says who works, who is online and who needs you.
 - The overview has one card for each environment, with its sessions, issues, tests and locked files, and one for your computers, where you can rename them.
 - Two sessions can be open side by side, with Cmd+Shift+S or a Cmd-click in the sidebar.

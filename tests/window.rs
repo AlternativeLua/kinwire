@@ -259,7 +259,7 @@ fn settings_change_where_they_stand() {
     go(&mut window, &["press:cmd-,"]);
     has(&mut window, "front: None");
     // Switching can also move to another model, in the order the settings keep.
-    go(&mut window, &["press:cmd-,", "click:kind-Accounts", "click:set-AccountModels"]);
+    go(&mut window, &["press:cmd-,", "type:models to switch", "click:set-AccountModels"]);
     has(&mut window, "Models to switch to");
     // Each account that may take over has a switch of its own.
     go(&mut window, &["press:escape", "click:kind-Accounts", "click:spare-claude", "click:spare-codex"]);
@@ -430,6 +430,20 @@ fn an_older_kinwire_in_the_background_is_replaced_where_agents_are_added() {
     let now = format!("behind:{}", kinwire::wire::SPEAKS);
     go(&mut window, &[&now, "click:add-agent", "click:Set up another agent…"]);
     has(&mut window, "front: settings: Agents");
+}
+
+fn an_app_without_its_command_says_so() {
+    let mut window = window();
+    go(&mut window, &["command:0.1.0"]);
+    let shown = |window: &mut Preview| window.ids().unwrap().iter().any(|id| id.starts_with("add-command"));
+    assert!(shown(&mut window));
+    go(&mut window, &["click:no-command"]);
+    assert!(!shown(&mut window));
+    // Where the system draws no frame, the window brings the buttons for that.
+    go(&mut window, &["frame:own", "press:cmd-n"]);
+    assert!(window.ids().unwrap().iter().any(|id| id.starts_with("close-window")));
+    go(&mut window, &["frame:system", "press:cmd-1"]);
+    assert!(!window.ids().unwrap().iter().any(|id| id.starts_with("close-window")));
 }
 
 fn agents_are_added_to_a_session_that_runs_already() {
@@ -699,6 +713,7 @@ fn main() {
             "an_older_kinwire_in_the_background_is_replaced_where_agents_are_added",
             an_older_kinwire_in_the_background_is_replaced_where_agents_are_added,
         ),
+        ("an_app_without_its_command_says_so", an_app_without_its_command_says_so),
         ("agents_are_added_to_a_session_that_runs_already", agents_are_added_to_a_session_that_runs_already),
         ("a_computer_has_an_agent_for_messages", a_computer_has_an_agent_for_messages),
         ("thoughts_and_commands_stay_in_sight", thoughts_and_commands_stay_in_sight),

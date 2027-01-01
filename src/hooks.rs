@@ -4,7 +4,7 @@ use anyhow::Result;
 use kinwire::claude;
 use kinwire::credit;
 use kinwire::home::Home;
-use kinwire::ipc::{self, Request};
+use kinwire::ipc::{self, Request, up_to_date};
 use kinwire::locks::Taken;
 use kinwire::mcp;
 use kinwire::node::{Caller, Opening};
@@ -280,29 +280,6 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the first version comes after the other one. One that cannot be read counts as old.
-fn is_newer(version: &str, than: &str) -> bool {
-    let parts =
-        |v: &str| v.split(['-', '+']).next().unwrap_or_default().split('.').map(str::parse).collect::<Result<Vec<u32>, _>>();
-    match (parts(version), parts(than)) {
-        (Ok(a), Ok(b)) => a > b,
-        (Ok(_), Err(_)) => true,
-        _ => false,
-    }
-}
-
-/// Starts the background program, or puts this version in the place of an older one. Several can be installed, such as the one
-/// in the window and the one that a plugin uses, and they must not take turns.
-pub async fn up_to_date(home: &Home) -> Result<()> {
-    if ipc::running(home).await {
-        let status: ipc::Status = ipc::call(home, &Request::Status).await?;
-        if is_newer(env!("CARGO_PKG_VERSION"), &status.version) {
-            ipc::stop(home).await?;
-        }
-    }
-    ipc::ensure_running(home).await
-}
-
 /// What a session is told about itself when it starts. Nothing where it is in no room.
 pub fn welcome(me: &ipc::Registered) -> String {
     let Some(room) = &me.room else { return String::new() };
@@ -342,16 +319,4 @@ pub fn account_warning(open: &Opening, here: &str) -> Option<String> {
         ));
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_newer;
-
-    #[test]
-    fn only_an_older_program_is_replaced() {
-        assert!(is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.10.0") && is_newer("0.10.1", "0.10.0"));
-        assert!(!is_newer("0.10.0", "0.10.0") && !is_newer("0.9.0", "0.10.0") && !is_newer("x", "0.1.0"));
-        assert!(is_newer("0.10.0", "what"));
-    }
 }

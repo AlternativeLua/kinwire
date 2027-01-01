@@ -27,13 +27,18 @@
 <p class="lead">About five minutes for two computers.</p>
 <p>You need a Mac with Apple silicon or a Linux computer, and Claude Code 2.1.224 or later, or one of the <a href="./#agents">other agents</a>.</p>
 
-<h2>1. Install the program</h2>
-<p>Do this on <strong>both</strong> computers.</p>
-<div class="os" data-os="Mac"><p>Mac</p><div class="run"><pre><code>mkdir -p ~/.local/<wbr>bin &amp;&amp; curl -fsSL https://github.com/<wbr>AlternativeLua/<wbr>kinwire/<wbr>releases/<wbr>latest/<wbr>download/<wbr>kinwire-macos-arm64.tar.gz | tar xz -C ~/.local/<wbr>bin</code></pre><button type="button">Copy</button></div></div>
-<div class="os" data-os="Linux"><p>Linux, 64-bit Intel or AMD</p><div class="run"><pre><code>mkdir -p ~/.local/<wbr>bin &amp;&amp; curl -fsSL https://github.com/<wbr>AlternativeLua/<wbr>kinwire/<wbr>releases/<wbr>latest/<wbr>download/<wbr>kinwire-linux-x86_64.tar.gz | tar xz -C ~/.local/<wbr>bin</code></pre><button type="button">Copy</button></div></div>
+<h2 id="install">1. Install Kinwire</h2>
+<p>Do this on <strong>both</strong> computers. The same command gets a newer version later. It needs no administrator.</p>
+<h3>The app</h3>
+<p>A window with your sessions in it. It has the terminal view and all commands as well.</p>
+<div class="run"><pre><code>curl -fsSL https://alternativelua.<wbr>github.io/<wbr>kinwire/<wbr>install.sh | sh -s -- --app</code></pre><button type="button">Copy</button></div>
+<p>It is a preview. The app for a Mac is not signed yet, so macOS blocks it if you download it with your browser. With the command above it opens as usual. On Linux it needs a graphics driver with Vulkan.</p>
+<h3>Only the command line</h3>
+<p>For servers, and for those who would rather stay in the terminal.</p>
+<div class="run"><pre><code>curl -fsSL https://alternativelua.<wbr>github.io/<wbr>kinwire/<wbr>install.sh | sh</code></pre><button type="button">Copy</button></div>
 <details>
-<summary>I would rather build it myself</summary>
-<p>With Rust 1.91 or later:</p><div class="run"><pre><code>cargo install --locked --git https://github.com/<wbr>AlternativeLua/<wbr>kinwire</code></pre><button type="button">Copy</button></div>
+<summary>I would rather download it, or build it myself</summary>
+<p>Every file is on <a href="https://github.com/AlternativeLua/kinwire/releases/latest">GitHub</a>, each with its checksum. With Rust 1.91 or later, this builds the command line:</p><div class="run"><pre><code>cargo install --locked --git https://github.com/<wbr>AlternativeLua/<wbr>kinwire</code></pre><button type="button">Copy</button></div>
 </details>
 
 <h2>2. Add the plugin</h2>
@@ -44,7 +49,7 @@
 <p>For Codex, Grok Build or Antigravity, run <code>kinwire connect codex</code>, <code>grok</code> or <code>antigravity</code> instead, once Kinwire is installed. That also gets the agent itself if it is missing, and signs you in. More under <a href="./#agents">Choose the agent</a>.</p>
 
 <h2>3. Open Kinwire</h2>
-<p>In your project’s folder, on both computers:</p>
+<p>Open the app, or in your project’s folder, on both computers:</p>
 <div class="run"><pre><code>kinwire</code></pre><button type="button">Copy</button></div>
 <p>Give the computer a short name, such as <code>laptop</code>, and enter your own name.</p>
 

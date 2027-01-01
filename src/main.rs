@@ -349,7 +349,7 @@ fn in_agent() -> bool {
 /// Opened from the desktop, there are no arguments and no terminal.
 #[cfg(feature = "gui")]
 fn in_bundle() -> bool {
-    std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS")))
+    std::env::current_exe().is_ok_and(|exe| kinwire::reach::in_bundle(&exe))
 }
 
 fn confirm(question: &str) -> Result<bool> {

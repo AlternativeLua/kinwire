@@ -27,3 +27,34 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+  # The window has more to build, so the rest does not wait for it.
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: window-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - name: What the window is built and drawn with
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers xvfb weston
+      - run: cargo clippy --locked --features gui-preview --all-targets -- -D warnings
+      - run: "cargo test --locked --features gui-preview --lib gui::"
+      - run: cargo test --locked --features gui-preview --test window
+      - name: It opens on Linux, with and without a frame of the system
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --features gui,gpui-kit/driver
+          .github/opens.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && runner.os == 'Linux'
+        with: { name: window-on-linux, path: "shots/*", if-no-files-found: warn, retention-days: 7 }

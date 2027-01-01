@@ -335,6 +335,8 @@ pub struct Shell {
     fetching: bool,
     /// The version of the background program, where it is another one.
     other_version: Option<String>,
+    /// Whether agents find the command of this app, where that is not sure.
+    command: crate::reach::Stands,
     program: PathBuf,
     path: Option<String>,
 }
@@ -397,6 +399,7 @@ impl Shell {
             reading: ListState::new(0, ListAlignment::Bottom, px(600.0)),
             fetching: false,
             other_version: None,
+            command: crate::reach::Stands::Fine,
             program,
             path: None,
         }
@@ -443,7 +446,8 @@ impl Shell {
     fn ask_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(home) = self.link.as_ref().map(|l| l.home.clone()) else { return };
         let status = async move {
-            ipc::ensure_running(&home).await?;
+            // An earlier one that still runs from before an update makes way.
+            ipc::up_to_date(&home).await?;
             ipc::call::<ipc::Status>(&home, &Request::Status).await
         };
         let then = |this: &mut Self, status: Result<ipc::Status>, _: &mut Window, cx: &mut Context<Self>| {
@@ -471,9 +475,84 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let path = found.await;
-            reach(&this, cx, |this, _, _| this.path = path).await;
+            reach(&this, cx, |this, _, cx| {
+                this.path = path;
+                this.look_for_command(cx);
+            })
+            .await;
         })
         .detach();
+    }
+
+    fn whole_path(&self) -> std::ffi::OsString {
+        self.path.clone().map_or_else(|| std::env::var_os("PATH").unwrap_or_default(), Into::into)
+    }
+
+    /// An app that was only put into its folder has no command yet.
+    fn look_for_command(&mut self, cx: &mut Context<Self>) {
+        let (exe, path) = (self.program.clone(), self.whole_path());
+        if !crate::reach::in_bundle(&exe) {
+            return;
+        }
+        let found = cx.background_spawn(async move { crate::reach::look(&exe, &path) });
+        cx.spawn(async move |this, cx| {
+            let stands = found.await;
+            reach(&this, cx, |this, _, cx| {
+                this.command = stands;
+                cx.notify();
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn add_command(&mut self, cx: &mut Context<Self>) {
+        let (exe, path, stands) = (self.program.clone(), self.whole_path(), self.command.clone());
+        let added = cx.background_spawn(async move {
+            let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+            crate::reach::add(&exe, &stands, &path, &home, &std::env::var("SHELL").unwrap_or_default())
+        });
+        cx.spawn(async move |this, cx| {
+            let added = added.await;
+            reach(&this, cx, |this, _, cx| {
+                match added {
+                    Ok(words) => {
+                        this.command = crate::reach::Stands::Fine;
+                        this.say(true, words);
+                    }
+                    Err(error) => this.say(false, pages::sentence(&format!("{error:#}"))),
+                }
+                cx.notify();
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// The same strip as for other trouble, while agents would not find Kinwire.
+    fn command_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::reach::Stands;
+        let (words, button) = match &self.command {
+            Stands::Fine => return None,
+            Stands::Away => {
+                ("Move Kinwire to the Applications folder and open it there, so that agents find it".to_string(), None)
+            }
+            Stands::Missing => ("Agents need the command kinwire, which is not there yet".into(), Some("Add it")),
+            Stands::Older(path, version) => {
+                (format!("Agents use an older Kinwire, {version} in {}", start::short(path)), Some("Use this one"))
+            }
+        };
+        let add = button.map(|label| {
+            let button = parts::text_button("add-command", label).icon(IconName::Plus);
+            button.on_click(cx.listener(|this, _, _, cx| this.add_command(cx)))
+        });
+        let away = parts::icon_button("no-command", IconName::X, "Not now").on_click(cx.listener(|this, _, _, cx| {
+            this.command = Stands::Fine;
+            cx.notify();
+        }));
+        let strip = div().flex().flex_none().items_center().gap_2().mx(px(parts::EDGE)).my_3().px_3().py_2();
+        let strip = strip.rounded(px(8.0)).bg(theme::raised()).child(parts::mark(Mark::Waits));
+        Some(strip.child(div().flex_1().min_w_0().child(words)).children(add).child(away).into_any_element())
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1085,7 +1164,17 @@ impl Shell {
         };
         let button = parts::morph_button(if self.left { "split" } else { "split-right" }, icon, name);
         let button = button.tooltip_with_action(name, &Split, Some(CONTEXT));
-        vec![button.on_click(cx.listener(|this, _, window, cx| this.split(window, cx))).into_any_element()]
+        let mut all = vec![button.on_click(cx.listener(|this, _, window, cx| this.split(window, cx))).into_any_element()];
+        // Where the system draws no frame, the window has its buttons at the right, as elsewhere.
+        if parts::own_frame() && (self.beside.is_none() || !self.left) {
+            let smaller = parts::icon_button("minimize", IconName::Minus, "Minimize");
+            let larger = parts::icon_button("maximize", IconName::Maximize, "Maximize or restore");
+            let close = parts::icon_button("close-window", IconName::X, "Quit Kinwire");
+            all.push(smaller.on_click(|_, window, _| window.minimize_window()).into_any_element());
+            all.push(larger.on_click(|_, window, _| window.zoom_window()).into_any_element());
+            all.push(close.on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))).into_any_element());
+        }
+        all
     }
 
     /// The background program is from before agents could work together, which its version alone does not tell.
@@ -1196,7 +1285,10 @@ impl Render for Shell {
             .items_center()
             .child(div().occlude().child(corner));
         // At the bottom, where nothing else of the window ever is.
-        let trouble = self.trouble(cx);
+        let trouble = self.trouble(cx).or_else(|| self.command_note(cx));
+        if cfg!(target_os = "linux") {
+            parts::set_own_frame(matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }));
+        }
         let front = self.front_layer(window, cx);
         let back = if front.is_empty() { 1.0 } else { BACK };
         div()

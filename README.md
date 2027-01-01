@@ -8,11 +8,21 @@ other's files, and you watch and join in from one screen. Encrypted from compute
 
 ## Install
 
-On each computer, macOS on Apple silicon or Linux:
+On each computer, macOS on Apple silicon or Linux. The app, which has the command line as well:
 
 ```bash
-cargo install --locked --git https://github.com/AlternativeLua/kinwire
+curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh -s -- --app
 ```
+
+Or only the command line, for example on a server:
+
+```bash
+curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh
+```
+
+The app is a preview. The one for a Mac is not signed yet, so macOS blocks it when it comes from a browser, but not when it comes from this command.
+
+Then connect Claude Code with it:
 
 ```bash
 claude plugin marketplace add AlternativeLua/kinwire
@@ -22,7 +32,7 @@ claude plugin marketplace add AlternativeLua/kinwire
 claude plugin install kinwire@kinwire
 ```
 
-Without Rust, take the program from [Releases](https://github.com/AlternativeLua/kinwire/releases) and put it on your `PATH`.
+All files are in [Releases](https://github.com/AlternativeLua/kinwire/releases). To build the command line yourself: `cargo install --locked --git https://github.com/AlternativeLua/kinwire`. With `--features gui`, Rust 1.100 or later builds the app.
 
 ## Start
 

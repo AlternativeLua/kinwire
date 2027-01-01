@@ -1,10 +1,10 @@
 //! What the hooks of agents other than Claude Code call. They say nearly the same things in slightly different words, and hear
 //! about messages only here: nothing can wake them, so what waits is handed over when a turn begins or ends.
 
-use crate::hooks::{account_warning, up_to_date, welcome};
+use crate::hooks::{account_warning, welcome};
 use anyhow::{Context, Result};
 use kinwire::home::Home;
-use kinwire::ipc::{self, Request};
+use kinwire::ipc::{self, Request, up_to_date};
 use kinwire::locks::Taken;
 use kinwire::mcp;
 use kinwire::node::{Caller, Opening};

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kinwire
+Comment=Coding agents that work together
+Exec=kinwire app
+Icon=kinwire
+Terminal=false
+Categories=Development;
+StartupWMClass=kinwire

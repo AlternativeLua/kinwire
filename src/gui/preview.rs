@@ -735,6 +735,16 @@ impl Preview {
                     }),
                     // As if the background program were of another version.
                     "older" => shell.update(cx, |shell, _| shell.other_version = Some(rest)),
+                    // As if the app was just put into its folder, and the command is not there.
+                    "command" => shell.update(cx, |shell, cx| {
+                        shell.command = match rest.as_str() {
+                            "missing" => crate::reach::Stands::Missing,
+                            _ => crate::reach::Stands::Older("/opt/bin/kinwire".into(), rest),
+                        };
+                        cx.notify();
+                    }),
+                    // As if the system drew no frame, as some do on Linux.
+                    "frame" => super::parts::set_own_frame(rest == "own"),
                     // Or from before agents could work together, which has the same version.
                     "behind" => shell.update(cx, |shell, cx| {
                         let Some(mut d) = shell.brain.data.clone() else { return };

@@ -48,6 +48,17 @@ pub fn set_corner(there: bool) {
     AT_CORNER.store(there, Ordering::Relaxed);
 }
 
+static OWN_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window has to draw its own buttons, as the system draws none around it.
+pub fn own_frame() -> bool {
+    OWN_FRAME.load(Ordering::Relaxed)
+}
+
+pub fn set_own_frame(own: bool) {
+    OWN_FRAME.store(own, Ordering::Relaxed);
+}
+
 static AWAY: AtomicBool = AtomicBool::new(false);
 
 /// Whether what is drawn next is the side the person is not in. Its title steps back then.

@@ -22,23 +22,7 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --locked
   build:
-    strategy:
-      matrix:
-        include:
-          - { os: ubuntu-22.04, name: linux-x86_64 }
-          - { os: macos-latest, name: macos-arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { persist-credentials: false }
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo build --locked --release
-      - run: |
-          tar -C target/release -czf kinwire-${{ matrix.name }}.tar.gz kinwire
-          shasum -a 256 kinwire-${{ matrix.name }}.tar.gz > kinwire-${{ matrix.name }}.tar.gz.sha256
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with: { name: "${{ matrix.name }}", path: "kinwire-*", if-no-files-found: error, retention-days: 7 }
+    uses: ./.github/workflows/build.yml
   # The only job that may write, and it builds nothing: code of dependencies never runs next to that right.
   publish:
     needs: [test, build]
@@ -54,7 +38,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { path: files, merge-multiple: true }
       - run: |
-          (cd files && sha256sum -c ./*.sha256 && [ "$(ls ./*.tar.gz | wc -l)" = 2 ])
+          (cd files && sha256sum -c ./*.sha256 && [ "$(ls ./*.sha256 | wc -l)" = 4 ])
           awk -v version="${GITHUB_REF_NAME#v}" '/^## /{on = $2 == version; next} on' CHANGELOG.md > notes.md
           grep -q '^- ' notes.md || { echo "CHANGELOG.md says nothing about $GITHUB_REF_NAME"; exit 1; }
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md files/*

@@ -106,6 +106,7 @@ impl Shell {
         .detach();
         search.update(cx, |search, cx| search.focus(window, cx));
         self.look_at_agents(cx);
+        self.look_for_logins(cx);
         if self.brain.usage.is_none() {
             self.act(|_| vec![Act::Usage], window, cx);
         }
@@ -294,7 +295,9 @@ impl Shell {
                 match stands {
                     Standing::Connected | Standing::Alone => keys.push(login.key()),
                     Standing::Models(n) if *n > 0 => {
-                        keys.extend(login.provider.logins().into_iter().filter(Login::ready).map(|l| l.key()));
+                        // Those the window knows already, as asking for them takes a moment and this is drawn often.
+                        let known = self.chats.logins.iter().flatten().filter(|l| l.provider == login.provider && l.ready());
+                        keys.extend(known.map(Login::key));
                     }
                     _ => {}
                 }
