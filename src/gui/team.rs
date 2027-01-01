@@ -383,73 +383,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn lead_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (room, own) = (self.team_room().unwrap_or_default(), self.own_login());
-        let members = self.members(&own, &room);
-        let d = self.brain.data.as_ref().filter(|_| !members.is_empty())?;
-        let (team, here) = (self.team().clone(), d.device.clone());
-        // Where there is only this computer, its name says nothing.
-        let lead = match members.iter().find(|m| m.key == team.lead) {
-            Some(lead) => lead.name.clone(),
-            None if d.helpers.is_empty() => own.provider.name.into(),
-            None => here.clone(),
-        };
-        let others = team.given(&members).count();
-        let label = if others > 0 { format!("{lead} +{others}") } else { lead };
-        let alone = d.helpers.is_empty();
-        let helpers: Vec<(String, String)> = d
-            .helpers
-            .iter()
-            .map(|h| (h.name.clone(), h.trouble(&room).unwrap_or(if h.idle { "is idle" } else { "is ready" }).to_string()))
-            .collect();
-        let this = cx.weak_entity();
-        let button = parts::text_button("lead", label).icon(IconName::Crown).tooltip("Who works on this, and who leads");
-        Some(
-            button
-                .dropdown_menu(move |menu, _, _| {
-                    let lead = |to: String| {
-                        let this = this.clone();
-                        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                            let _ = this.update(cx, |this, cx| this.choose_team(|t| t.lead = to.clone(), cx));
-                        }
-                    };
-                    let who = this.clone();
-                    let setup = PopupMenuItem::new("Who does what…").icon(IconName::Users).on_click(move |_, window, cx| {
-                        let _ = who.update(cx, |this, cx| this.open_setup(window, cx));
-                    });
-                    if alone {
-                        return menu.item(setup);
-                    }
-                    let own = PopupMenuItem::new(format!("{here} leads (this computer)")).icon(IconName::Laptop);
-                    let mut menu = menu.item(own.checked(team.lead.is_empty()).on_click(lead(String::new())));
-                    for (name, stands) in &helpers {
-                        let item =
-                            PopupMenuItem::new(format!("{name} leads")).icon(IconName::Monitor).checked(team.lead == *name);
-                        // Only the short form here, as the whole sentence stands in the dialog.
-                        let short = stands.split([',', '.']).next().unwrap_or_default();
-                        let item = if short.starts_with("is ") {
-                            item
-                        } else {
-                            PopupMenuItem::new(format!("{name} {short}")).icon(IconName::Monitor).disabled(true)
-                        };
-                        menu = menu.item(item.on_click(lead(name.clone())));
-                    }
-                    let idle = this.clone();
-                    menu.separator()
-                        .item(
-                            PopupMenuItem::new("Idle computers join by themselves")
-                                .icon(IconName::Moon)
-                                .checked(team.idle)
-                                .on_click(move |_, _, cx| {
-                                    let _ = idle.update(cx, |this, cx| this.choose_team(|t| t.idle = !t.idle, cx));
-                                }),
-                        )
-                        .item(setup)
-                })
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (room, own) = (self.team_room().unwrap_or_default(), self.own_login());
         let others = self.members(&own, &room);
@@ -515,7 +448,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The same for the next session, right below where one writes.
+    /// The same right below where one writes, for the next session or the open one.
     fn set_role_here(&mut self, n: usize, role: Role, window: &mut Window, cx: &mut Context<Self>) {
         if role == Role::Own {
             // Words need a field, which the dialog has.
@@ -524,7 +457,12 @@ impl Shell {
         }
         let (members, mut team) = (self.everyone_here(), self.team().clone());
         match change_role(&mut team, &members, n, role) {
-            Ok(()) => self.use_team(team, &members, cx),
+            Ok(()) => {
+                self.use_team(team, &members, cx);
+                if matches!(self.place, Place::Talk(_)) {
+                    self.say(true, "Its agent hears of it with your next message".into());
+                }
+            }
             Err(words) => self.say(false, words.into()),
         }
         cx.notify();
@@ -554,7 +492,7 @@ impl Shell {
         }
     }
 
-    /// Below where the next session is written: who works on it, each with its roles, and a way to add others.
+    /// Below where one writes: who works on it, each with its roles, and a way to add others.
     pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Div {
         let (members, team) = (self.everyone_here(), self.team().clone());
         let (on, off): (Vec<_>, Vec<_>) = members.iter().enumerate().partition(|(n, m)| *n == 0 || !team.is_out(m));
@@ -759,14 +697,21 @@ impl Shell {
         let talk = self.chats.talk_mut(id)?;
         let team = talk.thread.team.clone();
         let others = !team.free(&members).is_empty() || team.given(&members).next().is_some() || team.idle;
+        // One that was added or connected since then has to be told of as well, but not each time a computer comes and goes.
+        let all = team.free(&members).into_iter().chain(team.given(&members).map(|(m, _)| m)).map(|m| m.key.clone());
+        let new: Vec<String> = all.filter(|key| !talk.thread.knows.contains(key)).collect();
+        let same = new.is_empty() || !team.lead.is_empty();
         match &talk.thread.told {
-            Some(told) if *told == team => return None,
+            // Somebody else leads what it was begun for, until the person gives it others to work with.
+            _ if talk.thread.helps && team == Team::default() => return None,
+            Some(told) if *told == team && same => return None,
             // Nobody else could do anything, so there is nothing to say yet.
             None if team.lead.is_empty() && !others => return None,
             _ => {}
         }
         let mine = team.part(&device);
         talk.thread.told = Some(team.clone());
+        talk.thread.knows.extend(new);
         talk.thread.items.push(Item::Note { text: team.words(&members, &own.name(), mine), bad: false });
         Some(match (team.lead.is_empty(), others) {
             (false, _) => handover(&team.lead),
@@ -886,9 +831,7 @@ impl Shell {
         let mode = if modes.contains(&mode) { mode } else { modes[0] };
         let (title, options) = (title_of(&job.text), Options { mode, ..Options::default() });
         let (job_id, login) = (Some(job.id.clone()), login.key());
-        // Somebody else leads this, so it is told nothing of who could do what.
-        let told = Some(Team::default());
-        let thread = Thread { id: id.clone(), folder, worktree, login, options, job: job_id, told, ..Thread::default() };
+        let thread = Thread { id: id.clone(), folder, worktree, login, options, job: job_id, helps: true, ..Thread::default() };
         self.chats.talks.push(Talk { thread, ..Talk::default() });
         self.deliver_first(&id, &Words::from(asked_for(&job).as_str()), ask, cx);
         if let Some(talk) = self.chats.talk_mut(&id) {

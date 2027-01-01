@@ -4,7 +4,7 @@
 use super::Shell;
 use super::menu::{DropdownMenu as _, PopupMenuItem};
 use super::parts;
-use super::talk::{Options, Talk, Team, Thread, Words};
+use super::talk::{Options, Talk, Thread, Words};
 use crate::ipc::Request;
 use crate::providers;
 use crate::tui::Act;
@@ -77,9 +77,17 @@ impl Shell {
             None => {
                 let id = new_id("t");
                 let options = Options { mode: self.look.help_mode, ..Options::default() };
-                let (title, told) = ("Messages for this computer".into(), Some(Team::default()));
-                let thread =
-                    Thread { id: id.clone(), title, folder, login: key, options, told, contact: true, ..Thread::default() };
+                let title = "Messages for this computer".into();
+                let thread = Thread {
+                    id: id.clone(),
+                    title,
+                    folder,
+                    login: key,
+                    options,
+                    helps: true,
+                    contact: true,
+                    ..Thread::default()
+                };
                 self.chats.talks.push(Talk { thread, ..Talk::default() });
                 id
             }

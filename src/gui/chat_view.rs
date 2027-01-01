@@ -156,6 +156,8 @@ impl Shell {
             })
         };
         let writing = self.composer(cx);
+        // The one that answers for this computer works alone.
+        let who = (!t.contact).then(|| self.team_row(cx));
         // Back to the newest, for whoever reads further up.
         let up = self.chats.shown.list.is_scrolled_to_end() == Some(false);
         let newest = up.then(|| {
@@ -201,7 +203,7 @@ impl Shell {
                     .child(lines.flex_1().min_h_0().w_full().pt_2())
                     .children(newest),
             )
-            .child(column(div().pb_4().child(writing)))
+            .child(column(div().pb(px(if who.is_some() { 8.0 } else { 16.0 })).child(writing).children(who)))
             .child(shell);
         let body = div().flex().flex_1().min_h_0().w_full();
         let body = match (panel, wide) {
@@ -655,11 +657,8 @@ impl Shell {
             parts::icon_button("dictate", IconName::Mic, "Dictate")
                 .on_click(cx.listener(|this, _, window, cx| this.dictate(window, cx)))
         });
-        // A new session has its own row for that.
-        let lead = if to.is_none() && talks_here && self.place != Place::New { self.lead_menu(cx) } else { None };
         let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add));
-        let bar =
-            bar.children(speak).when(talks_here && to.is_none(), |bar| bar.child(mode)).children(lead).child(div().flex_1());
+        let bar = bar.children(speak).when(talks_here && to.is_none(), |bar| bar.child(mode)).child(div().flex_1());
         let bar = bar.children(context).children(model).child(press);
         let area = self.chats.composer.as_ref().map(|c| {
             let this = cx.weak_entity();

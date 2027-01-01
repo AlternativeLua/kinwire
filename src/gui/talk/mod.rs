@@ -397,6 +397,10 @@ pub struct Thread {
     pub team: Team,
     /// What the agent was told of that last, if anything.
     pub told: Option<Team>,
+    /// Those it was told of at some time.
+    pub knows: std::collections::BTreeSet<String>,
+    /// It was begun for somebody else, who leads.
+    pub helps: bool,
     /// The task of another computer that it was begun for, until that is done.
     pub job: Option<String>,
     /// It answers for this computer.

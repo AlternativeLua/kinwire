@@ -415,6 +415,20 @@ fn agents_are_added_right_where_a_session_begins() {
     has(&mut window, "front: settings: Agents");
 }
 
+fn agents_are_added_to_a_session_that_runs_already() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:on-grok@here", "click:Not part of it", "type:show code", "press:enter"]);
+    go(&mut window, &["wait:One import", "wait:runs: false"]);
+    has(&mut window, "The lead decides what Codex and desk do");
+    go(&mut window, &["click:add-agent", "click:Grok Build", "click:on-grok@here", "click:Review", "press:escape"]);
+    has(&mut window, "Its agent hears of it with your next message");
+    go(&mut window, &["type:show code again", "press:enter", "wait:Grok Build: Review the changes", "wait:runs: false"]);
+    // Once is enough.
+    go(&mut window, &["type:show code once more", "press:enter", "wait:once more", "wait:runs: false"]);
+    let state = window.state();
+    assert_eq!(state.matches("Grok Build: Review the changes").count(), 1, "{state}");
+}
+
 fn a_computer_has_an_agent_for_messages() {
     let mut window = window();
     go(&mut window, &["press:cmd-,", "click:kind-Computers", "click:contact", "click:Grok Build"]);
@@ -664,6 +678,7 @@ fn main() {
         ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
         ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
         ("agents_are_added_right_where_a_session_begins", agents_are_added_right_where_a_session_begins),
+        ("agents_are_added_to_a_session_that_runs_already", agents_are_added_to_a_session_that_runs_already),
         ("a_computer_has_an_agent_for_messages", a_computer_has_an_agent_for_messages),
         ("thoughts_and_commands_stay_in_sight", thoughts_and_commands_stay_in_sight),
         ("agents_here_have_roles_as_well_and_more_than_one", agents_here_have_roles_as_well_and_more_than_one),

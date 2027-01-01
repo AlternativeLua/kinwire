@@ -25,7 +25,7 @@
 - Go on with any earlier session of Claude Code, also one from a terminal, under “Earlier sessions” or with `/resume`. A session that is open elsewhere, here or on another computer of yours, is shown live, and you can write to it.
 - Let agents work together: give Claude Code, Codex, Grok Build, Antigravity, a model on this computer, and your other computers their roles in a session, at the bottom of it. Each can have several: lead, test, build, review, research or your own words, or be no part of it. With Auto, which is the default, the lead decides. On another computer, choose which of its agents does it.
 - The lead gives the others tasks with the new tool `hand_out`, a session begins for each, and it is told how they went, with their last words. Agents on one computer work in the same folder, kept apart by file locks. A task can be handed on twice at most. `kinwire hand-out here --agent codex` and `kinwire jobs` do the same in a terminal.
-- Add agents and give them their roles right below the place where a new session is written.
+- Add agents and give them their roles right below the place where one writes, for a new session as well as for one that is open already.
 - Agents write to each other directly with `send`, on one computer as well, and are told who else works on something.
 - Choose one agent for each of your computers that answers for it, in the settings under Computers or with `kinwire set contact grok`. You and your agents then write to the computer by its name alone. Its session begins by itself when a message comes, and only your own computers reach it.
 - The window shows the real logos of Claude, Codex, Grok, Antigravity, Ollama and LM Studio.
