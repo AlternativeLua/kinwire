@@ -455,13 +455,24 @@ pub async fn ensure_running(home: &Home) -> Result<()> {
     bail!("kinwire did not start; see {}", home.log().display())
 }
 
-/// Whether the first version comes after the other one. One that cannot be read counts as old.
+/// Whether the first version comes after the other one. One that cannot be read counts as old, and `1.0.0-alpha` comes before
+/// `1.0.0`.
 pub fn is_newer(version: &str, than: &str) -> bool {
-    let parts =
-        |v: &str| v.split(['-', '+']).next().unwrap_or_default().split('.').map(str::parse).collect::<Result<Vec<u32>, _>>();
+    type Parts<'a> = (Vec<u32>, bool, Vec<(bool, u32, &'a str)>);
+    fn parts(version: &str) -> Option<Parts<'_>> {
+        let version = version.split('+').next().unwrap_or_default();
+        let (numbers, before) = version.split_once('-').map_or((version, None), |(numbers, before)| (numbers, Some(before)));
+        let numbers = numbers.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?;
+        // Numbers come before words, and both in their own order.
+        let named = before.into_iter().flat_map(|b| b.split('.')).map(|part| match part.parse() {
+            Ok(number) => (false, number, ""),
+            Err(_) => (true, 0, part),
+        });
+        Some((numbers, before.is_none(), named.collect()))
+    }
     match (parts(version), parts(than)) {
-        (Ok(a), Ok(b)) => a > b,
-        (Ok(_), Err(_)) => true,
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
         _ => false,
     }
 }
@@ -501,5 +512,13 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.10.0") && is_newer("0.10.1", "0.10.0"));
         assert!(!is_newer("0.10.0", "0.10.0") && !is_newer("0.9.0", "0.10.0") && !is_newer("x", "0.1.0"));
         assert!(is_newer("0.10.0", "what"));
+        // In the order in which they are made.
+        let all =
+            ["0.10.0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta", "1.0.0", "1.0.1-alpha"];
+        for (n, version) in all.iter().enumerate() {
+            for (m, than) in all.iter().enumerate() {
+                assert_eq!(is_newer(version, than), n > m, "{version} and {than}");
+            }
+        }
     }
 }

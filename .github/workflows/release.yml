@@ -41,7 +41,9 @@ jobs:
           (cd files && sha256sum -c ./*.sha256 && [ "$(ls ./*.sha256 | wc -l)" = 4 ])
           awk -v version="${GITHUB_REF_NAME#v}" '/^## /{on = $2 == version; next} on' CHANGELOG.md > notes.md
           grep -q '^- ' notes.md || { echo "CHANGELOG.md says nothing about $GITHUB_REF_NAME"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md files/*
+          # One such as v1.0.0-alpha is a pre-release, and never the latest one.
+          case "$GITHUB_REF_NAME" in *-*) pre=true ;; *) pre=false ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease="$pre" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md files/*
           # An older version that gets done after a newer one must not take its place.
-          newest=$(gh release list --exclude-drafts --json tagName --jq '.[].tagName' | cat - <(echo "$GITHUB_REF_NAME") | sort -V | tail -1)
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$([ "$newest" = "$GITHUB_REF_NAME" ] && echo true || echo false)"
+          newest=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | cat - <(echo "$GITHUB_REF_NAME") | sort -V | tail -1)
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$([ "$pre" = false ] && [ "$newest" = "$GITHUB_REF_NAME" ] && echo true || echo false)"

@@ -4,16 +4,19 @@
 #   curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh                  the command line
 #   curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh -s -- --app      the app, which has that as well
 #
-# --version 0.11.0 takes that version instead of the newest one.
+# --pre takes the newest version even if it is a pre-release, which the app always does, as it is a preview itself.
+# --version 1.0.0-alpha takes that version.
 set -eu
 
 app=no
+pre=no
 version=
 while [ $# -gt 0 ]; do
     case $1 in
-        --app) app=yes ;;
+        --app) app=yes; pre=yes ;;
+        --pre) pre=yes ;;
         --version) shift; version=${1:?say which version} ;;
-        *) echo "install.sh knows --app and --version, and not $1" >&2; exit 1 ;;
+        *) echo "install.sh knows --app, --pre and --version, and not $1" >&2; exit 1 ;;
     esac
     shift
 done
@@ -31,6 +34,12 @@ case "$(uname -s) $(uname -m)" in
 esac
 
 site=https://github.com/AlternativeLua/kinwire/releases
+if [ -z "$version" ] && [ "$pre" = yes ] && [ -z "${KINWIRE_FROM:-}" ]; then
+    # The link to the latest one leaves out pre-releases.
+    newest=https://api.github.com/repos/AlternativeLua/kinwire/releases?per_page=1
+    version=$(curl -fsSL "$newest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+    [ -n "$version" ] || fail "the newest version could not be looked up. Try again, or name one with --version"
+fi
 if [ -n "$version" ]; then from=$site/download/v${version#v}; else from=$site/latest/download; fi
 # For trying an installer before it is published.
 from=${KINWIRE_FROM:-$from}

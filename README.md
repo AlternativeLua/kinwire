@@ -20,6 +20,9 @@ Or only the command line, for example on a server:
 curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh
 ```
 
+That takes the last stable version. With `sh -s -- --pre` at the end it takes the same one as the app, which all your
+computers should have.
+
 The app is a preview. The one for a Mac is not signed yet, so macOS blocks it when it comes from a browser, but not when it comes from this command.
 
 Then connect Claude Code with it:

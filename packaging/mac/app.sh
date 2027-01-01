@@ -9,6 +9,8 @@ if [ -z "$program" ]; then
     program=target/release/kinwire
 fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# A Mac only takes numbers here.
+version=${version%%-*}
 app=target/Kinwire.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"

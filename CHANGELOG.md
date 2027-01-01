@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.0
+## 1.0.0-alpha
 
 ### Features
 - When switching is on, a session can also move to another agent on this computer, such as Codex or a model here, once every Claude account that may take over is full. The settings list each account by agent, with its usage and a switch, instead of one line of names.
