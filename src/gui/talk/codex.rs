@@ -1,6 +1,6 @@
 //! Codex, through `codex app-server`. Written from its published schema.
 
-use super::{Ask, Change, Mode, Model, News, Options, Order, Reply, State, Step, Talks, Wants, Words};
+use super::{Ask, Change, Mode, Model, News, Options, Order, Reply, Spent, State, Step, Talks, Wants, Words};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -221,7 +221,12 @@ impl Talks for Codex {
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
                 let size = usage["modelContextWindow"].as_u64();
-                usage["last"]["totalTokens"].as_u64().map(|used| News::Context { used, size }).into_iter().collect()
+                let context = usage["last"]["totalTokens"].as_u64().map(|used| News::Context { used, size });
+                let count = |key: &str| usage["total"][key].as_u64().unwrap_or_default();
+                let cached = count("cachedInputTokens");
+                let input = count("inputTokens").saturating_sub(cached);
+                let spent = Spent { input, cached, output: count("outputTokens"), dollars: 0.0 };
+                context.into_iter().chain((!spent.is_nothing()).then_some(News::Spent(spent))).collect()
             }
             "serverRequest/resolved" => vec![News::Gone(params["requestId"].clone())],
             "turn/completed" => {

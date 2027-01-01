@@ -1490,7 +1490,9 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
             // As the agent names them, where the way to the project goes through a link.
             let talks = Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone()));
             // A model on this computer has nothing to do with an account that could be followed from elsewhere.
-            Box::new(talks.with_remote(engine.remote && login.provider.is_claude() && !login.provider.is_local()))
+            // Nor has one that is paid for with a key.
+            let followed = login.provider.is_claude() && !login.provider.is_local() && !crate::keys::is_keyed(&login);
+            Box::new(talks.with_remote(engine.remote && followed))
         }
     };
     place(&mut command, &folder, path);
@@ -1499,6 +1501,7 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
 
 #[cfg(test)]
 mod tests {
+    use super::super::talk::Spent;
     use super::*;
 
     #[test]
@@ -1521,7 +1524,7 @@ mod tests {
         let mut items = vec![you(), said(), step(vec![Change::whole("a", "x", '+')]), said()];
         let none = HashSet::new();
         assert_eq!(rows(&items, true, &none, false), [Row::You(0), Row::Said(1), Row::Step(2), Row::Said(3), Row::Works]);
-        items.push(Item::End { ms: 5, at: 0 });
+        items.push(Item::End { ms: 5, at: 0, spent: Spent::default() });
         let folded = [
             Row::You(0),
             Row::Fold { end: 4, open: false },
@@ -1533,7 +1536,7 @@ mod tests {
         let opened = rows(&items, false, &HashSet::from([4]), false);
         assert_eq!(&opened[1..4], [Row::Fold { end: 4, open: true }, Row::Said(1), Row::Step(2)]);
         // An answer without any work has nothing to fold.
-        items.extend([you(), said(), Item::End { ms: 1, at: 0 }]);
+        items.extend([you(), said(), Item::End { ms: 1, at: 0, spent: Spent::default() }]);
         assert_eq!(&rows(&items, false, &none, false)[5..], [Row::You(5), Row::Said(6), Row::Foot { said: 6, end: 7 }]);
 
         // Looking around is one line, and what did something stands alone.

@@ -131,22 +131,33 @@ fn spare_name(key: &str) -> String {
     if key.is_empty() { "usual".into() } else { key.into() }
 }
 
-/// Whether this login may take the work. Empty means every other login here.
+/// Whether every message of it costs money. Work only goes there if the person named it, and never because nothing was chosen.
+fn is_paid(key: &str) -> bool {
+    providers::parse(key).is_ok_and(|login| crate::keys::is_keyed(&login))
+}
+
+/// Whether this login may take the work. Empty means every other login here that has a plan.
 pub fn spare_on(spares: &str, key: &str) -> bool {
     let spares = spares.trim();
     if spares == "none" {
         return false;
     }
     if spares.is_empty() {
-        return true;
+        return !is_paid(key);
     }
     let name = spare_name(key);
     spares.split_whitespace().any(|n| n == name)
 }
 
-/// What to store after ticking accounts. All of them is empty, none of them is `none`.
+/// What to store after ticking accounts. All of them that have a plan is empty, none of them is `none`.
 pub fn store_spares<'a>(on: impl IntoIterator<Item = &'a str>, all: &[String]) -> String {
+    store_with(on, all, is_paid)
+}
+
+fn store_with<'a>(on: impl IntoIterator<Item = &'a str>, all: &[String], is_paid: impl Fn(&str) -> bool) -> String {
     let on: Vec<String> = on.into_iter().map(spare_name).collect();
+    // One that costs money has to be named, so that is no longer all of them without a name.
+    let all: Vec<&String> = all.iter().filter(|key| !is_paid(key)).collect();
     if on.is_empty() {
         return "none".into();
     }
@@ -319,6 +330,9 @@ pub fn pick_here_with(
     plans: &HashMap<String, Plan>,
 ) -> Pick {
     let mut local = logins_here();
+    if spares.trim().is_empty() {
+        local.retain(|key| !is_paid(key));
+    }
     // Whether the chosen agent can be opened is found out, and said, when it is.
     if let Ok(login) = providers::parse(preferred) {
         let key = login.key();
@@ -381,6 +395,11 @@ mod tests {
         assert_eq!(store_spares(["", "home"], &[String::new(), "home".into()]), "");
         assert_eq!(store_spares(std::iter::empty(), &[String::new()]), "none");
         assert_eq!(store_spares(["codex"], &[String::new(), "codex".into()]), "codex");
+        // An account that costs money is only used once it is named.
+        let (all, paid) = ([String::new(), "home".into(), "api".into()], |key: &str| key == "api");
+        assert_eq!(store_with(["", "home"], &all, paid), "");
+        assert_eq!(store_with(["", "home", "api"], &all, paid), "usual home api");
+        assert_eq!(store_with(["api"], &all, paid), "api");
         assert_eq!(parse_models("Opus  sonnet opus").unwrap(), "opus sonnet");
         assert!(parse_models("../x").is_err());
         assert_eq!(family("claude-opus-5-5"), "opus");

@@ -1,6 +1,6 @@
 //! Claude Code, as its own SDKs talk to it: `claude -p` with JSON in both directions. Also with models on this computer.
 
-use super::{Ask, Change, Command, Hunk, Mode, Model, News, Options, Order, Question, Reply, State, Step, Talks, Wants};
+use super::{Ask, Change, Command, Hunk, Mode, Model, News, Options, Order, Question, Reply, Spent, State, Step, Talks, Wants};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -186,6 +186,19 @@ fn context(result: &Value) -> Option<News> {
     Some(News::Context { used: used + count("output_tokens"), size: sizes.max() })
 }
 
+/// Everything since the conversation began, for all models that worked on it.
+fn spent(result: &Value) -> Option<News> {
+    let mut all = Spent::default();
+    for model in result["modelUsage"].as_object()?.values() {
+        let count = |key: &str| model[key].as_u64().unwrap_or_default();
+        all.input += count("inputTokens") + count("cacheCreationInputTokens");
+        all.cached += count("cacheReadInputTokens");
+        all.output += count("outputTokens");
+        all.dollars += model["costUSD"].as_f64().unwrap_or_default();
+    }
+    (!all.is_nothing()).then_some(News::Spent(all))
+}
+
 /// The kinds of pictures a model can look at.
 pub fn picture(path: &std::path::Path) -> Option<&'static str> {
     Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
@@ -296,7 +309,7 @@ impl Talks for Claude {
                 let errors = line["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
                 let words = line["result"].as_str().map_or_else(|| errors.join("\n"), String::from);
                 let words = if words.is_empty() { "The turn ended with an error".into() } else { words };
-                context(line).into_iter().chain([News::Ended { problem: failed.then_some(words) }]).collect()
+                context(line).into_iter().chain(spent(line)).chain([News::Ended { problem: failed.then_some(words) }]).collect()
             }
             _ => Vec::new(),
         };
@@ -444,6 +457,13 @@ mod tests {
             json!({ "type": "result", "subtype": "success", "usage": usage, "modelUsage": { "m": { "contextWindow": 200 } } });
         let (news, _) = claude.heard(&line);
         assert_eq!(news, [News::Context { used: 100, size: Some(200) }, News::Ended { problem: None }]);
+        // What helpers used with another model counts as well.
+        let used = json!({
+            "a": { "inputTokens": 5, "cacheCreationInputTokens": 10, "cacheReadInputTokens": 100, "outputTokens": 7, "costUSD": 0.5 },
+            "b": { "inputTokens": 1, "outputTokens": 2, "costUSD": 0.25 },
+        });
+        let (news, _) = claude.heard(&json!({ "type": "result", "subtype": "success", "modelUsage": used }));
+        assert_eq!(news[0], News::Spent(Spent { input: 16, cached: 100, output: 9, dollars: 0.75 }));
     }
 
     #[test]

@@ -312,7 +312,7 @@ impl Shell {
                 div().child(row.test_support())
             }
             Row::Foot { said, end } => {
-                let (Some(Item::Said { text }), Some(Item::End { at, .. })) = (items.get(said), items.get(end)) else {
+                let (Some(Item::Said { text }), Some(Item::End { at, spent, .. })) = (items.get(said), items.get(end)) else {
                     return div().into_any_element();
                 };
                 let text = text.clone();
@@ -322,7 +322,8 @@ impl Shell {
                     time => format!("{time} ago"),
                 });
                 let foot = div().flex().items_center().gap_2().ml(px(-6.0)).pb_2().child(copy);
-                foot.children(when.map(|w| parts::muted(w).text_size(px(12.0))))
+                let used = super::api::spent_line("turn-used", spent, &talk.thread.login);
+                foot.children(when.map(|w| parts::muted(w).text_size(px(12.0)))).children(used)
             }
             Row::Fold { end, open } => {
                 let Some(Item::End { ms, .. }) = items.get(end) else { return div().into_any_element() };
@@ -700,13 +701,14 @@ impl Shell {
             let about = format!("{} of {} tokens in mind", view::short(used), view::short(size));
             parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tipped(about)
         });
+        let used = talk.and_then(|t| super::api::spent_line("used-up", &t.thread.used_up(), &t.thread.login));
         let speak = (super::dictate::THERE && talks_here).then(|| {
             parts::icon_button("dictate", IconName::Mic, "Dictate")
                 .on_click(cx.listener(|this, _, window, cx| this.dictate(window, cx)))
         });
         let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add));
         let bar = bar.children(speak).when(talks_here && to.is_none(), |bar| bar.child(mode)).child(div().flex_1());
-        let bar = bar.children(context).children(model).child(press);
+        let bar = bar.children(used).children(context).children(model).child(press);
         let area = self.chats.composer.as_ref().map(|c| {
             let this = cx.weak_entity();
             let area = Textarea::new(&c.area)

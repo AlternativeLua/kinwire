@@ -90,6 +90,45 @@ pub struct Command {
     pub about: String,
 }
 
+/// What was used of a model, and what the agent thinks that costs with a key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spent {
+    pub input: u64,
+    /// Read before, and so for less.
+    pub cached: u64,
+    pub output: u64,
+    pub dollars: f64,
+}
+
+impl Spent {
+    pub fn tokens(&self) -> u64 {
+        self.input + self.cached + self.output
+    }
+
+    pub fn is_nothing(&self) -> bool {
+        self.tokens() == 0
+    }
+
+    fn with(self, more: &Self) -> Self {
+        Self {
+            input: self.input + more.input,
+            cached: self.cached + more.cached,
+            output: self.output + more.output,
+            dollars: self.dollars + more.dollars,
+        }
+    }
+
+    fn since(self, before: &Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(before.input),
+            cached: self.cached.saturating_sub(before.cached),
+            output: self.output.saturating_sub(before.output),
+            dollars: (self.dollars - before.dollars).max(0.0),
+        }
+    }
+}
+
 /// What the person sends: words, and pictures by where they are.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Kept")]
@@ -236,6 +275,8 @@ pub enum Item {
         ms: i64,
         #[serde(default)]
         at: i64,
+        #[serde(default, skip_serializing_if = "Spent::is_nothing")]
+        spent: Spent,
     },
 }
 
@@ -290,6 +331,8 @@ pub enum News {
         used: u64,
         size: Option<u64>,
     },
+    /// Everything that was used since the agent began this conversation.
+    Spent(Spent),
     /// What the agent calls this conversation, to go on with it later.
     Session(String),
     /// The account that was chosen for it.
@@ -406,6 +449,8 @@ pub struct Thread {
     pub draft: Words,
     /// Tokens the agent has in mind, and how many fit.
     pub context: Option<(u64, u64)>,
+    /// What was used, by what the agent calls the conversation, as it can begin a new one here.
+    pub spent: std::collections::BTreeMap<String, Spent>,
     pub team: Team,
     /// What the agent was told of that last, if anything.
     pub told: Option<Team>,
@@ -421,6 +466,11 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// All that was used in it.
+    pub fn used_up(&self) -> Spent {
+        self.spent.values().fold(Spent::default(), Spent::with)
+    }
+
     pub fn place(&self) -> &std::path::Path {
         self.worktree.as_ref().map_or(&self.folder, |w| &w.path)
     }
@@ -468,6 +518,8 @@ pub struct Talk {
     pub thread: Thread,
     /// When the turn began that runs now.
     pub began: Option<i64>,
+    /// What was used before that turn.
+    pub before: Spent,
     /// Some of what it said is here, and the rest is on its way.
     pub writes: bool,
     /// The same for what it thinks.
@@ -535,6 +587,7 @@ impl Talk {
 
     fn begin(&mut self) {
         self.began = Some(now());
+        self.before = self.thread.used_up();
         self.thread.news = false;
         self.thread.settled = false;
     }
@@ -609,7 +662,8 @@ impl Talk {
         self.writes = false;
         self.stopping = false;
         if let Some(began) = self.began.take() {
-            self.thread.items.push(Item::End { ms: (now() - began).max(0), at: now() });
+            let spent = self.thread.used_up().since(&self.before);
+            self.thread.items.push(Item::End { ms: (now() - began).max(0), at: now(), spent });
             self.thread.used = now();
             self.thread.news = true;
         }
@@ -633,7 +687,7 @@ impl Talk {
         // An agent can name its steps anew in each turn.
         let turn = items.iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |end| end + 1);
         // Whatever else comes ends a thought.
-        self.thinks &= matches!(news, News::Thinks(_) | News::Thought(_) | News::Context { .. });
+        self.thinks &= matches!(news, News::Thinks(_) | News::Thought(_) | News::Context { .. } | News::Spent(_));
         match news {
             News::Models(_) | News::Commands(_) | News::Began | News::Limit(_) | News::Switch(_) => {}
             News::Using(model) => self.using = model,
@@ -645,6 +699,18 @@ impl Talk {
             News::Context { used, size } => {
                 let known = self.thread.context.map(|(_, size)| size);
                 self.thread.context = size.or(known).filter(|size| *size > 0).map(|size| (used, size));
+            }
+            News::Spent(all) => {
+                let session = self.thread.session.clone().unwrap_or_default();
+                if turn > 0 && !self.thread.spent.contains_key(&session) {
+                    // It is from before this was counted, so what this turn alone used is not known.
+                    self.before = self.before.with(&all);
+                }
+                let known = self.thread.spent.entry(session).or_default();
+                // It counts up. After a crash an agent can begin at nothing again, which does not undo what was used.
+                if all.tokens() >= known.tokens() {
+                    *known = all;
+                }
             }
             News::Session(id) => self.thread.session = Some(id),
             News::Login(login) => {
@@ -764,6 +830,33 @@ mod tests {
             changes: vec![],
         };
         News::Step(step)
+    }
+
+    #[test]
+    fn what_a_turn_used_is_told_from_the_rest() {
+        let mut talk = Talk::default();
+        let all = |input, dollars| News::Spent(Spent { input, dollars, ..Spent::default() });
+        let turn = |talk: &mut Talk, news: Vec<News>| {
+            talk.say(&"Go".into());
+            talk.heard(News::Session("s".into()));
+            news.into_iter().for_each(|n| drop(talk.heard(n)));
+            talk.heard(News::Ended { problem: None });
+            match talk.thread.items.last() {
+                Some(Item::End { spent, .. }) => (spent.input, spent.dollars),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(turn(&mut talk, vec![all(100, 0.5)]), (100, 0.5));
+        assert_eq!(turn(&mut talk, vec![all(160, 0.75)]), (60, 0.25));
+        // An agent that crashed counts from nothing again.
+        assert_eq!(turn(&mut talk, vec![all(0, 0.0)]), (0, 0.0));
+        assert_eq!(talk.thread.used_up().input, 160);
+        // One from before this was counted does not put all of it on its next turn.
+        talk.thread.spent.clear();
+        assert_eq!(turn(&mut talk, vec![all(900, 2.0)]), (0, 0.0));
+        assert_eq!(turn(&mut talk, vec![all(950, 2.5)]), (50, 0.5));
+        // What is kept without it can still be read.
+        assert!(matches!(serde_json::from_str(r#"{"kind":"end","ms":5}"#).unwrap(), Item::End { ms: 5, .. }));
     }
 
     #[test]

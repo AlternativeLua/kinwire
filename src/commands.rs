@@ -354,6 +354,7 @@ fn start(home: &Home, login: &Login, args: Vec<OsString>) -> Result<()> {
         }
         Kind::Single => take_part(login)?,
     }
+    kinwire::keys::hand_over(login, &mut agent)?;
     Err(agent.args(args).exec()).with_context(|| format!("cannot start {}", provider.program))
 }
 

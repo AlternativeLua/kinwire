@@ -10,6 +10,7 @@ pub mod home;
 pub mod ipc;
 pub mod issues;
 pub mod jobs;
+pub mod keys;
 pub mod launch;
 pub mod locks;
 pub mod machine;

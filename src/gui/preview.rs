@@ -370,7 +370,7 @@ fn earlier(game: &Path) -> Vec<Thread> {
     done.items = vec![
         Item::You { text: "Rewrite the quickstart guide".into(), at: now(), images: vec![] },
         Item::Said { text: "It is half as long now.".into() },
-        Item::End { ms: 134_000, at: now() - 24 * MINUTE },
+        Item::End { ms: 134_000, at: now() - 24 * MINUTE, spent: super::talk::Spent::default() },
     ];
     done.news = true;
     let mut tree = thread("t-tree", "Cache search results", game.into(), "", 190);
@@ -432,7 +432,7 @@ while read -r line; do printf 'you said: %s\n' "$line"; [ "$line" = stop ] && ex
 const TALKS: &str = r##"#!/bin/sh
 say() { printf '%s\n' "$1"; }
 text() { say '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
-ends() { say '{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"iterations":[{"input_tokens":2000,"cache_read_input_tokens":80000,"output_tokens":2000}]},"modelUsage":{"m":{"contextWindow":200000}}}'; }
+ends() { say '{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"iterations":[{"input_tokens":2000,"cache_read_input_tokens":80000,"output_tokens":2000}]},"modelUsage":{"m":{"contextWindow":200000,"inputTokens":4000,"cacheReadInputTokens":80000,"outputTokens":2000,"costUSD":0.42}}}'; }
 wants() { say '{"type":"control_request","request_id":"'"$1"'","request":{"subtype":"can_use_tool","tool_name":"'"$2"'","input":'"$3"',"permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}}'; }
 P='src/net/predict.rs'
 while read -r line; do case "$line" in

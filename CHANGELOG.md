@@ -9,6 +9,8 @@
 - A sign that moves says what an agent does right now: thinking, writing, reading, changing files or running a command.
 - Favourite sessions stand above all environments in the sidebar.
 - Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an environment at once. What Claude Code kept goes to the trash.
+- Use an API key instead of a plan: add one for Claude Code, Codex or Grok Build in the settings under Accounts. Each gets an account of its own, and switching never goes there by itself unless you turn that on.
+- See how many tokens each message and session used, and with an API key what that costs.
 
 ### Fixes
 - Files that were dropped right after typing were ignored.

@@ -6,6 +6,7 @@
 
 mod agents;
 mod answers;
+mod api;
 mod chat;
 mod chat_view;
 mod code;
@@ -295,6 +296,7 @@ enum Front {
     Settings(settings::Sheet),
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
+    Key(api::Adding),
     Team(team::Setup),
     /// Whether this agent may be set up, and what that means.
     SetUp(crate::providers::Login, Vec<String>),
@@ -1070,6 +1072,7 @@ impl Shell {
             Some(Front::Forget(all, _)) => format!("forget {:?}?", all.iter().map(|p| &p.title).collect::<Vec<_>>()),
             Some(Front::Clear(name, ids)) => format!("clear {} of {name}?", ids.len()),
             Some(Front::Name(..)) => "name?".into(),
+            Some(Front::Key(adding)) => adding.state(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),

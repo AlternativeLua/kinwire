@@ -150,6 +150,10 @@ impl Shell {
                 let foot = div().flex().justify_end().pt_6().child(done).into_any_element();
                 Card { title: "Rename".into(), body: vec![field, foot], wide: 420.0 }
             }
+            Some(Front::Key(adding)) => {
+                let body = vec![self.key_dialog(adding, cx).into_any_element()];
+                Card { title: "Add an API key".into(), body, wide: 480.0 }
+            }
             Some(Front::Team(setup)) => Card {
                 title: "Who works on this".into(),
                 body: vec![self.setup_dialog(setup, cx).into_any_element()],

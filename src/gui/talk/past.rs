@@ -2,7 +2,7 @@
 //! on with them here.
 
 use super::claude::Claude;
-use super::{Item, News, Talk, Talks as _, title_of};
+use super::{Item, News, Spent, Talk, Talks as _, title_of};
 use crate::claude::{login_folder, logins};
 use serde_json::Value;
 use std::fs::File;
@@ -159,7 +159,7 @@ pub fn read(past: &Past) -> std::io::Result<Vec<Item>> {
     // A turn is over when the next one begins, as nothing in the file says so.
     let end = |talk: &mut Talk, began: &mut Option<i64>, last: i64| {
         if let Some(began) = began.take() {
-            talk.thread.items.push(Item::End { ms: (last - began).max(0), at: last });
+            talk.thread.items.push(Item::End { ms: (last - began).max(0), at: last, spent: Spent::default() });
         }
     };
     while lines.read_until(b'\n', &mut line)? > 0 {

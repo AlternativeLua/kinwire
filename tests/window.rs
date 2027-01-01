@@ -757,6 +757,18 @@ fn history_is_deleted() {
     has_not(&mut window, "Upgrade to Rust");
 }
 
+fn a_key_is_asked_for_and_never_shown() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Accounts", "click:new-key"]);
+    has(&mut window, "front: key for claude");
+    go(&mut window, &["click:key-for-grok"]);
+    has(&mut window, "front: key for grok");
+    go(&mut window, &["click:key-itself", "type:xai-very-secret-0123456789", "press:enter", "wait:Nothing is kept in a preview"]);
+    has_not(&mut window, "very-secret");
+    go(&mut window, &["press:escape"]);
+    has(&mut window, "front: None");
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -811,6 +823,7 @@ fn main() {
         ("files_are_dropped_anywhere_on_the_page", files_are_dropped_anywhere_on_the_page),
         ("favourites_stand_above_everything", favourites_stand_above_everything),
         ("history_is_deleted", history_is_deleted),
+        ("a_key_is_asked_for_and_never_shown", a_key_is_asked_for_and_never_shown),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let mut failed = 0;

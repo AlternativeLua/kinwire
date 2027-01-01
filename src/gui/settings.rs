@@ -48,13 +48,14 @@ const WINDOW: &str = "Window";
 const COMPUTERS: &str = "Computers";
 const ENVIRONMENTS: &str = "Environments";
 pub const AGENTS: &str = "Agents";
+pub const ACCOUNTS: &str = "Accounts";
 const NOTIFICATIONS: &str = "Notifications";
 
 /// The kind a setting belongs to. The overview in the terminal has them all below each other.
 fn kind_of(set: &Set) -> (&'static str, IconName) {
     match set {
         Set::Device | Set::Person | Set::Network => ("This computer", IconName::Laptop),
-        Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares | Set::AccountModels => ("Accounts", IconName::Gauge),
+        Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares | Set::AccountModels => (ACCOUNTS, IconName::Gauge),
         Set::Room(_) | Set::AddRoom => (ENVIRONMENTS, IconName::Folder),
         Set::Help | Set::HelpAfter => (COMPUTERS, IconName::Network),
         Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => (AGENTS, IconName::Bot),
@@ -446,6 +447,12 @@ impl Shell {
             lines.push(Line { words: String::new(), element: head });
             lines.append(rules);
             *rules = lines;
+        }
+        if let Some((.., lines)) = kinds.iter_mut().find(|(name, ..)| *name == ACCOUNTS) {
+            let keys = self.key_lines(cx).into_iter().map(|(words, element)| Line { words, element });
+            let head = parts::heading("Plans").pt_2().into_any_element();
+            // First, as the rest is long.
+            lines.splice(0..0, keys.chain([Line { words: String::new(), element: head }]));
         }
         let tells = self.tell_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
         kinds.insert(1, (NOTIFICATIONS, IconName::Bell, tells));
