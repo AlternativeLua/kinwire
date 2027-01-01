@@ -1070,8 +1070,20 @@ impl Shell {
             return cx.notify();
         }
         let below = matches!(self.front, Some(Front::Settings(_))) && self.layer().is_some();
-        if !below && self.front.take().is_some() {
+        if !below && let Some(front) = self.front.take() {
             self.focus_back(window, cx);
+            // Those are opened from the settings, and one goes back to where one was.
+            let from = match &front {
+                Front::Cluster(_) | Front::ClusterCode(_) | Front::Servers(_) => Some(settings::CLUSTERS),
+                Front::Server(_) | Front::Plugin(_) => Some(settings::PLUGINS),
+                Front::Key(_) => Some(settings::ACCOUNTS),
+                Front::ClearWeb => Some(settings::WINDOW),
+                Front::Drop(gone) => gone.page(),
+                _ => None,
+            };
+            if let Some(page) = from {
+                self.open_settings_at(page, window, cx);
+            }
         } else if !self.brain.layers.is_empty() {
             self.press(KeyCode::Esc, window, cx);
         }
@@ -1393,7 +1405,10 @@ impl Render for Shell {
             .h(px(parts::HEADER))
             .flex()
             .items_center()
-            .child(div().occlude().child(corner));
+            .gap_1()
+            .child(div().occlude().child(corner))
+            // It goes along, as it has no other place without the sidebar.
+            .when(!parts::side_shown(), |top| top.child(div().occlude().child(self.bell(cx))));
         // At the bottom, where nothing else of the window ever is.
         let trouble = self.trouble(cx).or_else(|| self.command_note(cx));
         // Tests say themselves whether there is a frame.
@@ -1401,7 +1416,12 @@ impl Render for Shell {
             parts::set_own_frame(matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }));
         }
         let front = self.front_layer(window, cx);
-        let back = if front.is_empty() { 1.0 } else { BACK };
+        let back = match front.len() {
+            0 => 1.0,
+            1 => BACK,
+            // The settings step back as well then, and nobody can read two pages through each other.
+            _ => 0.0,
+        };
         div()
             .id("kinwire")
             .key_context(CONTEXT)

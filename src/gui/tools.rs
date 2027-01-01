@@ -97,6 +97,12 @@ pub struct NewPlugin {
 pub enum Gone {
     Server(Server),
     Plugin(Plugin),
+    /// A cluster of one's computers, by its name.
+    Cluster(String),
+    /// Servers that run jobs, by their name.
+    Jobs(String),
+    /// An automation: what it is known by, and its name.
+    Plan(String, String),
 }
 
 impl Gone {
@@ -104,6 +110,16 @@ impl Gone {
         match self {
             Gone::Server(server) => &server.name,
             Gone::Plugin(plugin) => &plugin.name,
+            Gone::Cluster(name) | Gone::Jobs(name) | Gone::Plan(_, name) => name,
+        }
+    }
+
+    /// The page of the settings that it is on.
+    pub fn page(&self) -> Option<&'static str> {
+        match self {
+            Gone::Server(_) | Gone::Plugin(_) => Some(super::settings::PLUGINS),
+            Gone::Cluster(_) | Gone::Jobs(_) => Some(super::settings::CLUSTERS),
+            Gone::Plan(..) => None,
         }
     }
 }
@@ -226,8 +242,13 @@ impl Shell {
 
     pub(super) fn drop_tool(&mut self, gone: &Gone, window: &mut Window, cx: &mut Context<Self>) {
         self.front = None;
-        self.open_settings_at(super::settings::PLUGINS, window, cx);
+        if let Some(page) = gone.page() {
+            self.open_settings_at(page, window, cx);
+        }
         let server = match gone {
+            Gone::Cluster(name) => return self.drop_cluster(name, window, cx),
+            Gone::Jobs(name) => return self.drop_servers(name, cx),
+            Gone::Plan(id, _) => return self.delete_plan(id, window, cx),
             Gone::Plugin(plugin) => return self.change_plugin(plugin.clone(), Do::Remove, window, cx),
             Gone::Server(server) => server.clone(),
         };
@@ -374,7 +395,7 @@ impl Shell {
         (format!("{} {} {word} mcp server connector", server.name, server.place), row.test_support().into_any_element())
     }
 
-    fn away_button(&self, id: SharedString, gone: Gone, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn away_button(&self, id: SharedString, gone: Gone, cx: &mut Context<Self>) -> AnyElement {
         let button = parts::icon_button(id, IconName::Trash, "Remove it");
         let button = button.on_click(cx.listener(move |this, _, window: &mut Window, cx| {
             this.front = Some(Front::Drop(gone.clone()));
@@ -406,7 +427,7 @@ impl Shell {
     }
 
     fn ask_for_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("docs"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("For example docs"));
         let what = cx.new(|cx| InputState::new(window, cx).placeholder("https://… or npx -y some-server"));
         let token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Only if it asks for one"));
         for field in [&name, &what, &token] {
@@ -653,6 +674,9 @@ impl Shell {
             Gone::Server(_) => "The agent can no longer use it, and a sign-in to it is forgotten as well.".into(),
             Gone::Plugin(p) if p.scope == "user" => "Its commands, skills and servers go with it, in every project.".into(),
             Gone::Plugin(_) => format!("Its commands, skills and servers go with it, in {place}."),
+            Gone::Cluster(_) => "Its computers stay paired, and only no longer count as one.".into(),
+            Gone::Jobs(_) => "Sessions can no longer run jobs there. Nothing changes on the servers.".into(),
+            Gone::Plan(..) => "It begins no more sessions. Those it began stay.".into(),
         }
     }
 }

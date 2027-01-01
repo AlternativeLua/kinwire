@@ -126,8 +126,8 @@ impl Claude {
                 ("Go on with this plan?".into(), String::new(), Wants::Plan(plan))
             }
             "Bash" => ("Run this command?".into(), what, Wants::Leave { always }),
-            "Write" => ("Write this file?".into(), what, Wants::Leave { always }),
-            "Edit" | "MultiEdit" | "NotebookEdit" => ("Change this file?".into(), what, Wants::Leave { always }),
+            "Write" => ("Write this file?".into(), proposed(what, input), Wants::Leave { always }),
+            "Edit" | "MultiEdit" | "NotebookEdit" => ("Change this file?".into(), proposed(what, input), Wants::Leave { always }),
             _ if tool.starts_with("mcp__") && tool.contains(crate::browse::NAME) => {
                 let title = match tool.rsplit("__").next().unwrap_or_default() {
                     "open" => "Open this page?",
@@ -482,6 +482,26 @@ impl Talks for Claude {
     }
 }
 
+/// Which file it is about, and below that the lines that would go and come.
+fn proposed(file: String, input: &Value) -> String {
+    let mut out = vec![file];
+    let edits = input["edits"].as_array().map_or_else(|| vec![input], |all| all.iter().collect());
+    for edit in edits {
+        let lines = |sign: char, name: &str| -> Vec<String> {
+            edit[name].as_str().unwrap_or_default().lines().map(|line| format!("{sign} {line}")).collect()
+        };
+        let new = ["new_string", "new_source", "content"].into_iter().flat_map(|name| lines('+', name));
+        let all: Vec<String> = lines('−', "old_string").into_iter().chain(new).collect();
+        if edit["edit_mode"] == "delete" {
+            out.push("This cell is deleted".into());
+        } else if edit["replace_all"] == true {
+            out.push("Everywhere in the file:".into());
+        }
+        out.extend(all);
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Item, Talk};
@@ -662,5 +682,16 @@ mod tests {
         let (news, _) =
             claude.heard(&json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-opus-5-5" }));
         assert_eq!(news[2], News::Using("claude-opus-5-5".into()));
+    }
+
+    #[test]
+    fn a_change_is_shown_before_it_is_allowed() {
+        let edit = json!({"old_string": "a\nb", "new_string": "c"});
+        assert_eq!(proposed("x.rs".into(), &edit), "x.rs\n− a\n− b\n+ c");
+        let all = json!({"edits": [edit, {"old_string": "d", "new_string": "", "replace_all": true}]});
+        assert_eq!(proposed("x.rs".into(), &all), "x.rs\n− a\n− b\n+ c\nEverywhere in the file:\n− d");
+        assert_eq!(proposed("x.rs".into(), &json!({"content": "new"})), "x.rs\n+ new");
+        assert_eq!(proposed("x.rs".into(), &json!({})), "x.rs");
+        assert!(proposed("x.ipynb".into(), &json!({"edit_mode": "delete"})).contains("deleted"));
     }
 }

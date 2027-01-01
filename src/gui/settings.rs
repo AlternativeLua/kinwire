@@ -44,7 +44,7 @@ struct Line {
 
 type Kind = (&'static str, IconName, Vec<Line>);
 
-const WINDOW: &str = "Window";
+pub const WINDOW: &str = "Window";
 const LOOK: &str = "Appearance";
 const COMPUTERS: &str = "Computers";
 const ENVIRONMENTS: &str = "Environments";
@@ -275,7 +275,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .max_w(px(240.0))
+                    .max_w(px(320.0))
                     .text_color(theme::muted())
                     .child(div().min_w_0().truncate().child(value.clone()))
                     .child(small_icon(IconName::ChevronRight));
@@ -438,7 +438,7 @@ impl Shell {
             IconName::MessageCircle,
             "Agent for messages",
             about,
-            self.contact_menu(cx),
+            at_end(self.contact_menu(cx)),
         );
         let contact = Line { words: format!("Agent for messages {about} contact"), element: contact.into_any_element() };
         let mode = (d.settings.help == "asked" || d.settings.help == "idle" || !d.settings.contact.is_empty())

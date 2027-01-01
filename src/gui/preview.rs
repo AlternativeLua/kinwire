@@ -473,7 +473,7 @@ while read -r line; do case "$line" in
     say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"'$P'"}}]}}'
     say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"fn step(&mut self) {\n    self.place = place;\n}"}]}}'
     say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":"Edit","input":{"file_path":"'$P'"}}]}}'
-    wants a Edit '{"file_path":"'$P'"}' ;;
+    wants a Edit '{"file_path":"'$P'","old_string":"    self.place = place;","new_string":"    self.past.push(place);\n    self.place = self.guess();"}' ;;
   esac ;;
 *'"allow"'*'"questions"'*) text 'Good choice.'; ends ;;
 *'"allow"'*'"plan"'*) text 'Then I begin.'; ends ;;

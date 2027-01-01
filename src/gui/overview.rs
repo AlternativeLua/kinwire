@@ -117,7 +117,7 @@ impl Shell {
         let (sign, word) = match super::chat::Chats::state(talk) {
             Some((sign, word)) => (sign, word),
             None if talk.orders.is_some() => (Mark::Full, "Online"),
-            None => (Mark::Empty, "Offline"),
+            None => (Mark::Empty, "Not running"),
         };
         parts::row(SharedString::from(format!("goes-on-{id}")), false)
             .child(parts::agent_icon(icon))
@@ -146,7 +146,7 @@ impl Shell {
             cx.stop_propagation();
             this.write_about(folder.clone(), &text, window, cx);
         }));
-        div().flex_none().invisible().group_hover(format!("issue-{}", line.key), |b| b.visible()).child(button)
+        div().flex_none().child(parts::quiet(button).text_color(theme::muted()))
     }
 
     fn issue_entries(&self, room: &str, env: &Env, order: &mut Vec<Row>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -258,7 +258,8 @@ impl Shell {
             self.entry(format!("lock-{}", l.id), Row::Lock(l.id.clone()), order, cx)
                 .child(parts::lead(small_icon(IconName::Lock)))
                 .child(parts::told("path", path(300.0, l.path.clone()).flex_shrink(1.0).min_w(px(120.0)), why))
-                .child(rest(l.holder.clone()).text_color(theme::muted()))
+                .child(div().flex_1())
+                .child(parts::muted(l.holder.clone()).flex_none())
                 .child(parts::told("frees", time(frees), about))
                 .test_support()
                 .into_any_element()
@@ -282,7 +283,7 @@ impl Shell {
             });
             does.push(button.tooltip("Start a session in this folder").on_click(press).into_any_element());
         }
-        let name = parts::muted(place).min_w_0().truncate();
+        let name = parts::muted(place).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle();
         let mut sessions: Vec<AnyElement> = self.talks_in(env, false).into_iter().map(|t| self.talk_entry(t, cx)).collect();
         sessions.extend(self.agents_in(d, env).into_iter().map(|a| self.agent_entry(d, a, order, cx)));
         if sessions.is_empty() {
@@ -324,9 +325,8 @@ impl Shell {
             }))
         };
         let hush = view::minutes_left(d.settings.quiet_until);
-        let own = d.device.clone();
-        let here = parts::row("this-computer", false)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_computer(&own, window, cx)))
+        let here = self
+            .entry("this-computer", Row::Computer(d.device.clone()), order, cx)
             .flex()
             .items_center()
             .gap_2()
@@ -358,7 +358,8 @@ impl Shell {
             lines.extend(self.machine_line(&p.name, cx).map(|line| line.into_any_element()));
         }
         if d.peers.is_empty() {
-            lines.push(quiet_line("Add another one to work together with its agents"));
+            let words = quiet_line("Add another one to work together with its agents");
+            lines.push(div().pl(px(24.0)).child(words).into_any_element());
         }
         let lines = div().flex().flex_col().pt_1().children(lines);
         card()

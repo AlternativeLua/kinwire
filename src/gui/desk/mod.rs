@@ -731,16 +731,16 @@ impl Shell {
             (!those.is_empty()).then(|| those.join(" and "))
         };
         let words = match (names(Reach::All), names(Reach::Look)) {
-            (Some(uses), Some(sees)) => format!("It can use {uses}, and look at {sees}"),
-            (Some(uses), None) => format!("It can use {uses}"),
-            (_, sees) => format!("It can look at {}", sees.unwrap_or_default()),
+            (Some(uses), Some(sees)) => format!("The agent can use {uses}, and look at {sees}"),
+            (Some(uses), None) => format!("The agent can use {uses}"),
+            (_, sees) => format!("The agent can look at {}", sees.unwrap_or_default()),
         };
-        let stop = parts::text_button("stop-computer", "Stop that").icon(IconName::X);
+        let stop = parts::text_button("stop-computer", "Take it back").icon(IconName::X);
         let stop = stop.on_click(cx.listener(move |this, _, _, cx| {
             this.chats.desk.stop(&id);
             cx.notify();
         }));
-        let row = div().flex().items_center().gap_2().pl_4().pr_2().min_h(px(30.0));
+        let row = div().flex().items_center().gap_2().pl_4().pr_2().mb_2().min_h(px(30.0));
         let row = row.child(parts::lead(parts::icon(IconName::MousePointer2)));
         let row = row.child(div().id("uses-computer").flex_1().min_w_0().truncate().child(words).test_support()).child(stop);
         Some(row.into_any_element())

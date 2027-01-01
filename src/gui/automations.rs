@@ -353,8 +353,7 @@ impl Shell {
         let words = known.as_ref().map(|a| a.text.clone()).unwrap_or_default();
         let text = cx.new(|cx| {
             let text = TextareaState::new(window, cx).auto_grow(4, 10);
-            text.placeholder("What should the agent do? It knows nothing of other sessions, so say all it needs.")
-                .default_value(words)
+            text.placeholder("What should the agent do? It knows nothing of other sessions.").default_value(words)
         });
         name.update(cx, |name, cx| name.focus(window, cx));
         let folder = known.as_ref().map(|a| a.folder.clone()).or_else(|| self.chats.draft.folder.clone());
@@ -449,9 +448,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn delete_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Front::Plan(Editing { of: Some(id), .. })) = &self.front else { return };
-        let id = id.clone();
+    pub(super) fn delete_plan(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chats.plans.all.retain(|a| a.id != id);
         self.keep_plans();
         self.say(true, "It is deleted. The sessions it began stay".into());
@@ -638,9 +635,15 @@ impl Shell {
             let line = div().flex().items_start().gap_2().pt_3().child(div().pt(px(4.0)).child(parts::mark(Mark::Bad)));
             line.child(div().flex_1().min_w_0().child(e.problem.clone()))
         });
-        let delete = e.of.as_ref().map(|_| {
-            let button = parts::text_button("plan-delete", "Delete").icon(IconName::Trash);
-            div().ml(px(-parts::INSET)).child(button.on_click(cx.listener(|this, _, window, cx| this.delete_plan(window, cx))))
+        let delete = e.of.as_ref().map(|id| {
+            let name = self.chats.plans.all.iter().find(|a| a.id == *id).map_or("it".into(), |a| a.name.clone());
+            let gone = super::tools::Gone::Plan(id.clone(), name);
+            let button = parts::text_button("plan-delete", "Delete…").icon(IconName::Trash);
+            div().ml(px(-parts::INSET)).child(button.on_click(cx.listener(move |this, _, window, cx| {
+                this.front = Some(Front::Drop(gone.clone()));
+                window.focus(&this.focus, cx);
+                cx.notify();
+            })))
         });
         let save = parts::primary_button("plan-save", if e.of.is_some() { "Save" } else { "Create" });
         let save = save.on_click(cx.listener(|this, _, window, cx| this.save_plan(window, cx)));

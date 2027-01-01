@@ -254,7 +254,7 @@ impl Shell {
         for a in self.brain.data.iter().flat_map(|d| &d.agents) {
             let room = a.agent.room.as_ref().map(|r| format!(", in {r}")).unwrap_or_default();
             let about = format!("{}{room}", crate::tui::view::state_word(&a.agent.status.state));
-            does.push(hit(&format!("Write to {}", a.address), about, IconName::PenLine, Does::Agent(a.address.clone())));
+            does.push(hit(&format!("Write to {}", a.address), about, IconName::MessageCircle, Does::Agent(a.address.clone())));
         }
         out.extend(does.into_iter().filter(|h| has_all(&format!("{} {}", h.label, h.about), &words)));
         // What was only said comes last, as a name is what one mostly looks for.

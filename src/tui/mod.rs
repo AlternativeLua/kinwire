@@ -2066,11 +2066,18 @@ fn run_menu(d: &Overview, id: &str) -> Option<Layer> {
         at: 0,
         chosen: None,
     };
+    let again = Layer::Menu {
+        title: "Do all checks again?".into(),
+        text: "They begin anew with the commit you have now. The results so far are gone then, on every computer.".into(),
+        items: vec![
+            ("Keep them".into(), Choice::Close),
+            ("Do them again".into(), Choice::Do(Act::RunAgain { room: run.room.clone(), run: id.into() })),
+        ],
+        at: 0,
+        chosen: None,
+    };
     let items = vec![
-        (
-            "Do all checks again, with the commit I have now".into(),
-            Choice::Do(Act::RunAgain { room: run.room.clone(), run: id.into() }),
-        ),
+        ("Do all checks again, with the commit I have now…".into(), Choice::Open(Box::new(again))),
         ("Remove it".into(), Choice::Open(Box::new(sure))),
     ];
     Some(Layer::Menu { title, text, items, at: 0, chosen: None })

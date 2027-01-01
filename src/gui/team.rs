@@ -178,6 +178,16 @@ fn change_role(team: &mut Team, members: &[Member], n: usize, role: Role) -> Res
     Ok(())
 }
 
+/// a, b and c.
+fn listed<S: AsRef<str>>(all: &[S]) -> String {
+    let all: Vec<&str> = all.iter().map(AsRef::as_ref).collect();
+    match all.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 fn joined(parts: &[&str], own: &str) -> String {
     let parts = PARTS.iter().map(|(_, known, _)| *known).filter(|known| parts.contains(known));
     parts.chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ")
@@ -211,10 +221,10 @@ impl Team {
         let free: Vec<&str> = self.free(members).iter().map(|m| m.name.as_str()).collect();
         let free = (!free.is_empty()).then(|| match free.len() {
             1 => format!("The lead decides what {} does", free[0]),
-            _ => format!("The lead decides what {} do", free.join(" and ")),
+            _ => format!("The lead decides what {} do", listed(&free)),
         });
         let idle = self.idle.then(|| "Idle computers join by themselves".to_string());
-        let servers = (!self.servers.is_empty()).then(|| format!("Jobs can run on {}", self.servers.join(" and ")));
+        let servers = (!self.servers.is_empty()).then(|| format!("Jobs can run on {}", listed(&self.servers)));
         let all = std::iter::once(format!("{lead} leads{mine}")).chain(parts).chain(free).chain(idle).chain(servers);
         all.collect::<Vec<_>>().join(". ")
     }
@@ -539,8 +549,12 @@ impl Shell {
         let (members, mut team) = (self.everyone_here(), self.team().clone());
         match change_role(&mut team, &members, n, role) {
             Ok(()) => {
+                let lead = members.iter().find(|m| m.key == team.lead).map(|m| m.name.clone());
+                let changed = team.lead != self.team().lead;
                 self.use_team(team, &members, cx);
-                if matches!(self.place, Place::Talk(_)) {
+                if let (true, Some(lead)) = (changed && role != Role::Lead, lead) {
+                    self.say(true, format!("{lead} leads this session now"));
+                } else if matches!(self.place, Place::Talk(_)) {
                     self.say(true, "Its agent hears of it with your next message".into());
                 }
             }
@@ -630,7 +644,7 @@ impl Shell {
                 let item = PopupMenuItem::new(m.name.clone());
                 let item = match &m.agent {
                     Some(login) => item.agent(login.provider.icon),
-                    None => item.icon(IconName::Monitor),
+                    None => item.icon(IconName::Laptop),
                 };
                 menu = menu.item(item.on_click(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.set_role_here(n, Role::Auto, window, cx));
@@ -683,7 +697,7 @@ impl Shell {
         let id = SharedString::from(id);
         let button = match (page, &members[n].agent) {
             (true, Some(login)) => parts::sign_button(id, parts::agent_icon(login.provider.icon), label, true),
-            (true, None) => parts::sign_button(id, parts::small_sign(IconName::Monitor), label, true),
+            (true, None) => parts::sign_button(id, parts::small_sign(IconName::Laptop), label, true),
             _ => parts::text_button(id, label).dropdown_caret(true).icon(icon),
         };
         let button = button.accessibility_label(format!("Roles of {name}"));
@@ -765,18 +779,13 @@ impl Shell {
             };
             let icon = match &m.agent {
                 Some(login) => parts::agent_icon(login.provider.icon).into_any_element(),
-                None => sign(IconName::Monitor),
+                None => sign(IconName::Laptop),
             };
             let field = Input::new(&line.field).id(SharedString::from(format!("part-{}", m.key)));
             let field = div().pl(px(24.0)).pb_2().child(field.aria_label(format!("What {} does", m.name)).small());
-            let top = head(icon, m.name.clone(), about).children(self.agent_menu(setup, m, cx)).child(self.role_menu(
-                &setup.team,
-                &members,
-                n,
-                line.own,
-                false,
-                cx,
-            ));
+            let top = head(icon, m.name.clone(), about)
+                .children(self.agent_menu(setup, m, cx))
+                .child(super::settings::at_end(self.role_menu(&setup.team, &members, n, line.own, false, cx)));
             div().flex().flex_col().child(top).when(line.own, |row| row.child(field))
         });
         let rows: Vec<Div> = rows.collect();
@@ -793,8 +802,13 @@ impl Shell {
         let done = parts::primary_button("team-done", "Use this")
             .on_click(cx.listener(|this, _, window, cx| this.setup_done(window, cx)));
         let more = (rest > 0).then(|| {
-            let button = parts::text_button("more-members", format!("{rest} more on this computer")).icon(IconName::ChevronDown);
-            div().flex().ml(px(-6.0)).child(button.on_click(cx.listener(|this, _, _, cx| {
+            let button = parts::sign_button(
+                "more-members",
+                parts::small_sign(IconName::ChevronRight),
+                format!("{rest} more on this computer"),
+                false,
+            );
+            div().flex().ml(px(-parts::INSET)).child(button.on_click(cx.listener(|this, _, _, cx| {
                 if let Some(Front::Team(setup)) = &mut this.front {
                     setup.all = true;
                 }
@@ -814,17 +828,21 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .pt_4()
-                    .ml(px(-6.0))
+                    .ml(px(-parts::INSET))
                     .children(setup.keeps.as_ref().map(|field| {
                         div()
                             .w(px(200.0))
-                            .pl(px(6.0))
+                            .pl(px(parts::INSET))
                             .child(Input::new(field).id("preset-name").aria_label("Name of the preset").small())
                     }))
                     .child(
-                        parts::text_button("keep-preset", if setup.keeps.is_some() { "Keep" } else { "Keep as a preset…" })
-                            .icon(IconName::Bookmark)
-                            .on_click(cx.listener(|this, _, window, cx| this.keep_setup(window, cx))),
+                        parts::sign_button(
+                            "keep-preset",
+                            parts::small_sign(IconName::Bookmark),
+                            if setup.keeps.is_some() { "Keep" } else { "Keep as a preset…" },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.keep_setup(window, cx))),
                     )
                     .child(div().flex_1())
                     .child(done),

@@ -414,9 +414,6 @@ impl Shell {
             let both = div()
                 .id("picker")
                 .occlude()
-                .absolute()
-                .right_0()
-                .bottom(px(32.0))
                 .flex()
                 .items_end()
                 .gap_1()
@@ -426,7 +423,7 @@ impl Shell {
                 }))
                 .children(beside)
                 .child(main);
-            deferred(both).with_priority(2)
+            deferred(super::menu::beside(true, true, 32.0, both)).with_priority(2)
         });
         div().relative().flex_none().child(button).children(menu).into_any_element()
     }

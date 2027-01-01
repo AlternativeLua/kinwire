@@ -69,7 +69,7 @@ impl Shell {
         let (right, word) = match Chats::state(talk) {
             Some((sign, word)) => (div().flex_none().child(parts::mark(sign)), word),
             None if online => (div().flex_none().child(parts::mark(Mark::Full)), "Online"),
-            None => (far(view::ago(t.used)), "Offline until you write"),
+            None => (far(view::ago(t.used)), "Not running until you write"),
         };
         let branch = self.chats.branches.get(t.place()).cloned().or_else(|| t.worktree.as_ref().map(|w| w.branch.clone()));
         let branch = branch.map(|b| format!("\nBranch {b}")).unwrap_or_default();
@@ -423,7 +423,7 @@ impl Shell {
                     .justify_end()
                     .h(px(parts::HEADER))
                     .pr(px(SIDE_EDGE))
-                    .child(div().occlude().child(self.bell(cx))),
+                    .when(parts::side_shown(), |top| top.child(div().occlude().child(self.bell(cx)))),
             )
             .child(
                 div()

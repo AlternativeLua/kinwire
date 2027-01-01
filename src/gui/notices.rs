@@ -286,7 +286,7 @@ impl Shell {
                 this.notices.open = false;
                 cx.notify();
             }));
-            let head = div().flex().flex_none().items_center().justify_between().pl_2().pb_1();
+            let head = div().flex().flex_none().items_center().justify_between().min_h(px(28.0)).pl_2().pb_1();
             let head = head.child(div().font_medium().child("Notifications")).when(some, |head| head.child(clear));
             let pane = div()
                 .id("notices")
@@ -301,9 +301,10 @@ impl Shell {
                 .bg(theme::floating())
                 .shadow(theme::shadow())
                 .child(head)
-                .when(!some, |pane| pane.child(parts::muted("Nothing new").px_2().pb_2()))
+                .when(!some, |pane| pane.child(parts::muted("Nothing new").px_2().pb_1()))
                 .children(rows);
-            let place = div().absolute().top(px(30.0)).left(px(-(parts::SIDEBAR - 2.0 * SIDE_EDGE - 24.0)));
+            let left = if parts::side_shown() { -(parts::SIDEBAR - 2.0 * SIDE_EDGE - 24.0) } else { 0.0 };
+            let place = div().absolute().top(px(30.0)).left(px(left));
             deferred(place.child(motion::come(pane, "notices-come", 0))).with_priority(2)
         });
         div().relative().child(button).children(dot).children(list).into_any_element()

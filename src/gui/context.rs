@@ -81,15 +81,12 @@ impl Shell {
             let both = div()
                 .id("mind")
                 .occlude()
-                .absolute()
-                .right_0()
-                .bottom(px(32.0))
                 .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.close_mind(window, cx);
                     this.chats.picked = Some(event.position);
                 }))
                 .child(motion::come(div().children(self.mind_pane(used, size, cx)), "mind-comes", 0));
-            deferred(both).with_priority(2)
+            deferred(super::menu::beside(true, true, 32.0, both)).with_priority(2)
         });
         Some(div().relative().flex_none().child(button).children(pane).into_any_element())
     }

@@ -97,10 +97,22 @@ impl Shell {
                 self.sure(&title, &text, yes, cx)
             }
             Some(Front::Clear(name, ids)) => {
-                let (title, ids) = (format!("Delete {} settled in {name}?", ids.len()), ids.clone());
-                let text = "These conversations are gone then. What they changed stays, and so do worktrees with work in them. \
-                            Claude Code keeps its own record of them, under “Earlier sessions”.";
-                let yes = parts::primary_button("clear-them", "Delete them").icon(IconName::Trash).on_click(cx.listener(
+                let (title, text, word) = match ids.len() {
+                    1 => (
+                        format!("Delete the settled session in {name}?"),
+                        "The conversation is gone then. What it changed stays, and so does a worktree with work in it. \
+                         Claude Code keeps its own record of it, under “Earlier sessions”.",
+                        "Delete it",
+                    ),
+                    n => (
+                        format!("Delete {n} settled sessions in {name}?"),
+                        "These conversations are gone then. What they changed stays, and so do worktrees with work in them. \
+                         Claude Code keeps its own record of them, under “Earlier sessions”.",
+                        "Delete them",
+                    ),
+                };
+                let ids = ids.clone();
+                let yes = parts::primary_button("clear-them", word).icon(IconName::Trash).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.front = None;
                         this.clear_settled(&ids, window, cx);
@@ -111,6 +123,7 @@ impl Shell {
             Some(Front::Delete(id, kept)) => {
                 let (id, kept) = (id.clone(), *kept);
                 let tree = self.chats.talk(&id).is_some_and(|t| t.thread.worktree.is_some());
+                let title = self.chats.talk(&id).map_or("this session".into(), |t| format!("“{}”", t.thread.title));
                 let text = match tree {
                     true => "The conversation is gone then. Its branch stays, and its worktree as well if there is work in it.",
                     false => "The conversation is gone then. What it changed in the project stays.",
@@ -125,7 +138,7 @@ impl Shell {
                         this.delete_talk(&whole, window, cx);
                     },
                 ));
-                let mut card = self.sure("Delete this session?", text, yes, cx);
+                let mut card = self.sure(&format!("Delete {title}?"), text, yes, cx);
                 if self.is_kept_elsewhere(&id) {
                     let press = cx.listener(move |this, _, _, cx| {
                         if let Some(Front::Delete(_, kept)) = &mut this.front {
@@ -195,11 +208,9 @@ impl Shell {
                 let body = vec![self.key_dialog(adding, cx).into_any_element()];
                 Card { title: "Add an API key".into(), body, wide: 480.0 }
             }
-            Some(Front::Team(setup)) => Card {
-                title: "Who works on this".into(),
-                body: vec![self.setup_dialog(setup, cx).into_any_element()],
-                wide: 560.0,
-            },
+            Some(Front::Team(setup)) => {
+                Card { title: "Who does what".into(), body: vec![self.setup_dialog(setup, cx).into_any_element()], wide: 560.0 }
+            }
             Some(Front::SetUp(login, steps)) => {
                 let title = format!("Set up {}", login.name());
                 Card { title, body: vec![self.setup_agent_dialog(login, steps, cx).into_any_element()], wide: 480.0 }

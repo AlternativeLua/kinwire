@@ -111,6 +111,28 @@ fn writing_answers_what_it_asks() {
     has(&mut window, "You { text: \"Smaller\"");
 }
 
+fn a_question_stays_in_sight_in_a_small_window() {
+    let mut window = Preview::new(820.0, 520.0, false, false, false).unwrap();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:changes", "click:allow"]);
+    go(&mut window, &["wait:14 passed", "type:Once more"]);
+    // The terminal comes in front of what was there, as one writes into it at once.
+    go(&mut window, &["press:cmd-j", "wait:drawers: 1", "click:close-drawer"]);
+}
+
+fn what_comes_from_the_settings_goes_back_to_them() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Clusters", "click:remove-servers-lab", "click:no"]);
+    go(&mut window, &["click:remove-servers-lab", "click:drop-it"]);
+    assert!(window.step("click:remove-servers-lab").is_err());
+    go(&mut window, &["click:kind-Plugins", "click:new-server", "press:escape", "click:new-server"]);
+}
+
+fn a_session_begins_only_with_a_project() {
+    let mut window = Preview::new(1180.0, 760.0, false, false, true).unwrap();
+    go(&mut window, &["press:cmd-n", "type:Hello", "press:enter"]);
+    has(&mut window, "Choose a project first");
+}
+
 fn messages_wait_while_it_works_and_come_back_when_it_is_stopped() {
     let mut window = window();
     go(&mut window, &["press:cmd-n", "type:something slow", "press:enter", "wait:takes a while"]);
@@ -226,11 +248,9 @@ fn clusters_are_made_and_servers_added_to_a_session() {
     has(&mut window, "settings: Clusters");
     go(&mut window, &["wait:rack is kept", "click:invite-to-home", "click:make-code"]);
     go(&mut window, &["wait:kinwire join k7f2-9qxm-4wtr --take-work", "press:escape"]);
+    has(&mut window, "settings: Clusters");
     // What would reach a shell is refused.
-    go(
-        &mut window,
-        &["press:cmd-,", "click:kind-Clusters", "click:new-servers", "click:slurm", "click:servers-name", "type:big"],
-    );
+    go(&mut window, &["click:new-servers", "click:slurm", "click:servers-name", "type:big"]);
     go(&mut window, &["click:servers-place", "type:-oProxyCommand=x", "click:add-servers"]);
     has(&mut window, "Write the computer as in ssh");
     go(&mut window, &["click:servers-place", "press:cmd-a", "type:ann@big", "click:add-servers"]);
@@ -424,6 +444,8 @@ fn everything_can_be_done_with_the_keyboard() {
     let mut window = window();
     // Down to the first agent, open it, and choose the second thing there.
     go(&mut window, &["press:down", "press:enter"]);
+    has(&mut window, "front: computer studio");
+    go(&mut window, &["press:escape", "press:down", "press:enter"]);
     has(&mut window, "front: computer arch");
     go(&mut window, &["press:escape", "press:down", "press:down", "press:enter"]);
     has(&mut window, "Agent { address: \"api@studio\"");
@@ -809,9 +831,9 @@ fn two_sessions_are_open_side_by_side() {
     has(&mut window, "place: talk \"Rewrite the quickstart guide\"");
     has(&mut window, "beside: Some(Talk(");
     // What is written goes to the side it is written in, and the other one goes on by itself.
-    go(&mut window, &["type:On the right", "at:480,690"]);
+    go(&mut window, &["type:On the right", "at:480,590"]);
     has(&mut window, "place: talk \"Hide the lag\"");
-    go(&mut window, &["click:allow", "wait:14 passed", "type:On the left", "at:940,690"]);
+    go(&mut window, &["click:allow", "wait:14 passed", "type:On the left", "at:940,590"]);
     has(&mut window, "place: talk \"Rewrite the quickstart guide\"");
     go(&mut window, &["press:cmd-w"]);
     has(&mut window, "beside: None");
@@ -922,7 +944,7 @@ fn a_key_is_asked_for_and_never_shown() {
     go(&mut window, &["click:key-itself", "type:xai-very-secret-0123456789", "press:enter", "wait:Nothing is kept in a preview"]);
     has_not(&mut window, "very-secret");
     go(&mut window, &["press:escape"]);
-    has(&mut window, "front: None");
+    has(&mut window, "front: settings: Accounts");
 }
 
 fn a_pull_request_is_shown_and_handed_to_the_agent() {
@@ -953,10 +975,10 @@ fn servers_and_plugins_are_looked_after_in_the_settings() {
     );
     go(&mut window, &["press:enter", "wait:Nothing is changed in a preview"]);
     has_not(&mut window, "very-secret");
-    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-Plugins", "click:remove-server-docs"]);
+    go(&mut window, &["press:escape", "click:remove-server-docs"]);
     has(&mut window, "front: remove docs?");
     // What belongs to the account on claude.ai cannot be removed here.
-    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-Plugins"]);
+    go(&mut window, &["press:escape"]);
     let ids = window.ids().unwrap();
     assert!(!ids.iter().any(|id| id.starts_with("remove-server-claude.ai")), "{ids:#?}");
     // What a plugin may do is said before it is there.
@@ -1052,11 +1074,16 @@ fn automations_begin_sessions_by_themselves() {
     go(&mut window, &["click:plan-time", "press:cmd-a", "type:7:15", "press:enter"]);
     has(&mut window, "At { hour: 7, minute: 15, days: 31 }");
     go(&mut window, &[&format!("click:plan-{plan}"), "click:plan-delete"]);
+    has(&mut window, "automations: ");
+    go(&mut window, &["click:drop-it"]);
     has(&mut window, "automations: \n");
 }
 
 fn main() {
     let tests: &[(&str, fn())] = &[
+        ("a_question_stays_in_sight_in_a_small_window", a_question_stays_in_sight_in_a_small_window),
+        ("what_comes_from_the_settings_goes_back_to_them", what_comes_from_the_settings_goes_back_to_them),
+        ("a_session_begins_only_with_a_project", a_session_begins_only_with_a_project),
         ("everything_is_grey", everything_is_grey),
         ("a_terminal_keeps_its_colours_only_when_asked", a_terminal_keeps_its_colours_only_when_asked),
         ("a_session_works_asks_and_shows_what_it_changed", a_session_works_asks_and_shows_what_it_changed),

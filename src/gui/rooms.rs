@@ -4,7 +4,7 @@
 use super::layers::small_icon;
 use super::menu::{DropdownMenu as _, PopupMenuItem};
 use super::parts::{self, Tipped as _};
-use super::settings::setting_line;
+use super::settings::{at_end, setting_line};
 use super::start::short;
 use super::{Front, Shell, pages};
 use crate::ipc::Request;
@@ -130,7 +130,7 @@ impl Shell {
                     }))
                 })
             });
-            out.push(setting_line(line(format!("room-line-{n}")), icon, &title, about, button).into_any_element());
+            out.push(setting_line(line(format!("room-line-{n}")), icon, &title, about, at_end(button)).into_any_element());
         }
 
         out.push(parts::section("Who can reach it").into_any_element());
@@ -169,7 +169,7 @@ impl Shell {
             let layer = this.brain.add_computer();
             this.take_choice(Choice::Open(Box::new(layer)), window, cx);
         }));
-        out.push(div().flex().ml(px(-6.0)).child(invite).into_any_element());
+        out.push(div().flex().ml(px(-parts::INSET)).child(invite).into_any_element());
 
         out.push(parts::section("New sessions").into_any_element());
         if !d.helpers.is_empty() {
@@ -193,7 +193,9 @@ impl Shell {
                 })
             });
             let about = "The computer that leads. Each session can have another one, chosen below where you write.";
-            out.push(setting_line(line("room-leads".into()), IconName::Crown, "Led by", about, button).into_any_element());
+            out.push(
+                setting_line(line("room-leads".into()), IconName::Crown, "Led by", about, at_end(button)).into_any_element(),
+            );
             let on = team.idle;
             let (switch, to) =
                 (Switch::new("room-idle").small().checked(on).accessibility_label("Idle computers join"), room.to_string());
@@ -305,7 +307,7 @@ impl Shell {
         );
         let row = parts::row(SharedString::from(format!("room-{room}")), false)
             .py_2()
-            .child(parts::lead(parts::icon(IconName::Folder)))
+            .child(parts::lead(parts::icon(IconName::Folder)).self_start().h(px(20.0)))
             .child(words)
             .child(parts::muted(shared).flex_none())
             .child(small_icon(IconName::ChevronRight))

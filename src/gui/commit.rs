@@ -253,6 +253,11 @@ impl Shell {
         let Place::Talk(id) = self.place.clone() else { return };
         if !self.chats.drawers.remove(&id) {
             self.chats.drawers.insert(id.clone());
+            // It would open unseen behind what takes the place of the conversation in a narrow window.
+            if self.wide(window).0 < super::chat_view::ROOM {
+                self.chats.web_open.remove(&id);
+                self.chats.changes = false;
+            }
             self.open_shell(&id, window, cx);
         } else {
             self.focus_back(window, cx);

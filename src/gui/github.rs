@@ -169,7 +169,7 @@ impl Shell {
         let about = parts::muted(format!("#{}, {}", pull.number, pull.state_words().to_lowercase())).px_4();
         let mut out = vec![title.into_any_element(), about.into_any_element()];
         let fix = pull.ask_about_checks().filter(|_| pull.is_open()).map(|_| {
-            let button = parts::text_button("fix-checks", "Have it fixed").icon(IconName::Wrench);
+            let button = parts::text_button("fix-checks", "Ask to fix it").icon(IconName::Wrench);
             button.tooltip("Writes what failed into your message, for the agent").on_click(cx.listener(|this, _, window, cx| {
                 let text = this.open_pull().and_then(Pull::ask_about_checks);
                 this.hand_to_agent(text, window, cx);
@@ -185,7 +185,7 @@ impl Shell {
             out.push(row.test_support().into_any_element());
         }
         let look = pull.ask_about_remarks().filter(|_| pull.is_open()).map(|_| {
-            let button = parts::text_button("fix-remarks", "Hand to the agent").icon(IconName::MessageCircle);
+            let button = parts::text_button("fix-remarks", "Ask to answer").icon(IconName::MessageCircle);
             button.tooltip("Writes them into your message, for the agent").on_click(cx.listener(|this, _, window, cx| {
                 let text = this.open_pull().and_then(Pull::ask_about_remarks);
                 this.hand_to_agent(text, window, cx);
@@ -253,7 +253,9 @@ impl Shell {
         let about = "Kinwire asks GitHub through its own program gh, and never sees your password or token.";
         let words = div().flex().flex_col().flex_1().min_w_0().child("Account");
         let words = words.child(parts::muted(about).text_size(theme::letters(12.0)).line_height(theme::letters(17.0)));
-        let row = parts::row("github-account", false).py_2().child(parts::lead(parts::icon(IconName::CircleUserRound)));
+        let row = parts::row("github-account", false)
+            .py_2()
+            .child(parts::lead(parts::icon(IconName::CircleUserRound)).self_start().h(px(20.0)));
         let row = row.child(words).child(parts::state(sign, word).max_w(px(260.0))).children(action);
         let add = parts::text_button("clone", "Get a repository…").icon(IconName::FolderGit2);
         let add = add.on_click(cx.listener(|this, _, window, cx| this.ask_to_clone(window, cx)));

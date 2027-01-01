@@ -1011,7 +1011,10 @@ impl Shell {
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let login = self.draft_login();
         let draft = &mut self.chats.draft;
-        let (Some(folder), words) = (draft.folder.clone(), draft.words.clone()) else { return };
+        let (Some(folder), words) = (draft.folder.clone(), draft.words.clone()) else {
+            self.say(false, "Choose a project first, below the message".into());
+            return cx.notify();
+        };
         let words = Words { text: words.text.trim().into(), ..words };
         if draft.making {
             return;
@@ -1255,7 +1258,11 @@ impl Shell {
             talk.thread.draft = Words::joined(waiting.into_iter().chain([draft]));
             let text = talk.thread.draft.text.clone();
             if let Some(composer) = &self.chats.composer {
-                composer.area.clone().update(cx, |area, cx| area.set_value(text, window, cx));
+                composer.area.clone().update(cx, |area, cx| {
+                    let end = text.len();
+                    area.set_value(text, window, cx);
+                    area.set_selected_range(end..end, cx);
+                });
             }
         }
         cx.notify();

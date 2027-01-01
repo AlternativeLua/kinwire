@@ -11,8 +11,9 @@ use super::{Place, Shell, code, morph, motion, signs, theme};
 use super::{SuggestAway, SuggestDown, SuggestTake, SuggestUp};
 use crate::providers::{self, Login};
 use crate::tui::view;
+use gpui_kit::component::Selectable;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement, ObjectFit,
+    AnyElement, App, ClickEvent, Context, Div, ExternalPaths, Focusable as _, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
@@ -33,6 +34,8 @@ use std::path::Path;
 const PANEL: f32 = 420.0;
 /// From how much room on, a session and something beside it fit next to each other.
 pub(super) const ROOM: f32 = 860.0;
+/// With less than this, a session is named without its project.
+const NAMES_PROJECT: f32 = 520.0;
 /// How high the terminal below a conversation is.
 const DRAWER: f32 = 240.0;
 /// How many lines of output a step shows, however long it is.
@@ -83,6 +86,9 @@ fn verb(step: &Step) -> String {
         (State::Runs, "Used the skill") => "Use the skill",
         (State::Runs, "Used") => "Use",
         (State::Runs, "Made a plan") => "Make a plan",
+        // Declined, or it did not fit. Either way the file is as it was.
+        (State::Failed, "Edited") => "Did not edit",
+        (State::Failed, "Wrote") => "Did not write",
         (_, verb) => verb,
     };
     now.into()
@@ -113,17 +119,21 @@ impl Shell {
         let web = self.chats.web_open.contains(&t.id);
         // There is place for one of them.
         let panel = self.chats.changes && !web;
+        // Keys would go to a place that is not there, and do nothing.
+        let hidden = !wide && (panel || web);
+        if hidden && self.chats.composer.as_ref().is_some_and(|c| c.area.focus_handle(cx).is_focused(window)) {
+            window.focus(&self.focus, cx);
+        }
         let title = div()
             .flex()
             .items_center()
             .gap_2()
-            .child(small_icon(IconName::Folder))
-            .child(parts::told(
-                "project-name",
-                parts::muted(self.project_of(&t.folder)).flex_none().font_weight(gpui_kit::FontWeight::NORMAL),
-                short(t.place()),
-            ))
-            .child(parts::muted("/").flex_none())
+            // Where there is little room, the name of the session is what counts.
+            .when(room >= NAMES_PROJECT, |title| {
+                let project = parts::muted(self.project_of(&t.folder)).flex_none().font_weight(gpui_kit::FontWeight::NORMAL);
+                let project = parts::told("project-name", project, short(t.place()));
+                title.child(small_icon(IconName::Folder)).child(project).child(parts::muted("/").flex_none())
+            })
             .child(div().min_w_0().truncate().child(t.title.clone()))
             .children(talk.remote.is_some().then(|| {
                 let about = "Also in the Claude app and on claude.ai. Open it there under “More”";
@@ -164,7 +174,11 @@ impl Shell {
         };
         let writing = self.composer(cx);
         // The one that answers for this computer works alone.
-        let who = (!t.contact).then(|| below(self.team_row(cx), self.team_actions(cx)));
+        let who = (!t.contact).then(|| {
+            // All in one, as half of the window can be narrow. What adds others stands at the end of the last line.
+            let all = self.team_row(cx).unwrap_or_else(|| div().flex().flex_wrap().items_center().gap_1());
+            below(all.child(self.team_actions(cx).ml_auto()), None)
+        });
         // Back to the newest, for whoever reads further up.
         let up = self.chats.shown.list.is_scrolled_to_end() == Some(false);
         let newest = up.then(|| {
@@ -194,7 +208,9 @@ impl Shell {
             let add = parts::text_button("add-output", "Add output to message").icon(IconName::TextQuote);
             let add = add.tooltip("What the last command wrote, or what is marked");
             let add = add.on_click(cx.listener(|this, _, window, cx| this.add_output(window, cx)));
-            let add = div().rounded(theme::corner(8.0)).bg(theme::floating()).child(add);
+            let close = parts::key_button("close-drawer", IconName::X, "Close the terminal", &super::Drawer);
+            let close = close.on_click(cx.listener(|this, _, window, cx| this.toggle_drawer(window, cx)));
+            let add = div().flex().items_center().rounded(theme::corner(8.0)).bg(theme::floating()).child(add).child(close);
             shell.relative().child(div().absolute().top_2().right(px(parts::EDGE)).occlude().child(add))
         });
         // The terminal keeps its size while the place for it opens and closes, or its program would draw itself anew.
@@ -229,6 +245,19 @@ impl Shell {
             .child(shell);
         let body = div().flex().flex_1().min_h_0().w_full();
         let screen = self.chats.screens.get(&t.id).filter(|_| web).map(|(screen, _)| screen.clone());
+        // A question is never hidden behind what stands in the place of the conversation.
+        let asked = hidden.then(|| self.ask_card(cx)).flatten();
+        let alone = |inside: AnyElement| {
+            let inside = div().flex().flex_1().min_h_0().w_full().child(inside);
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(inside)
+                .children(asked.map(|ask| column(div().pt_2().child(ask))))
+        };
         let body = match (panel, wide) {
             _ if let Some(screen) = screen => {
                 let place = div().id("web").flex().flex_none().flex_col().h_full().child(screen);
@@ -237,10 +266,10 @@ impl Shell {
                         let place = place.w(px((room * 0.5).floor())).border_l_1().border_color(theme::line());
                         body.child(talking).child(place)
                     }
-                    false => body.child(place.w_full()),
+                    false => body.child(alone(place.w_full().into_any_element())),
                 }
             }
-            (true, false) => body.child(self.changes_panel(&changes, true, cx)),
+            (true, false) => body.child(alone(self.changes_panel(&changes, true, cx))),
             _ => {
                 let inside = panel.then(|| self.changes_panel(&changes, false, cx));
                 let place = div().flex().flex_none().h_full().overflow_hidden().children(inside);
@@ -532,7 +561,8 @@ impl Shell {
         let shows = pull.filter(|_| self.chats.shows_pull);
         let side = |id: &'static str, label: &'static str, about: &'static str, to: bool| {
             let there = shows.is_none() && all == to;
-            let button = parts::text_button(id, label).tooltip(about).when(!there, |b| b.text_color(theme::muted()));
+            let button = parts::text_button(id, label).tooltip(about).map(|b| Selectable::selected(b, there));
+            let button = button.when(!there, |b| b.text_color(theme::muted()));
             button.on_click(cx.listener(move |this, _, _, cx| {
                 (this.chats.all_changes, this.chats.shows_pull) = (to, false);
                 this.look_at_changes(cx);
@@ -546,14 +576,17 @@ impl Shell {
         let head = head.child(side("all-changes", "Not committed", "Everything not committed here, whoever changed it", true));
         let head = head.children(pull.map(|pull| {
             let button = parts::text_button("pull-side", format!("#{}", pull.number)).icon(IconName::GitPullRequest);
-            let button = button.tooltip("Its pull request").when(shows.is_none(), |b| b.text_color(theme::muted()));
+            let button = button
+                .tooltip("Its pull request")
+                .map(|b| Selectable::selected(b, shows.is_some()))
+                .when(shows.is_none(), |b| b.text_color(theme::muted()));
             button.on_click(cx.listener(|this, _, _, cx| {
                 this.chats.shows_pull = true;
                 this.look_at_pull(true, cx);
                 cx.notify();
             }))
         }));
-        let sums = shows.is_none().then(|| count(sum(changes)));
+        let sums = (shows.is_none() && !changes.is_empty()).then(|| count(sum(changes)));
         let head = head.child(div().flex_1().flex().justify_end().children(sums)).child(close);
         let page = shows.map(|pull| self.pull_page(pull, cx));
         let (note, changes) = if page.is_some() { (None, &[][..]) } else { (note, changes) };
@@ -610,9 +643,11 @@ impl Shell {
                 as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
         };
         // Writing is an answer too, and nothing else would say so.
-        let foot = |hint: &'static str| {
-            let hint = parts::muted(hint).flex_1().min_w_0().truncate().text_size(theme::letters(12.0));
-            div().flex().items_center().gap_2().pt_3().pl(px(20.0)).child(hint)
+        // Its buttons go to a line of their own where both do not fit beside each other.
+        let foot = |hint: &'static str, does: Vec<AnyElement>| {
+            let hint = parts::muted(hint).flex_none().whitespace_nowrap().text_size(theme::letters(12.0));
+            let does = div().flex().flex_wrap().justify_end().gap_1().ml_auto().children(does);
+            div().flex().flex_wrap().items_center().gap_2().pt_3().pl(px(20.0)).child(hint).child(does)
         };
         let card = div().flex().flex_col().rounded(theme::corner(14.0)).bg(theme::raised()).px_4().py_3().mb_2().child(head);
         let card = match &ask.wants {
@@ -620,8 +655,19 @@ impl Shell {
                 let detail = (!ask.detail.is_empty()).then(|| {
                     // Below the words of the question, and not below its sign.
                     let words = div().id("ask-detail").ml(px(20.0)).mt_2().max_h(px(160.0)).overflow_y_scroll();
+                    if super::desk::asked_for(ask).is_some() {
+                        return words.text_color(theme::muted()).child(ask.detail.clone());
+                    }
                     let words = words.font_family(theme::mono()).text_size(theme::letters(12.5)).text_color(theme::muted());
-                    words.child(listing(if ask.title == "Run this command?" { "a.sh" } else { "" }, &ask.detail))
+                    let rest = ask.detail.lines().count().saturating_sub(MOST_OUTPUT);
+                    words
+                        .child(match ask.title.as_str() {
+                            "Run this command?" => listing("a.sh", &ask.detail),
+                            "Change this file?" | "Write this file?" => proposed(&ask.detail),
+                            _ => listing("", &ask.detail),
+                        })
+                        // Nobody should allow what they were not shown without knowing that.
+                        .when(rest > 0, |words| words.child(format!("{rest} more lines are not shown")))
                 });
                 let no = parts::text_button("decline", "Decline").icon(IconName::X).tooltip("It goes on without this");
                 let no = no.on_click(press(Reply::No(String::new()), cx));
@@ -635,16 +681,18 @@ impl Shell {
                 };
                 let yes = parts::primary_button("allow", word).icon(IconName::Check).tooltip(about);
                 let yes = yes.on_click(press(Reply::Yes, cx));
-                card.children(detail).child(foot("Or write what it should do instead").child(no).children(session).child(yes))
+                let does = [Some(no), session, Some(yes)].into_iter().flatten().map(|b| b.into_any_element());
+                card.children(detail).child(foot("Or write what it should do instead", does.collect()))
             }
             Wants::Plan(plan) => {
-                let words = div().id("plan").mt_2().max_h(px(320.0)).overflow_y_scroll();
+                let words = div().id("plan").ml(px(20.0)).mt_2().max_h(px(320.0)).overflow_y_scroll();
                 let words = words.child(markdown("plan-text", plan));
                 let no = parts::text_button("decline", "Keep planning")
                     .icon(IconName::ListTodo)
                     .on_click(press(Reply::No(String::new()), cx));
                 let yes = parts::primary_button("allow", "Go on").icon(IconName::Play).on_click(press(Reply::Yes, cx));
-                card.child(words).child(foot("Or write what should be different").child(no).child(yes))
+                card.child(words)
+                    .child(foot("Or write what should be different", vec![no.into_any_element(), yes.into_any_element()]))
             }
             Wants::Answers(questions) => {
                 let one = questions.len() == 1 && !questions[0].several;
@@ -653,8 +701,10 @@ impl Shell {
                 let ready = picks.len() == questions.len() && picks.iter().all(|p| !p.is_empty());
                 let answer = parts::primary_button("answer", "Answer").disabled(!ready);
                 let answer = answer.on_click(cx.listener(|this, _, _, cx| this.answer_picked(cx)));
-                let foot = foot(if one { "Or write your own answer" } else { "" });
-                card.child(if one { foot } else { foot.child(answer) })
+                card.child(match one {
+                    true => foot("Or write your own answer", Vec::new()),
+                    false => foot("", vec![answer.into_any_element()]),
+                })
             }
         };
         let id = SharedString::from(format!("ask-{}-{more}", ask.title));
@@ -675,7 +725,7 @@ impl Shell {
             }))
             .test_support()
         });
-        div().pt_2().child(div().pb_1().child(question.text.clone())).children(options)
+        div().pt_2().pl(px(20.0)).child(div().pb_1().child(question.text.clone())).children(options)
     }
 
     /// The place to write, with what counts for the next message, and above it what waits.
@@ -814,12 +864,11 @@ impl Shell {
             .children(self.ask_card(cx))
             .children(self.desk_line(cx))
             .children(waiting)
-            .children(self.offers(cx))
-            .child(field)
+            .child(div().relative().children(self.offers(new, cx)).child(field))
     }
 
     /// Commands and files that fit to what is being written.
-    fn offers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn offers(&self, new: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggest = self.chats.suggest.as_ref()?;
         let rows = suggest.offers.iter().enumerate().map(|(n, offer)| {
             parts::row(("offer", n), n == suggest.at)
@@ -832,16 +881,22 @@ impl Shell {
                 .test_support()
         });
         let card = div().id("offered").flex().flex_col().p_1().mb_2().rounded(theme::corner(12.0)).bg(theme::floating());
-        let card = card.max_h(px(264.0)).overflow_y_scroll().track_scroll(&self.chats.offered);
+        let card = card.max_h(px(if new { 176.0 } else { 264.0 })).overflow_y_scroll().track_scroll(&self.chats.offered);
         let card = card.shadow(theme::shadow()).children(rows);
-        Some(motion::come(card, "offers", 0).into_any_element())
+        // Over what is above, so that the place to write stays where it is.
+        let place = div().absolute().left_0().right_0().bottom(gpui_kit::relative(1.0)).occlude();
+        Some(gpui_kit::deferred(place.child(motion::come(card, "offers", 0))).with_priority(1).into_any_element())
     }
 
     fn mode_menu(&self, now: Mode, login: Option<&Login>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
         let modes = login.map_or_else(|| Mode::ALL.into(), |l| Mode::of(l.provider));
         let now = if modes.contains(&now) { now } else { modes[0] };
-        parts::sign_button("mode", parts::small_sign(signs::of_mode(now)), now.name(), false)
+        // The one that never asks should not look like the others.
+        let sign =
+            parts::small_sign(signs::of_mode(now)).when(now == Mode::Full, |sign| sign.text_color(theme::sign(Tone::Waits)));
+        parts::sign_button("mode", sign, now.name(), false)
+            .when(now == Mode::Full, |button| button.text_color(theme::sign(Tone::Waits)))
             .tooltip(super::pages::sentence(now.about()))
             .dropdown_menu(move |menu, _, _| {
                 modes.iter().copied().fold(menu, |menu, mode| {
@@ -888,8 +943,8 @@ impl Shell {
                 .child(motion::come(logo, "logo", 0))
                 .child(motion::come(title, "asks", 1))
                 .child(motion::come(self.composer(cx), "writes", 2))
-                .child(motion::come(below(Some(where_to), self.team_actions(cx)), "where", 3))
-                .children(self.team_row(cx).map(|who| motion::come(below(Some(who), div()).pt_1(), "who", 4)))
+                .child(motion::come(below(where_to, Some(self.team_actions(cx))), "where", 3))
+                .children(self.team_row(cx).map(|who| motion::come(below(who, None).pt_1(), "who", 4)))
                 .children(note.map(|n| parts::muted(n).pl_4().pt_3())),
         );
         let page = div().id("new-page").flex().flex_col().flex_1().min_h_0();
@@ -957,10 +1012,10 @@ impl Shell {
 
 /// A row below the place where one writes. Its first sign stands below the first letter, and its last words end where the button
 /// that sends does.
-fn below(row: Option<Div>, does: Div) -> Div {
-    let row = div().flex_1().min_w_0().children(row);
+fn below(row: Div, does: Option<Div>) -> Div {
+    let row = div().flex_1().min_w_0().child(row);
     let all = div().flex().items_start().gap_2().pt_2();
-    all.pl(px(19.0 - parts::INSET)).pr(px(13.0 - parts::INSET)).child(row).child(does)
+    all.pl(px(19.0 - parts::INSET)).pr(px(13.0 - parts::INSET)).child(row).children(does)
 }
 
 /// Everything in the middle column.
@@ -1055,6 +1110,19 @@ fn listing(name: &str, text: &str) -> Div {
     let lines: Vec<String> = text.lines().take(MOST_OUTPUT).map(|l| l.replace('\t', "    ")).collect();
     let parts = code::read(name, &lines, false);
     div().children(lines.into_iter().enumerate().map(|(n, l)| div().min_h(px(18.0)).child(read_line(n, l, parts.get(n)))))
+}
+
+/// What a file would become: where it is, and then the lines that go and come.
+fn proposed(text: &str) -> Div {
+    div().children(text.lines().take(MOST_OUTPUT).enumerate().map(|(n, line)| {
+        let ground = match line.chars().next() {
+            Some('+') if n > 0 => Some(theme::behind_line(true)),
+            Some('−') if n > 0 => Some(theme::behind_line(false)),
+            _ => None,
+        };
+        let words = parts::text(("proposed", n), line.replace('\t', "    "));
+        div().min_h(px(18.0)).px_1().ml(px(-4.0)).when_some(ground, |row, ground| row.bg(ground)).child(words)
+    }))
 }
 
 /// The number a line of a file begins with, where an agent was given them along.

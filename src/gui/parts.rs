@@ -35,8 +35,8 @@ pub const SIDEBAR: f32 = 256.0;
 /// From the edge of a quiet button to its words. A button at the edge of something goes out by this, so that its words stand in
 /// line with everything else there.
 pub const INSET: f32 = 8.0;
-/// Between the sign of a button and its words.
-pub const SIGN_GAP: f32 = 6.0;
+/// Between the sign of a button and its words, as in every row.
+pub const SIGN_GAP: f32 = 8.0;
 /// The same for a button that is only an icon.
 pub const ICON_INSET: f32 = 5.0;
 static SIDE: AtomicBool = AtomicBool::new(true);
@@ -234,7 +234,7 @@ pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> impl IntoEle
         .child(actions);
     // It goes along with the sidebar, and leaves room for what stands at the corner of the window.
     let away = if side_shown() || !AT_CORNER.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
-    motion::follow(strip, "header", away, None, |strip, away| strip.pl(px(EDGE + away * (CORNER + 32.0 - EDGE))))
+    motion::follow(strip, "header", away, None, |strip, away| strip.pl(px(EDGE + away * (CORNER + 70.0 - EDGE))))
 }
 
 /// An icon alone. The tooltip names it, for people and for screen readers.

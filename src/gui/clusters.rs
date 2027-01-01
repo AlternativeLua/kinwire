@@ -2,6 +2,7 @@
 
 use super::menu::{DropdownMenu as _, PopupMenuItem};
 use super::parts::{self, Mark};
+use super::tools::Gone;
 use super::{Front, Shell, pages, reach};
 use crate::clusters::Cluster;
 use crate::ipc::{self, Request};
@@ -220,11 +221,7 @@ impl Shell {
         }));
         let change = parts::icon_button(id("change-cluster"), IconName::Pencil, "Choose its computers");
         let change = change.on_click(cx.listener(move |this, _, window, cx| this.edit_cluster(Some(edit.clone()), window, cx)));
-        let away = parts::icon_button(id("remove-cluster"), IconName::Trash, "Remove it. Its computers stay paired");
-        let away = away.on_click(cx.listener(move |this, _, window, cx| {
-            let done = format!("{gone} is gone. Its computers stay paired");
-            this.act(|_| vec![Act::Call(Request::RemoveCluster { name: gone.clone() }, done)], window, cx);
-        }));
+        let away = self.away_button(id("remove-cluster"), Gone::Cluster(gone), cx);
         let row = parts::row(id("cluster"), false)
             .min_h(px(36.0))
             .child(parts::lead(parts::icon(IconName::Boxes)))
@@ -243,15 +240,10 @@ impl Shell {
             Some(Ok(how)) => (Mark::Good, stands(how)),
             Some(Err(why)) => (Mark::Bad, why.clone()),
         };
-        let gone = s.name.clone();
-        let away = parts::icon_button(id("remove-servers"), IconName::Trash, "Remove it here. Nothing changes on the servers");
-        let away = away.on_click(cx.listener(move |this, _, _, cx| {
-            let all: Vec<Server> = this.chats.servers.iter().filter(|s| s.name != gone).cloned().collect();
-            this.keep_servers(all, cx);
-        }));
+        let away = self.away_button(id("remove-servers"), Gone::Jobs(s.name.clone()), cx);
         let row = parts::row(id("servers"), false)
             .py_2()
-            .child(parts::lead(parts::icon(IconName::Server)))
+            .child(parts::lead(parts::icon(IconName::Server)).self_start().h(px(20.0)))
             .child(
                 div()
                     .flex()
@@ -276,10 +268,20 @@ impl Shell {
         kept.is_ok()
     }
 
+    pub(super) fn drop_cluster(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, done) = (name.to_string(), format!("{name} is gone. Its computers stay paired"));
+        self.act(|_| vec![Act::Call(Request::RemoveCluster { name }, done)], window, cx);
+    }
+
+    pub(super) fn drop_servers(&mut self, name: &str, cx: &mut Context<Self>) {
+        let all: Vec<Server> = self.chats.servers.iter().filter(|s| s.name != name).cloned().collect();
+        self.keep_servers(all, cx);
+    }
+
     fn edit_cluster(&mut self, known: Option<Cluster>, window: &mut Window, cx: &mut Context<Self>) {
         let on = known.iter().flat_map(|c| c.computers.iter().cloned()).collect();
         let name = known.map(|c| c.name).ok_or_else(|| {
-            let field = cx.new(|cx| InputState::new(window, cx).placeholder("home"));
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("For example home"));
             cx.subscribe_in(&field, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.save_cluster(window, cx);
@@ -449,7 +451,7 @@ impl Shell {
             .detach();
             field
         };
-        let (name, place, part) = (field("lab", window, cx), field("", window, cx), field("", window, cx));
+        let (name, place, part) = (field("For example lab", window, cx), field("", window, cx), field("", window, cx));
         name.update(cx, |name, cx| name.focus(window, cx));
         self.front =
             Some(Front::Servers(Adding { slurm: false, name, place, part, contexts: Vec::new(), problem: String::new() }));
