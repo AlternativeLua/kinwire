@@ -191,6 +191,7 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
             | "receipts"
             | "help"
             | "help-after"
+            | "contact"
             | "keep-days"
             | "account-switch"
             | "account-spares"
@@ -411,6 +412,8 @@ pub async fn settings(home: &Home) -> Result<()> {
     println!("lock-scope      {:10} project (locks count everywhere) or branch (only on the same git branch)", s.lock_scope);
     println!("help            {:10} off, asked or idle: your other computers can begin sessions here", s.help);
     println!("help-after      {:10} minutes without work until this computer is idle", s.help_after);
+    let contact = if s.contact.is_empty() { "off" } else { &s.contact };
+    println!("contact         {contact:10} off, or the agent that answers what your computers write to this one, such as codex");
     println!("receipts        {:10} on or off: tell senders when their message was read", if s.receipts { "on" } else { "off" });
     println!("keep-days       {:<10} how long messages are kept here", s.keep_days);
     println!("level           {:10} lead, member or helper: what new sessions here start as", s.level.name());

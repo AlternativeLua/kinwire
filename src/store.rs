@@ -741,6 +741,13 @@ impl Store {
         Ok(())
     }
 
+    /// What waits for one session goes to another one.
+    pub fn redirect(&self, from: &str, to: &str) -> Result<usize> {
+        Ok(self
+            .0
+            .execute("UPDATE mail SET session = ?2 WHERE session = ?1 AND incoming = 1 AND state = 'waiting'", [from, to])?)
+    }
+
     pub fn sent_locally(&self, wire_id: &str) -> Result<Option<String>> {
         Ok(self
             .0

@@ -119,6 +119,60 @@ fn roles(part: &str) -> (Vec<&'static str>, String) {
     (parts, own.join(", "))
 }
 
+/// Everything that is chosen for someone. `me` is the agent of the session, and `own` whether it has words of its own.
+fn roles_of(team: &Team, member: &Member, me: bool, own: bool) -> Vec<Role> {
+    let leads = if me { team.lead.is_empty() } else { team.lead == member.key };
+    let parts = team.part(&member.key).map(|part| roles(part).0).unwrap_or_default();
+    let all = leads.then_some(Role::Lead).into_iter().chain(parts.into_iter().map(Role::Part)).chain(own.then_some(Role::Own));
+    let all: Vec<Role> = all.collect();
+    match () {
+        _ if !all.is_empty() => all,
+        _ if team.is_out(member) => vec![Role::Out],
+        _ => vec![Role::Auto],
+    }
+}
+
+/// Gives one of them a role, or takes it away again. There is always exactly one that leads, and the first of them is the agent of
+/// the session.
+fn change_role(team: &mut Team, members: &[Member], n: usize, role: Role) -> Result<(), &'static str> {
+    let Member { key, usual, .. } = members[n].clone();
+    let led = if n == 0 { team.lead.is_empty() } else { team.lead == key };
+    if role == Role::Lead && !led {
+        team.lead = if n == 0 { String::new() } else { key.clone() };
+        if team.parts.get(&key).is_some_and(|part| part == OUT) {
+            team.parts.remove(&key);
+        }
+    } else if led && matches!(role, Role::Lead | Role::Auto | Role::Out) {
+        // Another one has to: the one of the session, or the first that could.
+        team.lead = match members.iter().skip(1).find(|m| m.trouble.is_none() && !team.is_out(m)) {
+            _ if n > 0 => String::new(),
+            Some(other) => other.key.clone(),
+            None => return Err("One has to lead, and no other one can right now"),
+        };
+    }
+    let (mut parts, own) = roles(team.parts.get(&key).map_or("", String::as_str));
+    let next = match role {
+        Role::Lead => return Ok(()),
+        Role::Auto => String::new(),
+        Role::Out => OUT.into(),
+        Role::Own => joined(&parts, ""),
+        Role::Part(part) => {
+            match parts.iter().position(|p| *p == part) {
+                Some(at) => drop(parts.remove(at)),
+                None => parts.push(part),
+            }
+            joined(&parts, &own)
+        }
+    };
+    // Without any role left, the lead decides again.
+    match (next.is_empty(), usual) {
+        (true, true) => drop(team.parts.remove(&key)),
+        (true, false) => drop(team.parts.insert(key, FREE.into())),
+        _ => drop(team.parts.insert(key, next)),
+    }
+    Ok(())
+}
+
 fn joined(parts: &[&str], own: &str) -> String {
     let parts = PARTS.iter().map(|(_, known, _)| *known).filter(|known| parts.contains(known));
     parts.chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ")
@@ -164,7 +218,8 @@ const FROM: &str = "[From Kinwire, about who works on this]";
 const HOW: &str = "Give one of them work with the kinwire `hand_out` tool: `agent` names the coding agent, and `to` another computer. The \
     session that begins knows only what you write, so say what the result should be. An agent on this computer works in the same folder as \
     you: say which files it may change, and leave those alone meanwhile. For another computer, push your work first and name the branch. \
-    You are told when it is done, with its last words, so do not wait or ask for it. If this session does not have that tool, tell your \
+    You are told when it is done, with its last words, so do not wait or ask for it. All of them can also write to each other with \
+    `send`, for a question or what another one has to know; `who` shows their addresses. If this session does not have that tool, tell your \
     user that Kinwire has to be updated on this computer.";
 
 /// What the agent that leads is told. `members` are those it can give work to, and `mine` is what it does itself.
@@ -223,7 +278,8 @@ fn asked_for(job: &JobView) -> String {
     let answer = match job.by.starts_with("human@") {
         true => String::new(),
         false => format!(
-            "\n\nIf something is unclear, ask {} with the kinwire `send` tool. Your last words are passed on to it.",
+            "\n\nIf something is unclear, ask {} with the kinwire `send` tool. `who` shows who else works here, and you can write to any of \
+             them in the same way. Your last words are passed on to who gave you this.",
             job.by
         ),
     };
@@ -408,10 +464,8 @@ impl Shell {
             self.say(false, "Set up another agent first, in the settings under Agents, or add another computer of yours".into());
             return cx.notify();
         }
-        let (device, mut team) = (self.device(), self.team().clone());
-        let (name, usual) = (own.name(), true);
-        let me = Member { key: device, name, usual, ..Member::here(own.clone(), &own) };
-        let lines = std::iter::once(me).chain(others).map(|member| {
+        let mut team = self.team().clone();
+        let lines = self.everyone_here().into_iter().map(|member| {
             let (_, text) = roles(team.parts.get(&member.key).map_or("", String::as_str));
             let own = !text.is_empty();
             let field = cx.new(|cx| InputState::new(window, cx).placeholder("What it does").default_value(text));
@@ -436,83 +490,18 @@ impl Shell {
             }
         }
         team.parts.retain(|_, part| !part.is_empty());
-        // A new session that another agent here leads is simply one with that agent, and the two change places.
-        let lead = lines.iter().find(|l| l.member.key == team.lead).and_then(|l| l.member.agent.clone());
-        if let (Some(lead), Place::New) = (lead.filter(|_| !team.lead.is_empty()), &self.place) {
-            let (device, before) = (self.device(), format!("{}{HERE}", self.own_login().handle()));
-            let (mine, its) = (team.parts.remove(&device), team.parts.remove(&team.lead));
-            team.lead.clear();
-            team.parts.extend(mine.map(|part| (before, part)));
-            team.parts.extend(its.filter(|part| part != FREE && part != OUT).map(|part| (device, part)));
-            self.choose_team(|now| *now = team, cx);
-            self.choose_agent(lead, cx);
-        } else {
-            self.choose_team(|now| *now = team, cx);
-        }
+        let members: Vec<Member> = lines.into_iter().map(|l| l.member).collect();
+        self.use_team(team, &members, cx);
         self.focus_back(window, cx);
     }
 
-    fn leads(setup: &Setup, n: usize) -> bool {
-        if n == 0 { setup.team.lead.is_empty() } else { setup.team.lead == setup.lines[n].member.key }
-    }
-
-    /// Everything that is chosen for it.
-    fn roles_of(setup: &Setup, n: usize) -> Vec<Role> {
-        let line = &setup.lines[n];
-        let lead = Self::leads(setup, n).then_some(Role::Lead);
-        let parts = setup.team.part(&line.member.key).map(|part| roles(part).0).unwrap_or_default();
-        let own = line.own.then_some(Role::Own);
-        let all: Vec<Role> = lead.into_iter().chain(parts.into_iter().map(Role::Part)).chain(own).collect();
-        match () {
-            _ if !all.is_empty() => all,
-            _ if setup.team.is_out(&line.member) => vec![Role::Out],
-            _ => vec![Role::Auto],
-        }
-    }
-
-    /// Gives one of them a role, or takes it away again. There is always exactly one that leads.
+    /// Gives one of them a role in the dialog, or takes it away again.
     fn set_role(&mut self, n: usize, role: Role, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Front::Team(setup)) = &mut self.front else { return };
-        let (key, usual) = (setup.lines[n].member.key.clone(), setup.lines[n].member.usual);
-        let led = Self::leads(setup, n);
-        if role == Role::Lead && !led {
-            setup.team.lead = if n == 0 { String::new() } else { key.clone() };
-            if setup.team.parts.get(&key).is_some_and(|part| part == OUT) {
-                setup.team.parts.remove(&key);
-            }
-        } else if led && matches!(role, Role::Lead | Role::Auto | Role::Out) {
-            // Another one has to: the one of the session, or the first that could.
-            let other = setup.lines.iter().skip(1).find(|l| l.member.trouble.is_none() && !setup.team.is_out(&l.member));
-            setup.team.lead = match other {
-                _ if n > 0 => String::new(),
-                Some(other) => other.member.key.clone(),
-                None => {
-                    self.say(false, "One has to lead, and no other one can right now".into());
-                    return cx.notify();
-                }
-            };
-        }
-        let (mut parts, own) = roles(setup.team.parts.get(&key).map_or("", String::as_str));
-        let next = match role {
-            Role::Lead => None,
-            Role::Auto => Some(if usual { String::new() } else { FREE.into() }),
-            Role::Out => Some(OUT.into()),
-            Role::Own => Some(joined(&parts, "")),
-            Role::Part(part) => {
-                match parts.iter().position(|p| *p == part) {
-                    Some(at) => drop(parts.remove(at)),
-                    None => parts.push(part),
-                }
-                Some(joined(&parts, &own))
-            }
-        };
-        if let Some(next) = next {
-            // Without any role left, the lead decides again.
-            let next = if next.is_empty() && !usual { FREE.into() } else { next };
-            match next.is_empty() {
-                true => drop(setup.team.parts.remove(&key)),
-                false => drop(setup.team.parts.insert(key, next)),
-            }
+        let members: Vec<Member> = setup.lines.iter().map(|l| l.member.clone()).collect();
+        if let Err(words) = change_role(&mut setup.team, &members, n, role) {
+            self.say(false, words.into());
+            return cx.notify();
         }
         let line = &mut setup.lines[n];
         line.own = match role {
@@ -526,8 +515,99 @@ impl Shell {
         cx.notify();
     }
 
-    fn role_menu(&self, setup: &Setup, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (key, name, now) = (&setup.lines[n].member.key, &setup.lines[n].member.name, Self::roles_of(setup, n));
+    /// The same for the next session, right below where one writes.
+    fn set_role_here(&mut self, n: usize, role: Role, window: &mut Window, cx: &mut Context<Self>) {
+        if role == Role::Own {
+            // Words need a field, which the dialog has.
+            self.open_setup(window, cx);
+            return self.set_role(n, role, window, cx);
+        }
+        let (members, mut team) = (self.everyone_here(), self.team().clone());
+        match change_role(&mut team, &members, n, role) {
+            Ok(()) => self.use_team(team, &members, cx),
+            Err(words) => self.say(false, words.into()),
+        }
+        cx.notify();
+    }
+
+    /// Who could work on what is open or begins next. The first is the agent of the session itself.
+    fn everyone_here(&self) -> Vec<Member> {
+        let (room, own) = (self.team_room().unwrap_or_default(), self.own_login());
+        let me = Member { key: self.device(), name: own.name(), usual: true, ..Member::here(own.clone(), &own) };
+        std::iter::once(me).chain(self.members(&own, &room)).collect()
+    }
+
+    /// A new session that another agent here leads is simply one with that agent, and the two change places.
+    fn use_team(&mut self, mut team: Team, members: &[Member], cx: &mut Context<Self>) {
+        let lead = members.iter().find(|m| m.key == team.lead).and_then(|m| m.agent.clone());
+        match (lead.filter(|_| !team.lead.is_empty()), &self.place) {
+            (Some(lead), Place::New) => {
+                let (device, before) = (self.device(), format!("{}{HERE}", self.own_login().handle()));
+                let (mine, its) = (team.parts.remove(&device), team.parts.remove(&team.lead));
+                team.lead.clear();
+                team.parts.extend(mine.map(|part| (before, part)));
+                team.parts.extend(its.filter(|part| part != FREE && part != OUT).map(|part| (device, part)));
+                self.choose_team(|now| *now = team, cx);
+                self.choose_agent(lead, cx);
+            }
+            _ => self.choose_team(|now| *now = team, cx),
+        }
+    }
+
+    /// Below where the next session is written: who works on it, each with its roles, and a way to add others.
+    pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Div {
+        let (members, team) = (self.everyone_here(), self.team().clone());
+        let (on, off): (Vec<_>, Vec<_>) = members.iter().enumerate().partition(|(n, m)| *n == 0 || !team.is_out(m));
+        let row = div().flex().flex_wrap().items_center().gap_1().pt_1().pl_2();
+        // Alone, it needs no role.
+        let on = if on.len() > 1 { on } else { Vec::new() };
+        let on: Vec<Div> = on
+            .into_iter()
+            .map(|(n, m)| {
+                let sign = match &m.agent {
+                    Some(login) => parts::agent_icon(login.provider.icon),
+                    None => parts::lead(parts::icon(IconName::Monitor)),
+                };
+                div().flex().items_center().pl_1().child(sign).child(self.role_menu(&team, &members, n, false, true, cx))
+            })
+            .collect();
+        let off: Vec<(usize, Member)> = off.into_iter().map(|(n, m)| (n, m.clone())).collect();
+        let (this, more) = (cx.weak_entity(), members.len() > 1);
+        let add = parts::text_button("add-agent", "Add agent")
+            .icon(IconName::Plus)
+            .tooltip("Another agent or computer works on it too");
+        let add = add.dropdown_menu(move |mut menu, _, _| {
+            for (n, m) in &off {
+                let (this, n) = (this.clone(), *n);
+                let item = PopupMenuItem::new(m.name.clone());
+                let item = match &m.agent {
+                    Some(login) => item.agent(login.provider.icon),
+                    None => item.icon(IconName::Monitor),
+                };
+                menu = menu.item(item.on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.set_role_here(n, Role::Auto, window, cx));
+                }));
+            }
+            let (all, set_up) = (this.clone(), this.clone());
+            let menu = menu.separator();
+            let menu = match more {
+                true => menu.item(PopupMenuItem::new("Who does what…").icon(IconName::Users).on_click(move |_, window, cx| {
+                    let _ = all.update(cx, |this, cx| this.open_setup(window, cx));
+                })),
+                false => menu,
+            };
+            menu.item(PopupMenuItem::new("Set up another agent…").icon(IconName::Plus).on_click(move |_, window, cx| {
+                let _ = set_up.update(cx, |this, cx| this.open_settings_at(super::settings::AGENTS, window, cx));
+            }))
+        });
+        row.children(on).child(add)
+    }
+
+    /// `own` is whether it has words of its own, and `page` whether this stands on the page of a new session.
+    fn role_menu(&self, team: &Team, members: &[Member], n: usize, own: bool, page: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (key, name) = (&members[n].key, &members[n].name);
+        let own = own || page && !roles(team.parts.get(key).map_or("", String::as_str)).1.is_empty();
+        let now = roles_of(team, &members[n], n == 0, own);
         let all = [(Role::Auto, "Auto", IconName::WandSparkles), (Role::Lead, "Lead", IconName::Crown)];
         let all = all.into_iter().chain(PARTS.map(|(label, part, icon)| (Role::Part(part), label, icon)));
         let all = all.chain([(Role::Own, "Something else…", IconName::Pencil), (Role::Out, "Not part of it", IconName::X)]);
@@ -535,9 +615,13 @@ impl Shell {
         let chosen: Vec<_> = all.iter().filter(|(role, ..)| now.contains(role)).collect();
         let label = chosen.iter().map(|(role, label, _)| if *role == Role::Own { "own words" } else { label });
         let label = super::pages::sentence(&label.collect::<Vec<_>>().join(", "));
+        let label = if page { format!("{name}: {label}") } else { label };
         let icon = chosen.first().map_or(IconName::WandSparkles, |(.., icon)| *icon);
         let this = cx.weak_entity();
-        let button = parts::text_button(SharedString::from(format!("role-{key}")), label).icon(icon).dropdown_caret(true);
+        let id = if page { format!("on-{key}") } else { format!("role-{key}") };
+        let button = parts::text_button(SharedString::from(id), label).dropdown_caret(true);
+        // On the page its logo stands there already.
+        let button = if page { button } else { button.icon(icon) };
         let button = button.accessibility_label(format!("Roles of {name}"));
         let menu = button.dropdown_menu(move |menu, _, _| {
             all.iter().enumerate().fold(menu, |menu, (at, (role, label, icon))| {
@@ -549,10 +633,14 @@ impl Shell {
                 };
                 let menu = if at == 2 || at == all.len() - 2 { menu.separator() } else { menu };
                 let item = PopupMenuItem::new(about).icon(*icon).checked(now.contains(&role));
-                // Several can be chosen, one after the other.
-                let item = if matches!(role, Role::Lead | Role::Part(_)) { item.stays() } else { item };
+                // Several can be chosen, one after the other. On the page, who leads changes what stands where.
+                let stays = matches!(role, Role::Part(_)) || role == Role::Lead && !page;
+                let item = if stays { item.stays() } else { item };
                 menu.item(item.on_click(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.set_role(n, role, window, cx));
+                    let _ = this.update(cx, |this, cx| match page {
+                        true => this.set_role_here(n, role, window, cx),
+                        false => this.set_role(n, role, window, cx),
+                    });
                 }))
             })
         });
@@ -574,7 +662,8 @@ impl Shell {
             all.fold(menu, |menu, with| {
                 let (this, key) = (this.clone(), key.clone());
                 let label = with.as_deref().map_or_else(|| "Its usual agent".into(), named);
-                menu.item(PopupMenuItem::new(label).checked(with == now).on_click(move |_, _, cx| {
+                let sign = with.as_deref().and_then(|w| providers::parse(w).ok()).map_or("", |l| l.provider.icon);
+                menu.item(PopupMenuItem::new(label).agent(sign).checked(with == now).on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(Front::Team(setup)) = &mut this.front {
                             setup.team.with.remove(&key);
@@ -595,7 +684,9 @@ impl Shell {
             div().flex().items_center().gap_2().py(px(6.0)).child(icon).child(words)
         };
         let sign = |icon: IconName| parts::lead(parts::icon(icon)).into_any_element();
-        let hidden = |n: usize, l: &Line| !setup.all && !l.member.usual && Self::roles_of(setup, n) == [Role::Out];
+        let members: Vec<Member> = setup.lines.iter().map(|l| l.member.clone()).collect();
+        let hidden =
+            |n: usize, l: &Line| !setup.all && !l.member.usual && roles_of(&setup.team, &l.member, n == 0, l.own) == [Role::Out];
         let shown = setup.lines.iter().enumerate();
         let rest = shown.clone().filter(|(n, l)| hidden(*n, l)).count();
         let rows = shown.filter(|(n, l)| !hidden(*n, l)).map(|(n, line)| {
@@ -614,8 +705,14 @@ impl Shell {
             };
             let field = Input::new(&line.field).id(SharedString::from(format!("part-{}", m.key)));
             let field = div().pl(px(24.0)).pb_2().child(field.aria_label(format!("What {} does", m.name)).small());
-            let top =
-                head(icon, m.name.clone(), about).children(self.agent_menu(setup, m, cx)).child(self.role_menu(setup, n, cx));
+            let top = head(icon, m.name.clone(), about).children(self.agent_menu(setup, m, cx)).child(self.role_menu(
+                &setup.team,
+                &members,
+                n,
+                line.own,
+                false,
+                cx,
+            ));
             div().flex().flex_col().child(top).when(line.own, |row| row.child(field))
         });
         let rows: Vec<Div> = rows.collect();
@@ -691,7 +788,17 @@ impl Shell {
         if let Some(d) = self.brain.data.as_ref().filter(|d| !matches!(d.settings.help.as_str(), "" | "off")) {
             let specs = self.machines.iter().find(|(name, _)| *name == d.device).map(|(_, m)| m.specs()).unwrap_or_default();
             let (name, helps, rooms) = (d.device.clone(), d.settings.help.clone(), vec![room.clone()]);
-            others.push(Helper { name, online: true, helps, open: true, idle: false, specs, rooms, has: d.has.clone() });
+            others.push(Helper {
+                name,
+                online: true,
+                helps,
+                open: true,
+                idle: false,
+                specs,
+                rooms,
+                has: d.has.clone(),
+                contact: d.settings.contact.clone(),
+            });
         }
         let members: Vec<Member> = others.iter().map(|h| Member::of(h, &room)).collect();
         let text = format!("{}\n\n{}", words.text, brief(&team, &members, team.part(&team.lead)));
@@ -747,7 +854,8 @@ impl Shell {
 
     /// Asks whether another computer wants something done here. That also tells them that this window is open.
     pub(super) fn look_for_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let helps = self.brain.data.as_ref().is_some_and(|d| !matches!(d.settings.help.as_str(), "" | "off"));
+        let helps = |d: &crate::node::Overview| !matches!(d.settings.help.as_str(), "" | "off") || !d.settings.contact.is_empty();
+        let helps = self.brain.data.as_ref().is_some_and(helps);
         let waits = self.brain.data.iter().flat_map(|d| &d.jobs).any(|j| j.here && j.state == "waits");
         let Some(home) = self.link.as_ref().filter(|_| helps || waits).map(|l| l.home.clone()) else { return };
         let work = async move { ipc::call::<Vec<JobView>>(&home, &Request::TakeJobs).await };
@@ -995,8 +1103,8 @@ mod tests {
 
     fn helper(name: &str, open: bool) -> Member {
         let (helps, rooms, has) = ("asked".into(), vec!["game".into()], vec!["claude".into(), "codex".into()]);
-        let specs = "16 cores".into();
-        Member::of(&Helper { name: name.into(), online: true, helps, open, idle: false, specs, rooms, has }, "game")
+        let (specs, contact) = ("16 cores".into(), String::new());
+        Member::of(&Helper { name: name.into(), online: true, helps, open, idle: false, specs, rooms, has, contact }, "game")
     }
 
     fn agent(name: &str) -> Member {

@@ -188,6 +188,12 @@ impl Talks for Codex {
                 vec![News::Began]
             }
             "item/agentMessage/delta" => vec![News::Text(params["delta"].as_str().unwrap_or_default().into())],
+            "item/reasoning/summaryTextDelta" => vec![News::Thinks(params["delta"].as_str().unwrap_or_default().into())],
+            "item/reasoning/summaryPartAdded" => vec![News::Thinks("\n\n".into())],
+            "item/completed" if item["type"] == "reasoning" => {
+                let parts = item["summary"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+                vec![News::Thought(parts.join("\n\n"))]
+            }
             "item/started" => self.step(item).map(News::Step).into_iter().collect(),
             "item/completed" if item["type"] == "agentMessage" => {
                 vec![News::Said(item["text"].as_str().unwrap_or_default().into())]

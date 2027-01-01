@@ -24,6 +24,8 @@ type Build = Rc<dyn Fn(PopupMenu, &mut Window, &mut App) -> PopupMenu>;
 pub struct PopupMenuItem {
     label: SharedString,
     icon: Option<IconName>,
+    /// The sign of an agent, in the place of an icon.
+    agent: &'static str,
     checked: bool,
     disabled: bool,
     stays: bool,
@@ -32,11 +34,15 @@ pub struct PopupMenuItem {
 
 impl PopupMenuItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), icon: None, checked: false, disabled: false, stays: false, does: None }
+        Self { label: label.into(), icon: None, agent: "", checked: false, disabled: false, stays: false, does: None }
     }
 
     pub fn icon(self, icon: IconName) -> Self {
         Self { icon: Some(icon), ..self }
+    }
+
+    pub fn agent(self, sign: &'static str) -> Self {
+        Self { agent: sign, ..self }
     }
 
     pub fn checked(self, checked: bool) -> Self {
@@ -120,7 +126,7 @@ fn show(state: &Entity<State>, at: Point<Pixels>, window: &mut Window, cx: &mut 
 fn pane(state: &Entity<State>, menu: PopupMenu, cx: &mut App) -> AnyElement {
     let now = state.read(cx);
     let (row, focus) = (now.open.as_ref().and_then(|o| o.row), now.focus.clone());
-    let icons = menu.0.iter().flatten().any(|i| i.icon.is_some());
+    let icons = menu.0.iter().flatten().any(|i| i.icon.is_some() || !i.agent.is_empty());
     let rows = menu.0.clone();
     let take = |item: &PopupMenuItem, state: &Entity<State>| {
         let (state, stays) = (state.clone(), item.stays);
@@ -142,7 +148,12 @@ fn pane(state: &Entity<State>, menu: PopupMenu, cx: &mut App) -> AnyElement {
             .mx_0()
             .min_h(px(30.0))
             .aria_label(item.label.clone())
-            .when(icons, |row| row.child(parts::lead(div().children(item.icon.map(small_icon)))))
+            .when(icons, |row| {
+                row.child(match item.agent {
+                    "" => parts::lead(div().children(item.icon.map(small_icon))),
+                    sign => parts::agent_icon(sign),
+                })
+            })
             .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
             .children(check)
             .when(item.disabled, |row| row.text_color(theme::muted()).cursor_default())

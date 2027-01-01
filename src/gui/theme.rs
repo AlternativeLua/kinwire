@@ -74,6 +74,8 @@ pub struct Look {
     /// Code, and the signs for how something stands.
     pub color: bool,
     pub glass: bool,
+    /// Commands and some of the thinking stay in sight once a turn is over.
+    pub details: bool,
     /// Whether sessions can be followed from the Claude app.
     pub remote: bool,
     /// What sessions may do here that another computer of the person began.
@@ -88,6 +90,7 @@ impl Default for Look {
             colored: false,
             color: true,
             glass: true,
+            details: true,
             remote: true,
             help_mode: Mode::default(),
             tells: Tells::default(),

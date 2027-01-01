@@ -148,8 +148,16 @@ impl Shell {
         let colored = switch("set-colored", "Colours in terminals", look.colored, |l, on| l.colored = on, cx);
         let color = switch("set-color", "Colours", look.color, |l, on| l.color = on, cx);
         let remote = switch("set-remote", "Remote Control in chats", look.remote, |l, on| l.remote = on, cx);
+        let details = switch("set-details", "Commands and thinking", look.details, |l, on| l.details = on, cx);
         let mut lines = vec![
             line("look-light", IconName::SunMoon, "Look", "", shade.into_any_element()),
+            line(
+                "look-details",
+                IconName::Brain,
+                "Commands and thinking",
+                "The last commands and thoughts of a turn stay in sight once it is over. Without this, they are behind “Worked for”.",
+                details,
+            ),
             line(
                 "look-remote",
                 IconName::Radio,
@@ -290,7 +298,7 @@ impl Shell {
         }
         // What is set for all of them stands below them.
         let sets = kinds.iter().position(|(name, ..)| *name == COMPUTERS).map(|at| kinds.remove(at).2).unwrap_or_default();
-        let about = "For sessions that another computer of yours begins here. They then ask you on this computer.";
+        let about = "For sessions that begin here by themselves. They then ask you on this computer.";
         let mode = setting_line(
             parts::row("look-help-mode", false),
             IconName::Hand,
@@ -298,9 +306,19 @@ impl Shell {
             about,
             self.help_mode_menu(cx),
         );
-        let mode = (d.settings.help == "asked" || d.settings.help == "idle")
+        let about = "You and your agents write to this computer by its name, and this agent answers. Its session begins by itself when \
+            something comes. Only your own computers reach it.";
+        let contact = setting_line(
+            parts::row("set-contact", false),
+            IconName::MessageCircle,
+            "Agent for messages",
+            about,
+            self.contact_menu(cx),
+        );
+        let contact = Line { words: format!("Agent for messages {about} contact"), element: contact.into_any_element() };
+        let mode = (d.settings.help == "asked" || d.settings.help == "idle" || !d.settings.contact.is_empty())
             .then(|| Line { words: format!("What they may do without asking {about}"), element: mode.into_any_element() });
-        let lines = self.computer_lines(d, cx).into_iter().chain(sets).chain(mode).collect();
+        let lines = self.computer_lines(d, cx).into_iter().chain(Some(contact)).chain(sets).chain(mode).collect();
         kinds.insert(2.min(kinds.len()), (COMPUTERS, IconName::Network, lines));
         // First who can work here, and below that what counts for all of them.
         if let Some((.., rules)) = kinds.iter_mut().find(|(name, ..)| *name == AGENTS) {

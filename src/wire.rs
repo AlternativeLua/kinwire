@@ -14,6 +14,8 @@ pub const MAX_FRAME: usize = 512 * 1024;
 pub const SPEAKS: u32 = 8;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
+/// The agent that answers for a computer, if its person chose one: `contact@desk`, or only `desk`.
+pub const CONTACT: &str = "contact";
 const CODE_PREFIX: &str = "kinwire-";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +48,9 @@ pub enum Frame {
         /// Likewise, the coding agents that can be chosen there.
         #[serde(default)]
         has: Vec<String>,
+        /// Likewise, which of them answers for that computer.
+        #[serde(default)]
+        contact: String,
     },
     Message(Envelope),
     /// These messages were read. Only for computers that speak 3 or more.

@@ -185,6 +185,7 @@ impl Grok {
     fn update(&mut self, update: &Value) -> Vec<News> {
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => update["content"]["text"].as_str().map(|t| News::Text(t.into())).into_iter().collect(),
+            "agent_thought_chunk" => update["content"]["text"].as_str().map(|t| News::Thinks(t.into())).into_iter().collect(),
             "tool_call" | "tool_call_update" => {
                 let Some(step) = self.step(update) else { return Vec::new() };
                 match update["status"].as_str() {

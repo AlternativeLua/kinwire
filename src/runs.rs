@@ -115,6 +115,8 @@ pub(crate) struct About {
     /// Likewise, the coding agents that can be chosen there.
     #[serde(default)]
     pub has: Vec<String>,
+    #[serde(default)]
+    pub contact: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

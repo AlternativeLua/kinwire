@@ -368,7 +368,7 @@ fn sessions_of_other_programs_are_opened_here() {
 
 fn another_computer_leads_and_does_its_part() {
     let mut window = window();
-    go(&mut window, &["press:cmd-n", "click:lead", "press:escape"]);
+    go(&mut window, &["press:cmd-n", "click:on-studio", "press:escape"]);
     has(&mut window, "led by Team { lead: \"\"");
     go(&mut window, &["type:/computers", "press:enter", "click:role-desk", "click:Something else…", "type:Test on Linux"]);
     go(&mut window, &["click:team-done", "type:Hide the lag", "press:enter", "wait:Needs you"]);
@@ -395,6 +395,46 @@ fn another_computer_leads_and_does_its_part() {
     has(&mut window, "desk is done: Fix the lobby: All 14 pass");
     assert!(window.step("click:bell").is_ok());
     go(&mut window, &["press:escape"]);
+}
+
+fn agents_are_added_right_where_a_session_begins() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:on-codex@here", "click:Test", "click:Review", "press:escape"]);
+    has(&mut window, "parts: {\"codex@here\": \"Test what is done, Review the changes\"}");
+    go(&mut window, &["click:on-grok@here", "click:Not part of it"]);
+    assert!(!window.ids().unwrap().iter().any(|id| id.starts_with("on-grok@here")));
+    go(&mut window, &["click:add-agent", "click:Grok Build"]);
+    assert!(window.ids().unwrap().iter().any(|id| id.starts_with("on-grok@here")));
+    // Words of one's own need a field, which the dialog has.
+    go(&mut window, &["click:on-grok@here", "click:Something else…", "type:Draw the icons", "click:team-done"]);
+    has(&mut window, "\"grok@here\": \"Draw the icons\"");
+    // Another one in the lead is the agent of the session.
+    go(&mut window, &["click:on-codex@here", "click:Lead: splits the work and puts it together"]);
+    has(&mut window, "\"studio\": \"Test what is done, Review the changes\"");
+    go(&mut window, &["click:on-claude@here", "press:escape", "click:add-agent", "click:Set up another agent…"]);
+    has(&mut window, "front: settings: Agents");
+}
+
+fn a_computer_has_an_agent_for_messages() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Computers", "click:contact", "click:Grok Build"]);
+    has(&mut window, "Grok Build answers for this computer");
+    go(&mut window, &["press:escape", "click:computer-#game-desk", "click:write-to-computer"]);
+    has(&mut window, "place: agent contact@desk");
+    go(&mut window, &["type:Is the server up?", "press:enter", "wait:contact@desk: delivered"]);
+}
+
+fn thoughts_and_commands_stay_in_sight() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you"]);
+    has(&mut window, "Thought { text: \"The jump comes from placing players");
+    let thought = window.ids().unwrap().into_iter().find(|id| id.starts_with("thought")).expect("no thought");
+    let thought = thought.split_whitespace().next().unwrap().to_string();
+    go(&mut window, &[&format!("click:{thought}"), "click:allow", "wait:14 passed", "wait:runs: false"]);
+    let shown = |window: &mut Preview, what: &str| window.ids().unwrap().iter().any(|id| id.starts_with(what));
+    assert!(shown(&mut window, "thought") && shown(&mut window, "step") && shown(&mut window, "fold"));
+    go(&mut window, &["press:cmd-,", "click:kind-Window", "click:set-details", "press:escape"]);
+    assert!(!shown(&mut window, "thought") && shown(&mut window, "fold"));
 }
 
 fn agents_here_have_roles_as_well_and_more_than_one() {
@@ -623,6 +663,9 @@ fn main() {
         ("commands_of_the_window_are_done_and_not_sent", commands_of_the_window_are_done_and_not_sent),
         ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
         ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
+        ("agents_are_added_right_where_a_session_begins", agents_are_added_right_where_a_session_begins),
+        ("a_computer_has_an_agent_for_messages", a_computer_has_an_agent_for_messages),
+        ("thoughts_and_commands_stay_in_sight", thoughts_and_commands_stay_in_sight),
         ("agents_here_have_roles_as_well_and_more_than_one", agents_here_have_roles_as_well_and_more_than_one),
         ("work_for_another_computer_begins_here", work_for_another_computer_begins_here),
         ("computers_show_what_they_are_and_how_busy", computers_show_what_they_are_and_how_busy),

@@ -281,6 +281,7 @@ async fn a_hostile_or_older_computer_does_little_harm() {
         idle: false,
         specs: String::new(),
         has: vec![],
+        contact: String::new(),
     };
     ask(&conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap();
     let theirs: Vec<_> = a.node.locks().unwrap().into_iter().filter(|l| !l.here).collect();
@@ -419,6 +420,7 @@ impl Guest {
             idle: false,
             specs: String::new(),
             has: vec![],
+            contact: String::new(),
         };
         serde_json::from_slice(&ask(&self.conn, &serde_json::to_vec(&hello).unwrap()).await.unwrap()).unwrap()
     }

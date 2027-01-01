@@ -5,6 +5,7 @@
 //! things, not boxes and lines. There is one primary button at most, and an empty page says in one line what to do.
 
 mod agents;
+mod answers;
 mod chat;
 mod chat_view;
 mod code;
@@ -180,6 +181,19 @@ icon_assets!(
 /// The sign of Kinwire: a K whose arms are wires to two others.
 const LOGO: &str = "icons/kinwire.svg";
 
+/// The logos of the agents, which belong to their makers. The drawings are from Lobe Icons.
+fn brand(path: &str) -> Option<&'static [u8]> {
+    Some(match path.strip_prefix("brands/")? {
+        "claude" => include_bytes!("brands/claude.svg"),
+        "codex" => include_bytes!("brands/codex.svg"),
+        "grok" => include_bytes!("brands/grok.svg"),
+        "antigravity" => include_bytes!("brands/antigravity.svg"),
+        "ollama" => include_bytes!("brands/ollama.svg"),
+        "lmstudio" => include_bytes!("brands/lmstudio.svg"),
+        _ => return None,
+    })
+}
+
 /// The icons of the kit, and those it does not bring along.
 struct Icons;
 
@@ -187,6 +201,9 @@ impl gpui_kit::AssetSource for Icons {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == LOGO {
             return Ok(Some(Cow::Borrowed(include_bytes!("logo.svg"))));
+        }
+        if let Some(logo) = brand(path) {
+            return Ok(Some(Cow::Borrowed(logo)));
         }
         match MoreIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
@@ -481,6 +498,7 @@ impl Shell {
         if self.beat.is_multiple_of(6) {
             self.look_for_work(window, cx);
             self.gather(window, cx);
+            self.answer_for_computer(cx);
         }
         self.beat += 1;
         if self.has_new_notices() {
@@ -798,6 +816,7 @@ impl Shell {
         // For sessions that start from now on.
         self.chats.engine.remote = look.remote;
         look.show(cx);
+        self.on_each_side(Self::draw_again);
         if let Some(Err(error)) = self.link.as_ref().map(|l| look.save(&l.home)) {
             self.brain.toast = Some((false, format!("Not kept: {error:#}"), Instant::now()));
         }
@@ -1071,11 +1090,16 @@ impl Shell {
 
     /// Says what is wrong with the background program, and offers the way out.
     fn trouble(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let old = self.brain.data.as_ref().is_some_and(|d| d.speaks < crate::wire::SPEAKS);
         let (words, button, act) = match (&self.brain.problem, &self.other_version) {
             (Some(problem), _) => (crate::gui::pages::sentence(problem), "Start it", Act::Start),
             (None, Some(version)) => {
                 let own = env!("CARGO_PKG_VERSION");
                 (format!("Kinwire {version} still runs in the background, and this is {own}"), "Restart it", Act::Restart)
+            }
+            _ if old => {
+                let words = "An older Kinwire still runs in the background, and agents cannot work together with it";
+                (words.into(), "Restart it", Act::Restart)
             }
             _ => return None,
         };
@@ -1433,6 +1457,16 @@ mod tests {
         // Were this not so any more, nobody would need it.
         (0..1000).for_each(|n| say.send(n).unwrap());
         assert!(count() < 1000);
+    }
+
+    /// Every agent has its logo, except for the one that has none.
+    #[test]
+    fn logos_are_there_and_can_be_drawn() {
+        for provider in crate::providers::ALL.iter().filter(|p| p.id != "llamacpp") {
+            let logo = super::brand(&format!("brands/{}", provider.id)).unwrap_or_else(|| panic!("{} has no logo", provider.id));
+            assert!(usvg::Tree::from_data(logo, &usvg::Options::default()).is_ok(), "{}", provider.id);
+        }
+        assert!(super::brand("brands/nobody").is_none());
     }
 
     /// An icon that the program does not bring along would be an empty place, and nothing would say so.

@@ -181,9 +181,12 @@ pub fn sample() -> Overview {
             specs: "AMD Ryzen 9 7950X, 16 cores, 64 GB".into(),
             rooms: vec!["game".into(), "site".into()],
             has: vec!["claude".into(), "codex".into()],
+            contact: "codex".into(),
         }],
         has: vec!["claude".into(), "codex".into(), "grok".into()],
         waiting: vec![],
+        speaks: crate::wire::SPEAKS,
+        contact_waits: false,
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),
@@ -457,6 +460,8 @@ while read -r line; do case "$line" in
     ends ;;
   *fail*) say '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}' ;;
   *)
+    say '{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"The jump comes from "}}}'
+    say '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"The jump comes from placing players where they were, not where they are going. If each step guesses the next place from the last ones, the real place only has to correct a small mistake, and nobody sees the lag.\n\nI should look at how a step works now before I change anything."}]}}'
     text 'I’ll look at how players move first.'
     say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"'$P'"}}]}}'
     say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"fn step(&mut self) {\n    self.place = place;\n}"}]}}'

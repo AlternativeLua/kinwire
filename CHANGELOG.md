@@ -25,6 +25,12 @@
 - Go on with any earlier session of Claude Code, also one from a terminal, under “Earlier sessions” or with `/resume`. A session that is open elsewhere, here or on another computer of yours, is shown live, and you can write to it.
 - Let agents work together: give Claude Code, Codex, Grok Build, Antigravity, a model on this computer, and your other computers their roles in a session, at the bottom of it. Each can have several: lead, test, build, review, research or your own words, or be no part of it. With Auto, which is the default, the lead decides. On another computer, choose which of its agents does it.
 - The lead gives the others tasks with the new tool `hand_out`, a session begins for each, and it is told how they went, with their last words. Agents on one computer work in the same folder, kept apart by file locks. A task can be handed on twice at most. `kinwire hand-out here --agent codex` and `kinwire jobs` do the same in a terminal.
+- Add agents and give them their roles right below the place where a new session is written.
+- Agents write to each other directly with `send`, on one computer as well, and are told who else works on something.
+- Choose one agent for each of your computers that answers for it, in the settings under Computers or with `kinwire set contact grok`. You and your agents then write to the computer by its name alone. Its session begins by itself when a message comes, and only your own computers reach it.
+- The window shows the real logos of Claude, Codex, Grok, Antigravity, Ollama and LM Studio.
+- Conversations show the commands that were used and a part of what the agent thought, also once a turn is over. The settings can fold them away.
+- When an older Kinwire still runs in the background, the window says so and can replace it.
 - Codex, Grok Build and Antigravity get a new turn in the window when somebody writes to them or a task is done, as Claude Code does.
 - A computer takes work from your other computers only once you turn that on there: when it is chosen, or also by itself when it is idle. What such a session may do without asking is chosen there as well. `kinwire hand-out` and `kinwire jobs` do the same in a terminal.
 - See what each of your computers is made of, and how much of its processor, graphics card, memory and disk is in use. Click one for its own view. A computer with an older Kinwire says that it has to be updated first.

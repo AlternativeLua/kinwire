@@ -97,6 +97,8 @@ fn full() -> Overview {
         helpers: vec![],
         has: vec![],
         waiting: vec![],
+        speaks: 8,
+        contact_waits: false,
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),
@@ -120,6 +122,7 @@ fn full() -> Overview {
             account_spares: String::new(),
             help: "off".into(),
             help_after: 10,
+            contact: String::new(),
         },
         room_settings: vec![],
         last_paired: None,

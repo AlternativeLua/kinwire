@@ -29,7 +29,7 @@ const MOST_DEEP: u32 = 2;
 /// Kept for this long once it is over.
 const KEEP_MS: i64 = 3 * 24 * 3600 * 1000;
 /// Without a word from its window, a computer cannot begin anything.
-const WINDOW_MS: i64 = 60_000;
+pub(crate) const WINDOW_MS: i64 = 60_000;
 
 /// A job as the computers on both ends of it know it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -94,6 +94,9 @@ pub struct Helper {
     /// The coding agents that can be chosen there.
     #[serde(default)]
     pub has: Vec<String>,
+    /// The one that answers for that computer, if there is one.
+    #[serde(default)]
+    pub contact: String,
 }
 
 impl Helper {
@@ -156,6 +159,7 @@ impl Node {
                     idle,
                     specs: about.specs,
                     rooms: about.rooms,
+                    contact: about.contact,
                     has: about.has,
                 }
             })
@@ -214,7 +218,22 @@ impl Node {
         };
         let here = to == HERE || to == device || to.is_empty() && !with.is_empty();
         let (session, name, room, folder) = match caller {
-            Some(caller) => self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.cwd.clone()))?,
+            Some(caller) => {
+                let own = self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.cwd.clone()))?;
+                match room {
+                    Some(room) if own.2.as_ref() != Some(&room) => {
+                        ensure!(self.is_contact(&own.0), "a session hands out tasks only for its own project");
+                        let helps = lock(&self.0.store).setting("help")?.is_some_and(|h| h != "off");
+                        ensure!(
+                            helps,
+                            "this computer does not take work from your other computers. Your user can turn that on in its settings"
+                        );
+                        // It works for that project, and not where the one that answers for this computer is.
+                        (own.0, own.1, Some(room), Default::default())
+                    }
+                    _ => own,
+                }
+            }
             None => (String::new(), HUMAN.to_string(), room, Default::default()),
         };
         if !here || room.is_some() {

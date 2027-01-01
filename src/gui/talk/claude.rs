@@ -20,6 +20,8 @@ pub fn arguments(options: &Options, session: Option<&str>) -> Vec<String> {
         .chain(["--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", mode(options.mode)])
         .map(String::from)
         .collect();
+    // Without it, only that it thinks is told. It counts for this program alone.
+    args.extend(["--settings", r#"{"showThinkingSummaries":true}"#].map(String::from));
     for (name, value) in [("--model", &options.model), ("--effort", &options.effort)] {
         if !value.is_empty() {
             args.extend([name.to_string(), value.clone()]);
@@ -229,12 +231,14 @@ impl Talks for Claude {
             },
             "stream_event" if own => {
                 let text = line["event"]["delta"]["text"].as_str().filter(|_| line["event"]["delta"]["type"] == "text_delta");
-                text.map(|t| News::Text(t.into())).into_iter().collect()
+                let thinks = line["event"]["delta"]["thinking"].as_str().map(|t| News::Thinks(t.into()));
+                text.map(|t| News::Text(t.into())).or(thinks).into_iter().collect()
             }
             "assistant" if own => {
                 let parts = line["message"]["content"].as_array().into_iter().flatten();
                 let news = parts.filter_map(|p| match p["type"].as_str()? {
                     "text" => Some(News::Said(p["text"].as_str()?.into())),
+                    "thinking" => Some(News::Thought(p["thinking"].as_str()?.into())),
                     "tool_use" => {
                         let (verb, what) = self.words(p["name"].as_str()?, &p["input"]);
                         let (id, output, state) = (p["id"].as_str()?.into(), String::new(), State::Runs);
@@ -430,7 +434,10 @@ mod tests {
     fn it_starts_as_the_person_chose() {
         let options = Options { model: "haiku".into(), effort: "low".into(), mode: Mode::Edits };
         let args = arguments(&options, Some("abc")).join(" ");
-        assert!(args.ends_with("--permission-mode acceptEdits --model haiku --effort low --resume abc"), "{args}");
+        assert!(
+            args.ends_with("--model haiku --effort low --resume abc") && args.contains("--permission-mode acceptEdits"),
+            "{args}"
+        );
         assert!(!arguments(&Options::default(), None).join(" ").contains("--model"));
     }
 }

@@ -8,7 +8,9 @@ use crate::net::{Link, Network, PeerStatus};
 use crate::providers;
 use crate::runs::{RunView, Runs};
 use crate::store::{Forget, LOCAL, Mail, NewMail, Peer, SavedSession, Store};
-use crate::wire::{Agent, Answer, Credit, Envelope, HUMAN, Invite, Level, MAX_TEXT, Status, Turn, new_id, now, system, valid_id};
+use crate::wire::{
+    Agent, Answer, CONTACT, Credit, Envelope, HUMAN, Invite, Level, MAX_TEXT, Status, Turn, new_id, now, system, valid_id,
+};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
@@ -66,6 +68,8 @@ pub(crate) struct Inner {
     pub helped: Mutex<(String, bool, bool)>,
     /// The coding agents here, and when they were looked for.
     pub has: Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    /// Where the agent works that answers for this computer.
+    pub contact_folder: PathBuf,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -234,6 +238,9 @@ pub struct Who {
     /// The coding agents on this computer that take tasks.
     #[serde(default)]
     pub has: Vec<String>,
+    /// Computers of the user that have an agent to answer for them, and which one.
+    #[serde(default)]
+    pub contacts: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,6 +305,9 @@ pub struct Settings {
     /// After how many minutes without work this computer counts as idle.
     #[serde(default)]
     pub help_after: u64,
+    /// The agent that answers for this computer, or nothing.
+    #[serde(default)]
+    pub contact: String,
 }
 
 /// Which agent and account `kinwire open` opens for a folder, as `providers` writes them.
@@ -347,6 +357,12 @@ pub struct Overview {
     /// The coding agents on this computer that take tasks. Empty from a background program that cannot do that yet.
     #[serde(default)]
     pub has: Vec<String>,
+    /// How new the background program is, as `SPEAKS` counts it.
+    #[serde(default)]
+    pub speaks: u32,
+    /// Something waits for the agent that answers for this computer, and its session is not open.
+    #[serde(default)]
+    pub contact_waits: bool,
     /// Sessions here for which something waits, and that cannot be woken.
     #[serde(default)]
     pub waiting: Vec<String>,
@@ -368,6 +384,9 @@ struct Author {
     room: Option<String>,
     caller: Option<Caller>,
 }
+
+/// Where it is kept which session answers for this computer.
+const CONTACT_SESSION: &str = "contact-session";
 
 /// Who gets a message: sessions here, by id and name, and other computers.
 struct Whom {
@@ -457,6 +476,7 @@ impl Node {
             awake: Mutex::new((0, now())),
             helped: Mutex::default(),
             has: Mutex::new(None),
+            contact_folder: home.path().join(CONTACT),
             started: std::time::Instant::now(),
             runs: Mutex::default(),
             steps: Mutex::default(),
@@ -578,8 +598,8 @@ impl Node {
                     left_room = Some((s.id.clone(), s.room.clone()));
                 }
                 let folder = guard::slug(&s.cwd.file_name().unwrap_or_default().to_string_lossy());
-                if moved && (folder == HUMAN || !sessions[index].answers_to(&folder)) {
-                    let name = free_name(&folder, |n| n == HUMAN || sessions.iter().any(|s| s.answers_to(n)));
+                if moved && (matches!(folder.as_str(), HUMAN | CONTACT) || !sessions[index].answers_to(&folder)) {
+                    let name = free_name(&folder, |n| matches!(n, HUMAN | CONTACT) || sessions.iter().any(|s| s.answers_to(n)));
                     let old = std::mem::replace(&mut sessions[index].name, name);
                     sessions[index].earlier_names.push(old);
                 }
@@ -602,7 +622,7 @@ impl Node {
                     Some(name) => name,
                     None => guard::slug(&caller.cwd.file_name().unwrap_or_default().to_string_lossy()),
                 };
-                let name = free_name(&base, |n| n == HUMAN || sessions.iter().any(|s| s.answers_to(n)));
+                let name = free_name(&base, |n| matches!(n, HUMAN | CONTACT) || sessions.iter().any(|s| s.answers_to(n)));
                 let own = lock(&self.0.store).level(&caller.session)?;
                 let level = own.map_or(default_level, Ok)?;
                 let wake = Arc::new(Notify::new());
@@ -646,7 +666,8 @@ impl Node {
         let quiet_until = lock(&self.0.store).quiet(&s.id)?.unwrap_or(0);
         let locks =
             lock(&self.0.store).room_setting(s.room.as_deref().unwrap_or_default(), "locks")?.unwrap_or_else(|| "auto".into());
-        let me = Me {
+        let (id, cwd, program) = (s.id.clone(), s.cwd.clone(), s.program.clone());
+        let mut me = Me {
             working_on: s.working_on.clone(),
             files: s.files.clone(),
             name: s.name.clone(),
@@ -665,6 +686,14 @@ impl Node {
         if let Some((id, room)) = left_room {
             self.leave_rooms_but(&id, room.as_deref())?;
             self.end_checks(&id)?;
+        }
+        // Whatever works in that folder is the one that answers, so it has what waits from its first moment on.
+        let contact = self.contact()?;
+        let fits = program.is_empty() || providers::parse(&contact).is_ok_and(|l| l.provider.id == program);
+        let there = || self.0.contact_folder.canonicalize().is_ok_and(|folder| folder == cwd);
+        if !contact.is_empty() && fits && !self.is_contact(&id) && there() {
+            self.answers_from_now_on(&id)?;
+            me.name = CONTACT.into();
         }
         self.presence_changed();
         Ok(me)
@@ -1004,6 +1033,7 @@ impl Node {
             people,
             helpers: self.helpers()?.into_iter().filter(|h| !matches!(h.helps.as_str(), "" | "off")).collect(),
             has: self.has(),
+            contacts: self.contacts()?,
             jobs: self.jobs()?.into_iter().filter(|j| j.session == id).take(20).collect(),
         })
     }
@@ -1037,6 +1067,7 @@ impl Node {
             let computer = lock(&self.0.store).peers()?.iter().any(|p| p.name == *name);
             ensure!(!computer && *name != self.device()?, "{name} is the name of a computer; choose another name");
             ensure!(name != HUMAN, "{HUMAN} is the name for the person here; choose another name");
+            ensure!(name != CONTACT, "{CONTACT} is the name for the agent that answers for a computer; choose another name");
         }
         let id = self.with_session(caller, |s| s.id.clone())?;
         let mut sessions = lock(&self.0.sessions);
@@ -1174,6 +1205,7 @@ impl Node {
         if parent.peer == LOCAL {
             envelope.room = None;
             let from = lock(&self.0.store).sent_locally(&parent.envelope.id)?.context("that session is gone")?;
+            let from = if parent.envelope.from == CONTACT { self.contact_target().unwrap_or(from) } else { from };
             return Ok(Whom { local: vec![(from, parent.envelope.from.clone())], remote: Vec::new() });
         }
         let peers = lock(&self.0.store).peers()?;
@@ -1208,9 +1240,10 @@ impl Node {
         envelope.to = Some(name.clone());
         let Some(peer) = place else {
             envelope.room = None;
-            let id = match name == HUMAN {
-                true => HUMAN.to_string(),
-                false => self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?,
+            let id = match name.as_str() {
+                HUMAN => HUMAN.to_string(),
+                CONTACT => self.contact_target()?,
+                _ => self.local_session(&name)?.with_context(|| format!("there is no agent called {name} here"))?,
             };
             ensure!(id != author.session, "that is you");
             return Ok(Whom { local: vec![(id, name)], remote: Vec::new() });
@@ -1265,6 +1298,8 @@ impl Node {
                 wake.notify_one();
                 "delivered".into()
             }
+            _ if id == CONTACT && self.window_is_open() => "delivered; the agent for this computer begins with it".into(),
+            _ if id == CONTACT => "the agent for this computer gets it as soon as a Kinwire window is open here".into(),
             _ if id == HUMAN => "delivered; a person reads it when they look at kinwire".into(),
             _ => "that session is closed; the next one in its folder gets this".into(),
         };
@@ -1328,7 +1363,15 @@ impl Node {
         }
         let agents = own;
         let mut hits: Vec<_> = agents.iter().filter(|a| a.agent.name == to).collect();
+        // A computer whose person chose an agent for that is written to by its name.
         if hits.is_empty() {
+            if to == device && !self.contact()?.is_empty() {
+                return Ok((CONTACT.into(), None));
+            }
+            let has = |p: &&Peer| p.name == to && p.mine && self.link(p.id).is_some_and(|l| !l.about().contact.is_empty());
+            if let Some(peer) = peers.iter().find(has) {
+                return Ok((CONTACT.into(), Some(peer.clone())));
+            }
             hits = agents.iter().filter(|a| a.address.split_once('@').is_some_and(|(_, d)| d == to)).collect();
         }
         match hits.as_slice() {
@@ -1339,6 +1382,77 @@ impl Node {
                 many.iter().map(|a| a.address.as_str()).collect::<Vec<_>>().join(" or ")
             ),
         }
+    }
+
+    /// The agent that answers for this computer, or nothing.
+    pub(crate) fn contact(&self) -> Result<String> {
+        Ok(lock(&self.0.store).setting("contact")?.unwrap_or_default())
+    }
+
+    pub(crate) fn is_contact(&self, session: &str) -> bool {
+        lock(&self.0.store).setting(CONTACT_SESSION).ok().flatten().is_some_and(|s| s == session)
+    }
+
+    /// Its session, or what stands for it until the window begins one.
+    fn contact_target(&self) -> Result<String> {
+        ensure!(
+            !self.contact()?.is_empty(),
+            "no agent was chosen to answer for this computer. Your user can do that in the settings"
+        );
+        let id = lock(&self.0.store).setting(CONTACT_SESSION)?;
+        let open = id.filter(|id| lock(&self.0.sessions).iter().any(|s| s.id == *id || s.earlier_ids.contains(id)));
+        Ok(open.unwrap_or_else(|| CONTACT.into()))
+    }
+
+    fn contacts(&self) -> Result<Vec<(String, String)>> {
+        let others = self.helpers()?.into_iter().map(|h| (h.name, h.contact));
+        let all = std::iter::once((self.device()?, self.contact()?)).chain(others);
+        Ok(all.filter(|(_, contact)| !contact.is_empty()).collect())
+    }
+
+    fn window_is_open(&self) -> bool {
+        now() - lock(&self.0.awake).0 < crate::jobs::WINDOW_MS
+    }
+
+    /// From now on this session answers for the computer, and gets what waited for that.
+    pub fn becomes_contact(&self, caller: &Caller) -> Result<()> {
+        ensure!(!self.contact()?.is_empty(), "no agent was chosen to answer for this computer");
+        let id = self.with_session(caller, |s| s.id.clone())?;
+        self.answers_from_now_on(&id)?;
+        self.presence_changed();
+        Ok(())
+    }
+
+    fn answers_from_now_on(&self, id: &str) -> Result<()> {
+        let mut sessions = lock(&self.0.sessions);
+        // One that did it before gives up the name.
+        let names: Vec<String> = sessions.iter().map(|s| s.name.clone()).collect();
+        let free = free_name(CONTACT, |n| n == CONTACT || names.iter().any(|name| name == n));
+        let mut renamed = Vec::new();
+        for s in sessions.iter_mut() {
+            s.earlier_names.retain(|n| n != CONTACT);
+            let name = match (s.id == id, s.name == CONTACT) {
+                (true, false) => CONTACT.to_string(),
+                (false, true) => free.clone(),
+                _ => continue,
+            };
+            let old = std::mem::replace(&mut s.name, name);
+            if old != CONTACT {
+                s.earlier_names.push(old);
+            }
+            renamed.push(s.saved());
+        }
+        let store = lock(&self.0.store);
+        for saved in &renamed {
+            store.save_session(saved, true)?;
+        }
+        store.set(CONTACT_SESSION, id)?;
+        store.redirect(CONTACT, id)?;
+        drop(store);
+        if let Some(s) = sessions.iter().find(|s| s.id == id) {
+            s.wake.notify_one();
+        }
+        Ok(())
     }
 
     /// An open session by name, else a closed one.
@@ -1393,6 +1507,16 @@ impl Node {
         if e.to.as_deref() == Some(HUMAN) {
             targets = vec![(HUMAN.into(), HUMAN.into(), PathBuf::new(), None)];
             live = true;
+        } else if e.to.as_deref() == Some(CONTACT) {
+            if !peer.mine {
+                return refuse("only computers of the same person can write to the agent of a computer");
+            }
+            if self.contact()?.is_empty() {
+                return refuse("no agent was chosen there to answer for that computer. That can be done in its settings");
+            }
+            if !live {
+                targets = vec![(CONTACT.into(), CONTACT.into(), PathBuf::new(), None)];
+            }
         } else if let (false, Some(name)) = (live, &e.to) {
             let known = lock(&self.0.store).known_sessions(false)?;
             for s in known.into_iter().filter(|s| s.name == *name) {
@@ -1468,6 +1592,7 @@ impl Node {
         Ok(match quiet {
             Some(until) if understands => Answer::Quiet { minutes: minutes_until(until) },
             None if live => Answer::Delivered,
+            None if e.to.as_deref() == Some(CONTACT) && self.window_is_open() => Answer::Ok,
             _ => Answer::Stored,
         })
     }
@@ -1829,6 +1954,19 @@ impl Node {
             "help-after" => {
                 ensure!(value.parse().is_ok_and(|m: u64| (1..=720).contains(&m)), "help-after is a number from 1 to 720")
             }
+            "contact" => {
+                let name = match value {
+                    "" | "off" => String::new(),
+                    name => providers::parse(name)?.handle(),
+                };
+                let store = lock(&self.0.store);
+                store.set(key, &name)?;
+                // The next one begins anew, as only its own agent knows a conversation.
+                store.unset(CONTACT_SESSION)?;
+                drop(store);
+                self.presence_changed();
+                return Ok(());
+            }
             "account-switch" => drop(crate::switch::parse_mode(value)?),
             "account-spares" => {
                 let names = crate::switch::parse_spares(value)?;
@@ -1937,6 +2075,7 @@ impl Node {
             account_spares: text("account-spares", "")?,
             help: text("help", "off")?,
             help_after: text("help-after", "10")?.parse().unwrap_or(10),
+            contact: text("contact", "")?,
             credit,
         })
     }
@@ -1985,6 +2124,7 @@ impl Node {
             l.text = guard::one_line(&l.text, 300);
         }
         let room_settings = lock(&self.0.store).room_settings()?;
+        let contact_waits = !lock(&self.0.store).waiting(CONTACT, None)?.is_empty();
         Ok(Overview {
             person: self.person()?,
             fingerprint: self.id().fmt_short().to_string(),
@@ -1998,6 +2138,8 @@ impl Node {
             helpers: self.helpers()?,
             has: self.has(),
             waiting: self.kept_waiting()?,
+            speaks: crate::wire::SPEAKS,
+            contact_waits,
             credits: self.credits()?,
             settings: self.settings()?,
             room_settings,

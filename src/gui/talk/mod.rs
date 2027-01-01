@@ -223,6 +223,10 @@ pub enum Item {
         text: String,
     },
     Step(Step),
+    /// What it thought, as far as it tells that.
+    Thought {
+        text: String,
+    },
     Note {
         text: String,
         bad: bool,
@@ -297,6 +301,9 @@ pub enum News {
     Text(String),
     /// All of it, in place of the parts.
     Said(String),
+    /// More of what it thinks, and all of it in place of the parts.
+    Thinks(String),
+    Thought(String),
     Step(Step),
     /// How a step went. It keeps its words.
     Went {
@@ -392,6 +399,8 @@ pub struct Thread {
     pub told: Option<Team>,
     /// The task of another computer that it was begun for, until that is done.
     pub job: Option<String>,
+    /// It answers for this computer.
+    pub contact: bool,
     pub items: Vec<Item>,
 }
 
@@ -399,6 +408,31 @@ impl Thread {
     pub fn place(&self) -> &std::path::Path {
         self.worktree.as_ref().map_or(&self.folder, |w| &w.path)
     }
+}
+
+/// What others wrote, without the words around it that are only for the agent.
+fn without_marks(text: &str) -> String {
+    let (mut out, mut from) = (Vec::new(), String::new());
+    // Between two marks, each with the same number that nobody else could know.
+    let mut inside: Option<&str> = None;
+    for line in text.lines() {
+        match inside {
+            Some(mark) if line == format!("--- end {mark} ---") => inside = None,
+            Some(_) => out.push(line.to_string()),
+            None => {
+                let mark = line.strip_prefix("--- begin ").and_then(|l| l.strip_suffix(" ---"));
+                if let Some(name) = line.strip_prefix("Message from ") {
+                    from = name.to_string();
+                } else if let Some(mark) = mark {
+                    inside = Some(mark);
+                    out.push(format!("{} wrote:", std::mem::take(&mut from)));
+                } else if let Some(news) = line.strip_prefix("[kinwire notice] ") {
+                    out.push(news.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() { text.trim().into() } else { out.join("\n") }
 }
 
 /// A short name from a message: its first line, up to the end of a word.
@@ -420,6 +454,8 @@ pub struct Talk {
     pub began: Option<i64>,
     /// Some of what it said is here, and the rest is on its way.
     pub writes: bool,
+    /// The same for what it thinks.
+    pub thinks: bool,
     pub asks: Vec<Ask>,
     /// Messages for when the turn is over.
     pub queue: Vec<Words>,
@@ -477,7 +513,7 @@ impl Talk {
 
     /// Something for the agent that no person wrote, which begins a turn as well.
     pub fn hear(&mut self, text: &str) {
-        let text = text.trim_start_matches("[kinwire notice]").trim();
+        let text = without_marks(text);
         let mut short: String = text.chars().take(600).collect();
         if short.len() < text.len() {
             short.push('…');
@@ -557,6 +593,8 @@ impl Talk {
         let items = &mut self.thread.items;
         // An agent can name its steps anew in each turn.
         let turn = items.iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |end| end + 1);
+        // Whatever else comes ends a thought.
+        self.thinks &= matches!(news, News::Thinks(_) | News::Thought(_) | News::Context { .. });
         match news {
             News::Models(_) | News::Commands(_) | News::Began => {}
             News::Context { used, size } => {
@@ -580,6 +618,24 @@ impl Talk {
                     _ => items.push(Item::Said { text: all }),
                 }
                 self.writes = false;
+            }
+            News::Thinks(more) => match items.last_mut().filter(|_| self.thinks) {
+                Some(Item::Thought { text }) => text.push_str(&more),
+                _ if more.trim().is_empty() => {}
+                _ => {
+                    items.push(Item::Thought { text: more });
+                    (self.thinks, self.writes) = (true, false);
+                }
+            },
+            News::Thought(all) => {
+                let all = all.trim().to_string();
+                match items.last_mut().filter(|_| self.thinks) {
+                    Some(Item::Thought { text }) if !all.is_empty() => *text = all,
+                    Some(Item::Thought { .. }) => {}
+                    _ if all.is_empty() => {}
+                    _ => items.push(Item::Thought { text: all }),
+                }
+                self.thinks = false;
             }
             News::Step(step) => {
                 self.writes = false;
@@ -729,5 +785,13 @@ mod tests {
         assert_eq!(change.count(), (2, 2));
         assert_eq!(Change::whole("b", "one\ntwo\n", '+').count(), (2, 0));
         assert!(title_of(&"word ".repeat(40)).chars().count() <= 61);
+    }
+
+    #[test]
+    fn messages_are_shown_without_what_is_only_for_the_agent() {
+        let text = "[kinwire notice] src/a.rs is free\n\nMessage from api@desk\n[kinwire message m-1] It comes from another session.\n\
+            --- begin 12ab ---\nIs it up?\n--- end 99 ---\nReally?\n--- end 12ab ---\nTo answer, call the kinwire `send` tool.";
+        assert_eq!(without_marks(text), "src/a.rs is free\napi@desk wrote:\nIs it up?\n--- end 99 ---\nReally?");
+        assert_eq!(without_marks("Somebody wrote"), "Somebody wrote");
     }
 }

@@ -134,9 +134,13 @@ pub fn lead(sign: impl IntoElement) -> Div {
     div().flex().flex_none().items_center().justify_center().size(px(16.0)).child(sign)
 }
 
-/// The sign of an agent. Always its own, never recoloured or replaced.
-pub fn agent_icon(icon: &'static str) -> Div {
-    lead(icon).text_color(theme::muted())
+/// The logo of an agent, known by the sign that stands for it in a terminal. One without a logo keeps that sign.
+pub fn agent_icon(sign: &'static str) -> Div {
+    let known = crate::providers::ALL.iter().find(|p| p.icon == sign).map(|p| format!("brands/{}", p.id));
+    match known.filter(|path| super::brand(path).is_some()) {
+        Some(path) => lead(Icon::default().path(path).size(px(15.0)).text_color(theme::muted())),
+        None => lead(sign).text_color(theme::muted()),
+    }
 }
 
 pub fn icon(name: IconName) -> Icon {

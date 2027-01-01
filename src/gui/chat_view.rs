@@ -96,6 +96,9 @@ pub(super) fn effort_name(effort: &str) -> String {
 
 impl Shell {
     pub(super) fn project_of(&self, folder: &Path) -> String {
+        if self.is_contact_folder(folder) {
+            return super::answers::NAME.into();
+        }
         self.room_of(folder).unwrap_or_else(|| name_of(folder))
     }
 
@@ -257,6 +260,10 @@ impl Shell {
                 let Some(Item::Step(step)) = items.get(n) else { return div().into_any_element() };
                 self.step_view(n, step, cx)
             }
+            Row::Thought(n) => {
+                let Some(Item::Thought { text }) = items.get(n) else { return div().into_any_element() };
+                self.thought_view(n, text, cx)
+            }
             Row::Looked { from, to, open } => {
                 let press = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.unfold(from + LOOKED, cx);
@@ -286,12 +293,15 @@ impl Shell {
                     this.unfold(end, cx);
                     this.focus_back(window, cx);
                 });
+                let from = items[..end].iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |n| n + 1);
+                let steps = items[from..end].iter().filter(|i| matches!(i, Item::Step(_))).count();
+                let steps = if steps == 1 { ", 1 step".to_string() } else { format!(", {steps} steps") };
                 let row = parts::row(("fold", end), false).gap_1().text_color(theme::muted()).on_click(press);
-                let row = row.tipped(if open { "Show only the answer" } else { "Show what it did on the way" });
+                let row = row.tipped(if open { "Show less" } else { "Show all it did on the way" });
                 let row = row.child(parts::lead(small_icon(IconName::Clock)));
-                div()
-                    .py_1()
-                    .child(row.child(format!("Worked for {}", lasted(*ms))).child(parts::chevron("sign", open)).test_support())
+                div().py_1().child(
+                    row.child(format!("Worked for {}{steps}", lasted(*ms))).child(parts::chevron("sign", open)).test_support(),
+                )
             }
             Row::Changes { from, to } => {
                 let changes = talk.changes(from..to);
@@ -364,6 +374,32 @@ impl Shell {
         });
         let new = self.chats.shown.came.get(&("more", n)).is_some_and(|since| motion::is_new(*since));
         div().child(row.test_support()).children(more.map(|more| motion::come_if(more, ("more", n), new)))
+    }
+
+    /// The beginning of a thought, or all of it.
+    fn thought_view(&self, n: usize, text: &str, cx: &mut Context<Self>) -> Div {
+        let open = self.chats.shown.open.contains(&n);
+        // Some agents give each part a heading, which says nothing more here.
+        let plain = text.replace("**", "");
+        let plain = plain.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        let long = plain.len() > 1 || plain.first().is_some_and(|l| l.chars().count() > 180);
+        let words = match open {
+            true => div().children(plain.iter().map(|l| div().pb_1().child(l.to_string()))),
+            false => div().line_clamp(2).text_ellipsis().child(plain.join(" ")),
+        };
+        let row = parts::row(("thought", n), false)
+            .items_start()
+            .py_1()
+            .text_color(theme::muted())
+            .child(parts::told("sign", parts::lead(small_icon(IconName::Brain)), "What it thought"))
+            .child(words.flex_1().min_w_0().text_size(px(13.0)).line_height(px(20.0)));
+        let row = row.when(long, |row| {
+            row.child(parts::chevron("chevron", open)).on_click(cx.listener(move |this, _, window, cx| {
+                this.unfold(n, cx);
+                this.focus_back(window, cx);
+            }))
+        });
+        div().child(row.test_support())
     }
 
     /// Which files a turn changed, below its answer.
@@ -619,7 +655,8 @@ impl Shell {
             parts::icon_button("dictate", IconName::Mic, "Dictate")
                 .on_click(cx.listener(|this, _, window, cx| this.dictate(window, cx)))
         });
-        let lead = if to.is_none() && talks_here { self.lead_menu(cx) } else { None };
+        // A new session has its own row for that.
+        let lead = if to.is_none() && talks_here && self.place != Place::New { self.lead_menu(cx) } else { None };
         let bar = bar.when(talks_here && to.is_none(), |bar| bar.child(add));
         let bar =
             bar.children(speak).when(talks_here && to.is_none(), |bar| bar.child(mode)).children(lead).child(div().flex_1());
@@ -743,6 +780,7 @@ impl Shell {
                 .child(motion::come(title, "asks", 1))
                 .child(motion::come(self.composer(cx), "writes", 2))
                 .child(motion::come(where_to, "where", 3))
+                .child(motion::come(self.team_row(cx), "who", 4))
                 .children(note.map(|n| parts::muted(n).pl_4().pt_3())),
         );
         div()

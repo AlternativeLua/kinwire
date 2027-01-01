@@ -80,7 +80,13 @@ impl Shell {
     pub(super) fn envs(&self) -> Vec<Env> {
         let folders = self.chats.talks.iter().map(|t| t.thread.folder.clone());
         let folders = folders.chain(self.sessions.iter().map(|s| s.launch.folder.clone()));
-        list(self.brain.data.as_ref(), folders, |a| self.is_own(a))
+        let mut all = list(self.brain.data.as_ref(), folders, |a| self.is_own(a));
+        for env in &mut all {
+            if env.folder.as_deref().is_some_and(|f| self.is_contact_folder(f)) {
+                env.name = super::answers::NAME.into();
+            }
+        }
+        all
     }
 
     /// Whether this is a conversation of this window, which has its place already.

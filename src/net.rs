@@ -357,6 +357,7 @@ impl Node {
             let rooms = self.rooms()?.into_iter().map(|(name, _)| name).filter(|name| peer.may_use(Some(name))).collect();
             let (helps, open, idle) = if peer.mine { self.helping()? } else { Default::default() };
             let has = if peer.mine { tokio::task::block_in_place(|| self.has()) } else { Vec::new() };
+            let contact = if peer.mine { self.contact()? } else { String::new() };
             let specs = if peer.mine { tokio::task::block_in_place(|| self.machine_here()).specs() } else { String::new() };
             let hello = Frame::Hello {
                 helps,
@@ -364,6 +365,7 @@ impl Node {
                 idle,
                 specs,
                 has,
+                contact,
                 system: Some(self.system()?),
                 rooms,
                 agents: self.visible_to(peer),
@@ -611,7 +613,7 @@ impl Node {
             Ok(Frame::Mark { run, check, agent, state, note, commit }) => {
                 self.marked(&peer, &run, check, &agent, &state, note, commit)
             }
-            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms, helps, open, idle, specs, has }) => {
+            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms, helps, open, idle, specs, has, contact }) => {
                 let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
                 if !lock(&self.0.rates).allow(&[limit]) {
                     return Answer::Later { seconds: 20 };
@@ -649,7 +651,8 @@ impl Node {
                 let (open, idle) = (open && !helps.is_empty(), idle && helps == "idle");
                 let has =
                     has.into_iter().filter(|h| peer.mine && h.len() <= 80 && guard::one_line(h, 80) == *h).take(30).collect();
-                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms, helps, open, idle, specs, has };
+                let contact = if peer.mine { guard::one_line(&contact, 80) } else { String::new() };
+                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms, helps, open, idle, specs, has, contact };
                 if std::mem::replace(&mut *lock(&link.about), about.clone()) != about {
                     if let Ok(text) = serde_json::to_string(&about) {
                         let _ = lock(&self.0.store).set(&format!("about:{}", peer.id), &text);

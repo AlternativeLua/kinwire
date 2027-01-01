@@ -91,6 +91,7 @@ pub const LOOKED: usize = 1 << 32;
 /// A line of the conversation as it is drawn, by the places of its items.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
+    Thought(usize),
     You(usize),
     Said(usize),
     Step(usize),
@@ -124,6 +125,7 @@ impl Row {
         match self {
             Row::You(n) => ("you", *n),
             Row::Said(n) => ("said", *n),
+            Row::Thought(n) => ("thought", *n),
             Row::Step(n) => ("step", *n),
             Row::Looked { from, .. } => ("looked", *from),
             Row::Note(n) => ("note", *n),
@@ -151,12 +153,17 @@ pub fn looked_at(items: &[Item]) -> String {
     super::pages::sentence(&words)
 }
 
-/// The conversation as it is drawn. What an ended turn did on its way is folded, so that its answer is what one sees.
-pub fn rows(items: &[Item], runs: bool, open: &HashSet<usize>) -> Vec<Row> {
+/// How many commands and thoughts of an ended turn stay in sight.
+const IN_SIGHT: usize = 6;
+
+/// The conversation as it is drawn. What an ended turn did on its way is folded, so that its answer is what one sees. With
+/// `details`, its last commands and thoughts stay.
+pub fn rows(items: &[Item], runs: bool, open: &HashSet<usize>, details: bool) -> Vec<Row> {
     let row = |n: usize| match &items[n] {
         Item::You { .. } => Row::You(n),
         Item::Said { .. } => Row::Said(n),
         Item::Step(_) => Row::Step(n),
+        Item::Thought { .. } => Row::Thought(n),
         Item::Note { .. } => Row::Note(n),
         Item::End { .. } => Row::Works,
     };
@@ -194,6 +201,13 @@ pub fn rows(items: &[Item], runs: bool, open: &HashSet<usize>) -> Vec<Row> {
                 out.push(Row::Fold { end, open: is_open });
                 if is_open {
                     on_the_way(from + asked..last + 1, &mut out);
+                } else if details {
+                    let told = |n: &usize| match &items[*n] {
+                        Item::Step(s) => s.verb == "Ran",
+                        item => matches!(item, Item::Thought { .. }),
+                    };
+                    let all: Vec<usize> = (from + asked..last + 1).filter(told).collect();
+                    out.extend(all[all.len().saturating_sub(IN_SIGHT)..].iter().map(|n| row(*n)));
                 }
                 last + 1
             }
@@ -275,6 +289,8 @@ pub struct Chats {
     pub past: Option<Vec<super::talk::past::Past>>,
     /// Whether the person chose the mode themselves, and did not only leave it as it was.
     pub chose_mode: bool,
+    /// When a session was begun last to answer for this computer.
+    pub answered: Option<std::time::Instant>,
     /// How the agents on this computer stand, once they were looked at.
     pub agents: Option<Vec<(Login, super::agents::Standing)>>,
     /// What was chosen for single rooms.
@@ -319,6 +335,7 @@ impl Chats {
             past: None,
             chose_mode: last.chose_mode,
             agents: None,
+            answered: None,
             rooms,
         }
     }
@@ -405,6 +422,14 @@ impl Shell {
         }
         let looks = self.shows(&Place::Talk(id.into()));
         let Some(talk) = self.chats.talk_mut(id).filter(|t| t.run == run) else { return };
+        if let News::Ask(ask) = &news
+            && talk.thread.contact
+            && super::answers::only_writes(&ask.raw)
+            && let Some(orders) = &talk.orders
+        {
+            // That is what it was chosen for.
+            return drop(orders.send(Order::Answer(ask.clone(), Reply::Yes)));
+        }
         let asked = talk.asks.len();
         let keep = matches!(news, News::Session(_) | News::Login(_) | News::Closed { .. });
         let ended = talk.heard(news);
@@ -664,7 +689,7 @@ impl Shell {
             self.chats.shown = Shown { of: id.clone(), ..Shown::default() };
         }
         let Some(talk) = self.chats.talk(&id) else { return };
-        let new = rows(&talk.thread.items, talk.runs(), &self.chats.shown.open);
+        let new = rows(&talk.thread.items, talk.runs(), &self.chats.shown.open, self.look.details);
         let shown = &mut self.chats.shown;
         let same = new.iter().zip(&shown.rows).take_while(|(a, b)| a == b).count();
         if (same, new.len()) != (shown.rows.len(), shown.rows.len()) {
@@ -1367,7 +1392,7 @@ mod tests {
         let said = || Item::Said { text: "Hm".into() };
         let mut items = vec![you(), said(), step(vec![Change::whole("a", "x", '+')]), said()];
         let none = HashSet::new();
-        assert_eq!(rows(&items, true, &none), [Row::You(0), Row::Said(1), Row::Step(2), Row::Said(3), Row::Works]);
+        assert_eq!(rows(&items, true, &none, false), [Row::You(0), Row::Said(1), Row::Step(2), Row::Said(3), Row::Works]);
         items.push(Item::End { ms: 5, at: 0 });
         let folded = [
             Row::You(0),
@@ -1376,12 +1401,12 @@ mod tests {
             Row::Changes { from: 0, to: 4 },
             Row::Foot { said: 3, end: 4 },
         ];
-        assert_eq!(rows(&items, false, &none), folded);
-        let opened = rows(&items, false, &HashSet::from([4]));
+        assert_eq!(rows(&items, false, &none, false), folded);
+        let opened = rows(&items, false, &HashSet::from([4]), false);
         assert_eq!(&opened[1..4], [Row::Fold { end: 4, open: true }, Row::Said(1), Row::Step(2)]);
         // An answer without any work has nothing to fold.
         items.extend([you(), said(), Item::End { ms: 1, at: 0 }]);
-        assert_eq!(&rows(&items, false, &none)[5..], [Row::You(5), Row::Said(6), Row::Foot { said: 6, end: 7 }]);
+        assert_eq!(&rows(&items, false, &none, false)[5..], [Row::You(5), Row::Said(6), Row::Foot { said: 6, end: 7 }]);
 
         // Looking around is one line, and what did something stands alone.
         let look = |verb: &str, state| {
@@ -1391,8 +1416,8 @@ mod tests {
         let mut items = vec![you(), look("Read", State::Done), look("Searched for", State::Done), look("Read", State::Done)];
         items.extend([look("Ran", State::Done), look("Read", State::Runs)]);
         let looked = Row::Looked { from: 1, to: 4, open: false };
-        assert_eq!(rows(&items, true, &none), [Row::You(0), looked, Row::Step(4), Row::Step(5), Row::Works]);
-        assert_eq!(rows(&items, true, &HashSet::from([1 + LOOKED])).len(), 8);
+        assert_eq!(rows(&items, true, &none, false), [Row::You(0), looked, Row::Step(4), Row::Step(5), Row::Works]);
+        assert_eq!(rows(&items, true, &HashSet::from([1 + LOOKED]), false).len(), 8);
         assert_eq!(looked_at(&items[1..4]), "Read 2 files, searched once");
     }
 }

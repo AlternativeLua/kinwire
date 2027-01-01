@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use kinwire::node::Caller;
 use kinwire::store::Store;
 use kinwire::wire::{Frame, Job};
 
@@ -157,4 +158,77 @@ async fn agents_on_one_computer_give_each_other_work() {
     let told = ann.next().await;
     assert!(told.contains("is done") && told.contains("Two mistakes:\nin") && told.len() > 800, "all of it: {told}");
     a.node.drop_job(&job.id).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_is_written_to_by_its_name_and_one_agent_answers() {
+    let (a, b, mut ann) = own().await;
+    let (_, mut other) = (b.open("game"), b.open("game"));
+    let refused = a.say(&ann, "contact@desk", "Are you there?").await.unwrap();
+    assert!(refused[0].1.contains("no agent was chosen"), "{refused:?}");
+    assert!(b.node.configure("contact", "not an agent!").is_err());
+
+    b.node.configure("contact", "grok").unwrap();
+    until("known", || a.node.helpers().unwrap()[0].contact == "grok").await;
+    assert_eq!(a.node.who(&ann.caller).unwrap().contacts, [("desk".to_string(), "grok".to_string())]);
+    // Its session is not open, so it waits there for the window, and nobody else gets it.
+    let sent = a.say(&ann, "desk", "Is the server up?").await.unwrap();
+    assert!(sent[0].0 && b.node.overview().unwrap().contact_waits, "{sent:?}");
+    assert!(other.silent().await);
+
+    // The window begins one, which gets what waited, and it answers under that name.
+    let mut one = b.open("answers");
+    b.node.becomes_contact(&one.caller).unwrap();
+    let body = one.next().await;
+    assert!(body.contains("Is the server up?") && !b.node.overview().unwrap().contact_waits, "{body}");
+    b.node.send(&one.caller, None, "It is".into(), Some(message_id(&body)), false).await.unwrap();
+    let answer = ann.next().await;
+    assert!(answer.contains("contact@desk") && answer.contains("It is"), "{answer}");
+    a.node.send(&ann.caller, None, "Since when?".into(), Some(message_id(&answer)), false).await.unwrap();
+    assert!(one.next().await.contains("Since when?"));
+    // Those beside it reach it by the name as well.
+    b.say(&other, "desk", "Anything for me?").await.unwrap();
+    let body = one.next().await;
+    assert!(body.contains("Anything for me?"));
+
+    // Another one takes over, and answers to what the first one wrote go to it.
+    let mut two = b.open("answers");
+    b.node.becomes_contact(&two.caller).unwrap();
+    a.say(&ann, "desk", "Still there?").await.unwrap();
+    assert!(two.next().await.contains("Still there?") && one.silent().await);
+
+    // Whatever works in the folder for that is the one from its first moment on.
+    a.say(&ann, "desk", "And now?").await.unwrap();
+    assert!(two.next().await.contains("And now?"));
+    let folder = b.folder("home/contact");
+    let caller = Caller { session: "s-folder".into(), cwd: folder, ..Caller::default() };
+    assert_eq!(b.node.register(caller).unwrap().name, "contact");
+    a.say(&ann, "desk", "Nobody else gets this").await.unwrap();
+    assert!(two.silent().await);
+    b.node.becomes_contact(&two.caller).unwrap();
+
+    // It begins work for a project only if this computer takes work at all, and nobody else does so for another one.
+    b.room("site");
+    let hand =
+        |w: &Window| b.node.hand_work(Some(&w.caller), "", "codex", "Look", Some("site".into())).map_err(|e| e.to_string());
+    assert!(hand(&other).unwrap_err().contains("own project"));
+    assert!(hand(&two).unwrap_err().contains("does not take work"));
+    b.node.configure("help", "asked").unwrap();
+    let job = hand(&two).unwrap();
+    assert_eq!((job.room.as_str(), job.folder.as_os_str().is_empty()), ("site", true));
+
+    b.node.configure("contact", "off").unwrap();
+    until("known too", || a.node.helpers().unwrap()[0].contact.is_empty()).await;
+    assert!(a.say(&ann, "contact@desk", "Hello?").await.unwrap()[0].1.contains("no agent was chosen"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_people_do_not_reach_the_agent_of_a_computer() {
+    let (a, b) = friends().await;
+    let (ann, _ben) = (a.open("game"), b.open("game"));
+    b.node.configure("contact", "codex").unwrap();
+    until("connected", || a.sees(&ann) == ["game@arch"]).await;
+    let sent = a.say(&ann, "contact@arch", "Do this for me").await.unwrap();
+    assert!(!sent[0].0 && sent[0].1.contains("only computers of the same person"), "{sent:?}");
+    assert!(!b.node.overview().unwrap().contact_waits);
 }

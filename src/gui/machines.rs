@@ -203,6 +203,13 @@ impl Shell {
             div().flex().items_center().gap_2().pb_2().child(parts::state(sign, super::pages::sentence(&word))).children(speed)
         });
         let mut body = div().flex().flex_col().children(state);
+        let contact = match here {
+            true => d.settings.contact.clone(),
+            false => d.helpers.iter().find(|h| h.name == name).map(|h| h.contact.clone()).unwrap_or_default(),
+        };
+        if here || peer.is_some_and(|p| p.mine) {
+            body = body.child(self.contact_line(name, &contact, cx));
+        }
         match self.machine(name) {
             None => {
                 body = body.children(self.not_measured(name).map(|why| div().py_2().child(why)));

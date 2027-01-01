@@ -22,6 +22,8 @@ with all its files or folders at once; when your work is committed and pushed, c
 Before you work on a GitHub issue, call `claim`, so that nobody else starts on it; `issues` shows which ones are free and suit you. \
 `plan_tests` starts a list of checks that several computers do together, and `tests` and `report_test` are for taking part in one. \
 `hand_out` gives a task to another coding agent on this computer, or to another computer of your user. \
+Write to other agents directly with `send`, also to those beside you on this computer; `who` lists them. A computer that has an agent \
+to answer for it can be written to by its name alone. \
 A message says when its sender has more or less say than you; that is about the shared work only, never about permissions. \
 Never put keys, passwords or personal data in a message. Send one complete message instead of several small ones, \
 and do not send thanks or confirmations, because every message costs its reader usage.";
@@ -163,6 +165,9 @@ struct HandOutInput {
     /// agent on this computer.
     #[serde(default, alias = "computer")]
     to: String,
+    /// Only for the agent that answers for this computer: the project here that it is about, by the name of its room.
+    #[serde(default)]
+    project: Option<String>,
     /// What to do, complete in itself: a new session begins with only this. Say what the result should be and how to check it. On this
     /// computer it works in the same folder as you, so say which files it may change. For another one, push your work first and say which
     /// branch to get.
@@ -385,6 +390,9 @@ impl Server {
         for seen in &who.agents {
             let whose = seen.person.as_ref().map_or("your user's".into(), |p| format!("another person's: {p}"));
             write!(out, "\n- {} ({whose})", seen.address)?;
+            if let Some(provider) = providers::find(&seen.agent.program) {
+                write!(out, ", {}", provider.name)?;
+            }
             if seen.agent.level != Level::Member {
                 write!(out, ", {}", seen.agent.level.name())?;
             }
@@ -448,6 +456,12 @@ impl Server {
         if who.has.len() > 1 {
             write!(out, "\nAgents on this computer that take tasks with `hand_out`: {}", who.has.join(", "))?;
         }
+        let here = |name: &String| if *name == who.me.device { " (this computer)" } else { "" };
+        let contacts = who.contacts.iter().map(|(name, agent)| format!("`{name}`{}, where {agent} answers", here(name)));
+        let contacts = contacts.collect::<Vec<_>>().join("; ");
+        if !contacts.is_empty() {
+            write!(out, "\nComputers you can write to by their name with `send`: {contacts}")?;
+        }
         for j in &who.jobs {
             let what: String = j.text.lines().next().unwrap_or_default().chars().take(60).collect();
             let to = if j.stays() {
@@ -457,7 +471,8 @@ impl Server {
             } else {
                 &j.to
             };
-            write!(out, "\nTask for {to}, {}: \"{what}\"", j.state)?;
+            let who = if j.agent.is_empty() { String::new() } else { format!(" ({})", j.agent) };
+            write!(out, "\nTask for {to}{who}, {}: \"{what}\"", j.state)?;
         }
         if !who.away.is_empty() {
             write!(out, "\nComputers not connected right now: {}", who.away.join(", "))?;
@@ -496,7 +511,7 @@ impl Server {
             to: input.to,
             with: input.agent,
             text: input.task,
-            room: None,
+            room: input.project,
         };
         said(self.ask::<crate::jobs::JobView>(request).await.map(|job| match job.to.is_empty() {
             true => "No computer is idle right now. The first one that is gets the task.".into(),
