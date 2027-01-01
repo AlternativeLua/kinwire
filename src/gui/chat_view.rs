@@ -21,7 +21,7 @@ use gpui_kit::{
         Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         input::Textarea,
-        text::TextView,
+        text::{TextView, TextViewStyle},
     },
     div, img, list,
     prelude::FluentBuilder as _,
@@ -996,7 +996,10 @@ pub(super) fn markdown(id: impl Into<gpui_kit::ElementId>, text: &str) -> TextVi
 fn answer(id: impl Into<gpui_kit::ElementId>, text: &str, runs: Option<WeakEntity<Shell>>) -> TextView {
     // Nothing knows this one, and it reads like its parent.
     let text = text.replace("```luau", "```lua");
-    TextView::markdown(id, text).selectable(true).code_block_actions(move |block, _, _| {
+    let view = TextView::markdown(id, text).selectable(true).on_link_click(|address, _, _, cx| parts::open_page(address, cx));
+    // The buttons have a place of their own above the code, as they would hide the end of a long first line.
+    let view = view.style(TextViewStyle::default().code_block(gpui_kit::StyleRefinement::default().pt(px(38.0))));
+    view.code_block_actions(move |block, _, _| {
         use std::hash::{DefaultHasher, Hash as _, Hasher as _};
         let code = block.code();
         let mut key = DefaultHasher::new();

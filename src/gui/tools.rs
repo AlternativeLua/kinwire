@@ -251,7 +251,8 @@ impl Shell {
     /// Signs in to a server, which the agent does itself in a terminal, with the browser.
     fn sign_in_to_server(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let login = self.tools_login();
-        let Some(program) = login.provider.path() else { return };
+        // A project can name its servers, and one must not read as an option.
+        let Some(program) = login.provider.path().filter(|_| !id.starts_with('-')) else { return };
         let mut args: Vec<OsString> = Vec::new();
         // Which account it is for, as the terminal knows nothing of that.
         let var = if login.provider.is_claude() { "CLAUDE_CONFIG_DIR" } else { "CODEX_HOME" };

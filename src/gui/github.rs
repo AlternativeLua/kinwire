@@ -163,7 +163,7 @@ impl Shell {
         };
         let link = pull.link.clone();
         let open = parts::icon_button("open-pull", IconName::ExternalLink, "Open it on GitHub")
-            .on_click(move |_, _, cx: &mut App| cx.open_url(&link));
+            .on_click(move |_, _, cx: &mut App| parts::open_page(&link, cx));
         let title = div().flex().items_start().gap_2().px_4().pt_2();
         let title = title.child(div().flex_1().min_w_0().child(parts::text("pull-title", pull.title.clone()))).child(open);
         let about = parts::muted(format!("#{}, {}", pull.number, pull.state_words().to_lowercase())).px_4();
@@ -181,7 +181,7 @@ impl Shell {
             let link = check.link.clone();
             let row = parts::row(("check", n), false).mx_2().min_h(px(28.0)).child(parts::lead(parts::mark(mark_of(check.went))));
             let row = row.child(div().flex_1().min_w_0().truncate().child(check.name.clone()));
-            let row = row.when(!link.is_empty(), |row| row.on_click(move |_, _, cx: &mut App| cx.open_url(&link)));
+            let row = row.when(!link.is_empty(), |row| row.on_click(move |_, _, cx: &mut App| parts::open_page(&link, cx)));
             out.push(row.test_support().into_any_element());
         }
         let look = pull.ask_about_remarks().filter(|_| pull.is_open()).map(|_| {
@@ -199,7 +199,7 @@ impl Shell {
             let link = remark.link.clone();
             let place = if remark.place.is_empty() { remark.by.clone() } else { format!("{}, {}", remark.by, remark.place) };
             let go = parts::icon_button(("open-remark", n), IconName::ExternalLink, "Open it on GitHub");
-            let go = go.on_click(move |_, _, cx: &mut App| cx.open_url(&link));
+            let go = go.on_click(move |_, _, cx: &mut App| parts::open_page(&link, cx));
             let top = div().flex().items_center().gap_2().child(parts::muted(place).flex_1().min_w_0().truncate());
             let top = top.when(!remark.link.is_empty(), |top| top.child(go));
             let words = super::chat_view::markdown(("remark", n), &remark.text);

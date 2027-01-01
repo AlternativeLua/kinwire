@@ -154,7 +154,8 @@
       return one.text.trim();
     },
     // Whether what has the keyboard is for a password.
-    secret() { const e = active(); return !!e && secret(e); },
+    // In a frame of another site, nobody can tell, so that counts as one.
+    secret() { const e = active(); return !!e && (secret(e) || (/^I?FRAME$/.test(e.tagName) && !e.contentDocument)); },
     marked() {
       const e = active();
       if (e && !secret(e) && typeof e.selectionStart === 'number') return e.value.slice(e.selectionStart, e.selectionEnd);

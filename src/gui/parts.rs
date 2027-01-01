@@ -147,6 +147,20 @@ pub fn figures<E: Styled>(element: E) -> E {
     element.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
 }
 
+/// Opens a page of the web in the browser of the person. An address from an agent, a page or a stranger can also be one of a file or
+/// of another program, and a press on it would start that.
+pub fn open_page(address: &str, cx: &mut App) {
+    if is_page(address) {
+        cx.open_url(address);
+    }
+}
+
+fn is_page(address: &str) -> bool {
+    let kind = address.split_once(':').map(|(kind, _)| kind.to_ascii_lowercase());
+    matches!(kind.as_deref(), Some("http" | "https" | "mailto"))
+        && !address.contains(|c: char| c.is_control() || c.is_whitespace())
+}
+
 /// Text that can be marked and copied, together with what stands before and after it.
 pub fn text(id: impl Into<ElementId>, words: impl Into<SharedString>) -> SelectableText {
     SelectableText::new(id, words).in_paint_order()
@@ -450,4 +464,29 @@ pub fn side_row(
         .child(lead)
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .on_click(press)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_page;
+
+    #[test]
+    fn only_pages_are_opened() {
+        assert!(
+            ["https://example.com/a?b#c", "http://localhost:3000", "HTTPS://x.dev", "mailto:ann@example.com"]
+                .into_iter()
+                .all(is_page)
+        );
+        let not = [
+            "file:///tmp/setup.command",
+            "FILE:///x",
+            "smb://x/y",
+            "vscode://x",
+            "javascript:alert(1)",
+            "setup.command",
+            "",
+            "https://x y",
+        ];
+        assert!(!not.into_iter().any(is_page));
+    }
 }

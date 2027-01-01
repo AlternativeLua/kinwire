@@ -35,12 +35,10 @@ pub fn command_in(language: &str, code: &str) -> Option<String> {
         _ => return None,
     };
     let command = command.trim().to_string();
+    // In a shell that is not ready yet, a tab would ask for names of files.
+    let command = command.replace('\t', "    ");
     // What cannot be seen is not run either.
-    let hidden = |c: char| {
-        c.is_control() && c != '\n' && c != '\t'
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    (!command.is_empty() && !command.contains(hidden)).then_some(command)
+    (!command.is_empty() && !crate::guard::has_hidden(&command)).then_some(command)
 }
 
 /// The end of a long text, by whole lines.
@@ -116,6 +114,8 @@ mod tests {
         assert!(found("console", "a.rs").is_none() && found("rust", "fn a() {}").is_none() && found("", "ls").is_none());
         assert!(found("sh", " \n").is_none());
         // A letter that nobody sees could make it another command.
+        assert_eq!(found("sh", "if x\n\tthen").as_deref(), Some("if x\n    then"));
+        assert!(["\u{ad}", "\u{3164}", "\u{e0041}", "\u{2028}", "\r"].iter().all(|c| found("sh", &format!("ls {c}x")).is_none()));
         assert!(found("sh", "ls\u{1b}[2K").is_none() && found("sh", "ls \u{202e}x").is_none());
     }
 

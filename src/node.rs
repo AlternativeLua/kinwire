@@ -1041,7 +1041,7 @@ impl Node {
             locks,
             people,
             helpers: self.helpers()?.into_iter().filter(|h| !matches!(h.helps.as_str(), "" | "off")).collect(),
-            has: self.has(),
+            has: self.lent(),
             contacts: self.contacts()?,
             jobs: self.jobs()?.into_iter().filter(|j| j.session == id).take(20).collect(),
         })

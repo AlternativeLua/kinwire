@@ -113,6 +113,14 @@ impl Helper {
     }
 }
 
+fn costs(login: &providers::Login) -> String {
+    format!(
+        "{} is paid for by use, so agents cannot give it work by themselves. Its user can allow that in the settings of that computer, \
+         under Accounts",
+        login.handle()
+    )
+}
+
 impl Node {
     /// What this computer tells the others of its person: whether it takes work, whether it can begin now, and whether it is idle.
     pub(crate) fn helping(&self) -> Result<(String, bool, bool)> {
@@ -179,6 +187,20 @@ impl Node {
                 has
             }
         }
+    }
+
+    /// Whether agents may give work to this login by themselves. Every message of one with an API key costs money, so the person has to
+    /// have named it as a spare account.
+    fn lends(&self, login: &providers::Login) -> bool {
+        let spares = lock(&self.0.store).setting("account-spares").ok().flatten().unwrap_or_default();
+        !crate::keys::is_keyed(login) || crate::switch::spare_on(&spares, &login.key())
+    }
+
+    /// Those that agents are told of, here and on the other computers of the person.
+    pub(crate) fn lent(&self) -> Vec<String> {
+        let mut has = self.has();
+        has.retain(|name| providers::parse(name).is_ok_and(|login| self.lends(&login)));
+        has
     }
 
     /// Sessions of agents that cannot be woken and for which something waits. The window passes it on to those that are open in it.
@@ -262,9 +284,10 @@ impl Node {
         if here {
             ensure!(!job.with.is_empty(), "that is this computer. Do it yourself, or say which other agent is to do it");
             let login = providers::parse(&job.with)?;
+            ensure!(caller.is_none() || self.lends(&login), "{}", costs(&login));
             let named = login.provider.is_claude() && !login.account.is_empty();
             let known = !named || crate::claude::accounts().contains(&login.account);
-            ensure!(known, "there is no agent called {}. These can take tasks here: {}", job.with, self.has().join(", "));
+            ensure!(known, "there is no agent called {}. These can take tasks here: {}", job.with, self.lent().join(", "));
             let open = jobs.iter().filter(|j| j.stays() && !j.is_over()).count();
             ensure!(open < MOST_HERE, "{open} tasks are at work on this computer already; wait until some of them are done");
             let job = JobView { to: device, here: true, folder, ..job };
@@ -345,6 +368,9 @@ impl Node {
         }
         if !valid_id(&job.id) || !guard::is_slug(&job.from) || job.text.trim().is_empty() || job.text.len() > LONGEST {
             return refuse("the task is damaged");
+        }
+        if let Some(login) = providers::parse(&job.with).ok().filter(|login| !self.lends(login)) {
+            return refuse(&costs(&login));
         }
         if !self.rooms().is_ok_and(|rooms| rooms.iter().any(|(n, _)| *n == job.room)) {
             return refuse("it has no folder linked to this room");

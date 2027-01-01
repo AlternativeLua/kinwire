@@ -20,6 +20,7 @@
 
 ### Fixes
 - Files that were dropped right after typing were ignored.
+- Links in conversations open only pages of the web, and no files or other programs.
 - Lists, menus and buttons stand in line with each other, and what belongs together stands closer than what does not.
 
 ## 1.0.0-alpha

@@ -329,7 +329,7 @@ impl Render for Screen {
         let field = field.child(Input::new(&self.line).id("web-address").aria_label("Address").small().appearance(false));
         let address = self.address.clone();
         let outside = parts::icon_button("web-outside", IconName::ExternalLink, "Open it in your own browser").disabled(!there);
-        let outside = outside.on_click(move |_, _, cx: &mut App| cx.open_url(&address));
+        let outside = outside.on_click(move |_, _, cx: &mut App| parts::open_page(&address, cx));
         let close = parts::key_button("web-close", IconName::X, "Hide the browser", &super::Browser);
         let close = close.on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Close)));
         let bar = div()

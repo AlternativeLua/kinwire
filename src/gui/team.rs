@@ -340,7 +340,9 @@ impl Shell {
     /// Who could work on something in this room beside that agent: others on this computer, then other computers.
     fn members(&self, own: &Login, room: &str) -> Vec<Member> {
         let Some(d) = &self.brain.data else { return Vec::new() };
-        let logins = d.has.iter().filter_map(|name| providers::parse(name).ok());
+        // One that is paid for by use takes no work from agents until the person has named it, so it is no part of a team either.
+        let lent = |l: &Login| !crate::keys::is_keyed(l) || crate::switch::spare_on(&d.settings.account_spares, &l.key());
+        let logins = d.has.iter().filter_map(|name| providers::parse(name).ok()).filter(lent);
         // Without any agent, the background program is one from before and can give nothing to them.
         let models = self.chats.logins.iter().flatten().filter(|l| !d.has.is_empty() && l.provider.is_local());
         let here = logins.chain(models.cloned()).map(|l| Member::here(l, own));

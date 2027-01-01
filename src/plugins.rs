@@ -169,7 +169,9 @@ fn written(what: &str, token: &str) -> Result<Value> {
     if what.starts_with("https://") || what.starts_with("http://") {
         ensure!(!what.contains(char::is_whitespace), "An address has no spaces in it");
         let home = ["localhost", "127.0.0.1", "[::1]"];
-        let host = what.split("://").nth(1).unwrap_or_default();
+        let host = what.split("://").nth(1).unwrap_or_default().split(['/', '?', '#']).next().unwrap_or_default();
+        // A name in front of it can look like another computer.
+        let host = host.rsplit('@').next().unwrap_or_default();
         let here = home.iter().any(|h| host.strip_prefix(h).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])));
         ensure!(what.starts_with("https://") || here, "Only https is safe, except for a server on this computer");
         let kind = if what.trim_end_matches('/').ends_with("/sse") { "sse" } else { "http" };
@@ -325,8 +327,16 @@ mod tests {
             json!({ "type": "stdio", "command": "npx", "args": ["-y", "my server", "--at", "x=1", ""], "env": { "KEY": "a=b" } })
         );
         assert!(get("http://localhost:3000/mcp", "").is_ok() && get("http://127.0.0.1/mcp", "").is_ok());
-        for bad in ["", "  ", "KEY=1", "http://x.dev/mcp", "http://localhost.evil.example/mcp", "npx 'open", "https://x.dev/a b"]
-        {
+        for bad in [
+            "",
+            "  ",
+            "KEY=1",
+            "http://x.dev/mcp",
+            "http://localhost.evil.example/mcp",
+            "http://localhost:80@evil.example/mcp",
+            "npx 'open",
+            "https://x.dev/a b",
+        ] {
             assert!(get(bad, "").is_err(), "{bad}");
         }
         assert!(get("npx server", "token").is_err());

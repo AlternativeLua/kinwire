@@ -150,7 +150,7 @@ impl Shell {
                     Ok(done) => {
                         this.front = None;
                         if let Some(link) = &done.link {
-                            cx.open_url(link);
+                            parts::open_page(link, cx);
                         }
                         this.say(true, done.words);
                     }

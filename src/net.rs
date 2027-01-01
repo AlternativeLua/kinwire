@@ -356,7 +356,7 @@ impl Node {
         if link.hello_due.swap(false, Ordering::Relaxed) {
             let rooms = self.rooms()?.into_iter().map(|(name, _)| name).filter(|name| peer.may_use(Some(name))).collect();
             let (helps, open, idle) = if peer.mine { self.helping()? } else { Default::default() };
-            let has = if peer.mine { tokio::task::block_in_place(|| self.has()) } else { Vec::new() };
+            let has = if peer.mine { tokio::task::block_in_place(|| self.lent()) } else { Vec::new() };
             let contact = if peer.mine { self.contact()? } else { String::new() };
             let specs = if peer.mine { tokio::task::block_in_place(|| self.machine_here()).specs() } else { String::new() };
             let hello = Frame::Hello {

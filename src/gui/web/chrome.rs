@@ -73,6 +73,8 @@ impl Chrome {
         command.arg(format!("--user-data-dir={}", folder.display()));
         if tries {
             command.arg("--use-mock-keychain");
+            // Sites that are not on this computer as far as anybody can tell by their names, without asking anybody.
+            command.arg("--host-resolver-rules=MAP *.test 127.0.0.1");
         }
         // What belongs to an agent that started this window is none of its business.
         for (name, _) in std::env::vars_os() {
