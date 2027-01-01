@@ -266,7 +266,7 @@ fn start(home: &Home, login: &Login, args: Vec<OsString>) -> Result<()> {
     let provider = login.provider;
     let path = provider.path().with_context(|| match provider.is_local() {
         true => format!("{} needs Claude Code as well. Get it at {}", provider.name, providers::ALL[0].site),
-        false => connect::missing(provider),
+        false => provider.missing(),
     })?;
     let mut agent = std::process::Command::new(path);
     match provider.kind {
@@ -346,6 +346,9 @@ pub fn agents() -> Result<()> {
                 Ok(models) => format!("{} models", models.len()),
                 Err(_) => format!("not running; start it with: {start}"),
             },
+            _ if provider.only_app() => {
+                format!("its app is here, but not its command {}; see {}", provider.program, provider.site)
+            }
             _ if provider.path().is_none() => format!("not installed; see {}", provider.site),
             _ => "installed".into(),
         };

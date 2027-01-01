@@ -13,6 +13,8 @@ use gpui_kit::{
 #[derive(Debug, Clone, PartialEq)]
 pub enum Standing {
     Missing,
+    /// Its app is there, but not the command.
+    OnlyApp,
     /// It is there, but its sessions do not take part in anything.
     Alone,
     Connected,
@@ -30,6 +32,7 @@ pub fn look() -> Vec<(Login, Standing)> {
             let models = provider.models().map(|m| Standing::Models(m.len()));
             vec![(login(provider, ""), models.unwrap_or(Standing::Asleep(start)))]
         }
+        _ if provider.only_app() => vec![(login(provider, ""), Standing::OnlyApp)],
         _ if provider.path().is_none() => vec![(login(provider, ""), Standing::Missing)],
         _ => {
             let stands = |l: &Login| match l.provider.hooked() {
@@ -138,6 +141,7 @@ impl Shell {
             let id = |what: &str| SharedString::from(format!("{what}-{key}"));
             let (sign, word, about) = match stands {
                 Standing::Missing => (Mark::Empty, "Not installed".to_string(), "Install it, and it can work here as well"),
+                Standing::OnlyApp => (Mark::Waits, "Command missing".into(), ""),
                 Standing::Alone if provider.hooked() => {
                     (Mark::Waits, "Not connected".into(), "Its sessions run here, but without messages, locks and tasks")
                 }
@@ -152,6 +156,7 @@ impl Shell {
             };
             let about = match stands {
                 Standing::Asleep(start) => format!("{about}. Start it with: {start}"),
+                Standing::OnlyApp => format!("The app is here. Kinwire also needs its command, {}", provider.program),
                 _ => about.to_string(),
             };
             let words = div().flex().flex_col().flex_1().min_w_0().child(login.name());
@@ -163,7 +168,7 @@ impl Shell {
             };
             let mut does: Vec<AnyElement> = Vec::new();
             match stands {
-                Standing::Missing | Standing::Asleep(_) => does.push(get()),
+                Standing::Missing | Standing::OnlyApp | Standing::Asleep(_) => does.push(get()),
                 Standing::Alone if provider.hooked() => {
                     let to = login.clone();
                     let button = parts::text_button(id("connect"), "Connect…").icon(IconName::Plus);

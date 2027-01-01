@@ -1,7 +1,6 @@
 pub(crate) mod view;
 
 use crate::claude;
-use crate::connect;
 use crate::credit;
 use crate::guard;
 use crate::home::Home;
@@ -2126,9 +2125,15 @@ fn account_menu(d: &Overview, room: &str) -> Layer {
                 Kind::Local { start, .. } => {
                     format!("{} does not answer, or has no models. Start it, for example with: {start}", provider.name)
                 }
-                _ => connect::missing(provider),
+                _ => provider.missing(),
             };
-            let state = if provider.is_local() { "not running" } else { "not installed" };
+            let state = if provider.is_local() {
+                "not running"
+            } else if provider.only_app() {
+                "only its app"
+            } else {
+                "not installed"
+            };
             let note = Layer::Note { title: provider.name.into(), text };
             missing.push((format!("{} {} ({state})", provider.icon, provider.name), Choice::Open(Box::new(note))));
         }

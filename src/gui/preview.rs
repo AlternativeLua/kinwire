@@ -512,7 +512,7 @@ impl Preview {
             agent("", Standing::Connected),
             agent("codex", Standing::Connected),
             agent("grok", Standing::Alone),
-            agent("antigravity", Standing::Missing),
+            agent("antigravity", Standing::OnlyApp),
             agent("ollama", Standing::Models(3)),
             agent("lmstudio", Standing::Asleep("lms server start")),
         ]);

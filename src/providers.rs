@@ -134,6 +134,30 @@ impl Provider {
         std::env::split_paths(&path).chain(own).chain(usual).map(|f| f.join(self.program)).find(|p| p.is_file())
     }
 
+    /// Whether only its app is here. The app of an agent does not bring the command, which is what Kinwire works with.
+    pub fn only_app(&self) -> bool {
+        let app = match self.id {
+            "codex" => "Codex.app",
+            "grok" => "Grok Build.app",
+            "antigravity" => "Antigravity.app",
+            _ => return false,
+        };
+        let home = std::env::home_dir().unwrap_or_default();
+        let folders = ["/Applications".into(), home.join("Applications")];
+        self.path().is_none() && folders.iter().any(|f: &PathBuf| f.join(app).is_dir())
+    }
+
+    /// What to say when its program is not here.
+    pub fn missing(&self) -> String {
+        match self.only_app() {
+            true => format!(
+                "The {} app is here, but not its command {}, which Kinwire works with. Get it at {}",
+                self.name, self.program, self.site
+            ),
+            false => format!("{} is not installed on this computer. Get it at {}", self.name, self.site),
+        }
+    }
+
     /// The accounts there are folders for, without the usual one.
     fn named(&self) -> Vec<String> {
         let Kind::Folder { folder, .. } = self.kind else {

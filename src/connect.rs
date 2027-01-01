@@ -124,7 +124,7 @@ pub fn connected(login: &Login) -> bool {
 }
 
 fn tools(login: &Login, args: &[&str]) -> Result<std::process::Output> {
-    let path = login.provider.path().with_context(|| missing(login.provider))?;
+    let path = login.provider.path().with_context(|| login.provider.missing())?;
     let mut command = Command::new(path);
     if let Kind::Folder { var, .. } = login.provider.kind {
         command.env(var, login.folder()?);
@@ -142,10 +142,6 @@ fn antigravity_tools(folder: &Path, program: Option<&str>) -> Result<()> {
         None => {}
     }
     write(&file, &all)
-}
-
-pub fn missing(provider: &Provider) -> String {
-    format!("{} is not installed on this computer. Get it at {}", provider.name, provider.site)
 }
 
 pub fn connect(login: &Login) -> Result<()> {

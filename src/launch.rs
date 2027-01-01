@@ -66,7 +66,7 @@ pub fn use_local(provider: &'static Provider, model: &str, size: Option<u64>, cl
 /// The program of a login, ready to be started, without asking anyone anything. What the person should know comes with it.
 pub fn quietly(home: &Home, login: &Login) -> Result<(Command, Option<String>)> {
     let provider = login.provider;
-    let path = provider.path().with_context(|| format!("{} is not installed; see {}", provider.name, provider.site))?;
+    let path = provider.path().with_context(|| provider.missing())?;
     let mut agent = Command::new(path);
     let mut note = None;
     match &provider.kind {
