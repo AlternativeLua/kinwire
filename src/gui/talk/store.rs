@@ -101,6 +101,21 @@ impl Store {
         self.write("rooms.json", rooms)
     }
 
+    pub fn automations(&self) -> Vec<crate::gui::plan::Automation> {
+        fs::read(self.0.join("automations.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn set_automations(&self, all: &[crate::gui::plan::Automation]) -> Result<()> {
+        self.write("automations.json", &all)
+    }
+
+    /// Held for as long as it is kept. Nothing while another window has it.
+    pub fn lock_automations(&self) -> Option<fs::File> {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.0).ok()?;
+        let file = private().create(true).truncate(false).write(true).open(self.0.join("automations.lock")).ok()?;
+        file.try_lock().is_ok().then_some(file)
+    }
+
     pub fn set_last(&self, last: &Last) -> Result<()> {
         self.write("last.json", last)
     }

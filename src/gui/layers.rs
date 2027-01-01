@@ -162,6 +162,10 @@ impl Shell {
                 let body = vec![self.plugin_dialog(new, cx).into_any_element()];
                 Card { title: "Find a plugin".into(), body, wide: 560.0 }
             }
+            Some(Front::Plan(editing)) => {
+                let title = if editing.is_new() { "New automation" } else { "Automation" };
+                Card { title: title.into(), body: vec![self.plan_dialog(editing, cx).into_any_element()], wide: 560.0 }
+            }
             Some(Front::ClearWeb) => {
                 let text = "Every sign-in, cookie and visited page of the browser in Kinwire goes, and its open pages are closed. Your \
                             own browser is not touched.";

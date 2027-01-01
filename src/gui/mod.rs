@@ -7,6 +7,7 @@
 mod agents;
 mod answers;
 mod api;
+mod automations;
 mod browser;
 mod chat;
 mod chat_view;
@@ -30,6 +31,7 @@ mod pages;
 mod panes;
 mod parts;
 mod picker;
+mod plan;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
@@ -146,6 +148,7 @@ icon_assets!(
         IdCard,
         KeyRound,
         TextQuote,
+        CalendarClock,
         GitPullRequest,
         FolderGit2,
         CircleUserRound,
@@ -278,6 +281,8 @@ enum Place {
     Terminal(u64),
     /// Another agent, a person or a whole room, by its address.
     Agent(String),
+    /// What begins by itself.
+    Plans,
 }
 
 /// A session that runs in this window.
@@ -318,6 +323,8 @@ enum Front {
     Drop(tools::Gone),
     /// Whether the browser forgets everything.
     ClearWeb,
+    /// An automation that is made or changed.
+    Plan(automations::Editing),
     Team(team::Setup),
     /// Whether this agent may be set up, and what that means.
     SetUp(crate::providers::Login, Vec<String>),
@@ -626,6 +633,7 @@ impl Shell {
             this.look_at_pull(false, cx);
         });
         self.rest_webs();
+        self.run_plans(cx);
         if runs {
             cx.notify();
         }
@@ -835,7 +843,7 @@ impl Shell {
         let terminal = match &self.place {
             Place::Terminal(id) => self.sessions.iter().find(|s| s.id == *id).map(|s| s.view.focus_handle(cx)),
             Place::New | Place::Talk(_) | Place::Agent(_) => self.chats.composer.as_ref().map(|c| c.area.focus_handle(cx)),
-            Place::Page => None,
+            Place::Page | Place::Plans => None,
         };
         window.focus(&terminal.unwrap_or_else(|| self.focus.clone()), cx);
     }
@@ -1104,6 +1112,7 @@ impl Shell {
             Some(Front::Plugin(new)) => new.state(),
             Some(Front::Drop(gone)) => format!("remove {}?", gone.name()),
             Some(Front::ClearWeb) => "forget the browser?".into(),
+            Some(Front::Plan(editing)) => editing.state(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),
@@ -1115,6 +1124,7 @@ impl Shell {
         };
         let place = match self.place.clone() {
             Place::Page => self.brain.tab.name().to_string(),
+            Place::Plans => "automations".into(),
             Place::Terminal(id) => format!("terminal {id}"),
             Place::New => format!(
                 "new, {:?} in {:?}, led by {:?}",
@@ -1159,7 +1169,8 @@ impl Shell {
         let webs = self.chats.screens.iter().filter(|(id, _)| self.chats.web_open.contains(*id));
         let webs = webs.map(|(_, (screen, _))| screen.read(cx).state()).collect::<Vec<_>>().join("; ");
         format!(
-            "browser: {webs}\n{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            "automations: {}\nbrowser: {webs}\n{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            self.plans_state(),
             self.notices.state(),
             self.unread_from(),
             self.beside.as_ref().map(|b| &b.place),
@@ -1184,6 +1195,7 @@ impl Shell {
             Place::Agent(to) => self.agent_page(&to, cx),
             Place::Page if self.is_reading() => self.reader_page(cx),
             Place::Page => self.page(window, cx),
+            Place::Plans => self.plans_page(cx),
         };
         // What comes rises a little, once for each place. The lines of a page do so one after the other, by themselves.
         let page = match &self.place {
@@ -1357,7 +1369,7 @@ impl Render for Shell {
                 Place::Terminal(id) => this.close_session(id, window, cx),
                 _ if this.beside.is_some() => this.close_side(window, cx),
                 Place::New => this.quit(window, cx),
-                Place::Page | Place::Talk(_) | Place::Agent(_) => this.new_session(window, cx),
+                Place::Page | Place::Plans | Place::Talk(_) | Place::Agent(_) => this.new_session(window, cx),
             }))
             .on_action(cx.listener(|this, _: &Split, window, cx| this.split(window, cx)))
             .on_action(cx.listener(|this, _: &search::Search, window, cx| this.search(window, cx)))

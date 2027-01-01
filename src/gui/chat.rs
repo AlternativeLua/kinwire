@@ -277,6 +277,7 @@ pub struct Chats {
     pub pulls: HashMap<PathBuf, super::github::Known>,
     /// Who is signed in to GitHub, once that was asked.
     pub github: Option<super::github::Signed>,
+    pub plans: super::automations::Plans,
     /// The browser, those pages of it that are drawn here, and for which sessions it is open.
     pub web: super::web::Web,
     pub screens: HashMap<String, (Entity<super::browser::Screen>, Subscription)>,
@@ -320,7 +321,7 @@ impl Chats {
         }
         let draft = Draft { folder: last.folder, options, worktree: last.worktree, ..Draft::default() };
         let talks = store.all().into_iter().map(Talk::kept).collect();
-        let rooms = store.rooms();
+        let (rooms, plans) = (store.rooms(), super::automations::Plans::new(store.automations()));
         Self {
             engine,
             store,
@@ -339,6 +340,7 @@ impl Chats {
             shows_pull: false,
             pulls: HashMap::new(),
             github: None,
+            plans,
             web,
             screens: HashMap::new(),
             web_open: HashSet::new(),
@@ -473,6 +475,7 @@ impl Shell {
             self.save(id);
         }
         if ended {
+            self.plan_ended(id);
             self.look_at_branches(cx);
             let next = self.chats.talk_mut(id).filter(|t| !t.queue.is_empty()).map(|t| t.queue.remove(0));
             if let Some(words) = next {

@@ -463,6 +463,8 @@ pub struct Thread {
     pub job: Option<String>,
     /// It answers for this computer.
     pub contact: bool,
+    /// The automation that began it.
+    pub automation: Option<String>,
     pub items: Vec<Item>,
 }
 

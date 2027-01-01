@@ -750,8 +750,10 @@ impl Web {
 pub fn socket(home: &Path) -> PathBuf {
     for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = name.strip_prefix("browser-").is_some_and(|rest| rest.ends_with(".sock"));
-        if ours && std::os::unix::net::UnixStream::connect(entry.path()).is_err() {
+        let of = name.strip_prefix("browser-").and_then(|rest| rest.strip_suffix(".sock")).and_then(|pid| pid.parse().ok());
+        // By its window and not by whether it answers, as a program that was just started can hold it open for a moment.
+        let gone = |pid| rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH);
+        if of.and_then(rustix::process::Pid::from_raw).is_some_and(gone) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -992,10 +994,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let web = Web::new(folder.path().join("browser"), true, tell);
         web.set_on(false);
-        let left = folder.path().join("browser-1.sock");
-        drop(std::os::unix::net::UnixListener::bind(&left).unwrap());
+        let mut over = std::process::Command::new("true").spawn().unwrap();
+        over.wait().unwrap();
+        let (left, open) = (folder.path().join(format!("browser-{}.sock", over.id())), folder.path().join("browser-1.sock"));
+        for path in [&left, &open] {
+            std::fs::write(path, "").unwrap();
+        }
         let socket = socket(folder.path());
-        assert!(!left.exists(), "one that nobody listens at any more is taken away");
+        assert!(!left.exists() && open.exists(), "only that of a window that is gone is taken away");
         tokio::spawn(serve(web, socket.clone()));
         for _ in 0..50 {
             if socket.exists() {

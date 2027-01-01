@@ -31,6 +31,7 @@ enum Does {
     Talk(String),
     Terminal(u64),
     Page(Tab),
+    Plans,
     New(Option<PathBuf>),
     Agent(String),
     Changes,
@@ -249,6 +250,7 @@ impl Shell {
             hit(&format!("New session in {name}"), super::start::short(&path), IconName::Folder, Does::New(Some(path)))
         }));
         does.extend(super::PAGES.map(|(tab, icon)| hit(tab.name(), String::new(), icon, Does::Page(tab))));
+        does.push(hit("Automations", "Scheduled sessions".into(), IconName::CalendarClock, Does::Plans));
         for a in self.brain.data.iter().flat_map(|d| &d.agents) {
             let room = a.agent.room.as_ref().map(|r| format!(", in {r}")).unwrap_or_default();
             let about = format!("{}{room}", crate::tui::view::state_word(&a.agent.status.state));
@@ -287,6 +289,7 @@ impl Shell {
             Does::Talk(id) => self.go_to_talk(&id, window, cx),
             Does::Terminal(id) => self.go_to_session(id, window, cx),
             Does::Page(tab) => self.go(tab, window, cx),
+            Does::Plans => self.open_plans(window, cx),
             Does::New(folder) => {
                 self.new_session(window, cx);
                 if folder.is_some() {

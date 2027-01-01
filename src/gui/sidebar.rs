@@ -363,6 +363,14 @@ impl Shell {
             cx.listener(|this, _, window, cx| this.new_session(window, cx)),
         );
         let new = new.child(key("⌘N", "Ctrl N")).test_support();
+        let plans = parts::side_row(
+            "automations",
+            parts::icon(IconName::CalendarClock),
+            "Automations",
+            self.place == Place::Plans,
+            cx.listener(|this, _, window, cx| this.open_plans(window, cx)),
+        );
+        let plans = plans.children(self.plans_on().map(far)).test_support();
         let mut sections = self.favourites(cx);
         sections.extend(self.envs().iter().flat_map(|env| self.section(env, cx)));
 
@@ -417,7 +425,7 @@ impl Shell {
                     .pr(px(SIDE_EDGE))
                     .child(div().occlude().child(self.bell(cx))),
             )
-            .child(div().flex_none().px(px(SIDE_EDGE)).child(find).child(new).children(self.callers(cx)))
+            .child(div().flex_none().px(px(SIDE_EDGE)).child(find).child(new).child(plans).children(self.callers(cx)))
             .child(
                 div()
                     .id("sessions")

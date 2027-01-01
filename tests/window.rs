@@ -860,6 +860,45 @@ fn the_browser_is_turned_off_and_forgets() {
     go(&mut window, &["click:forget-web", "wait:The browser has forgotten everything"]);
 }
 
+fn automations_begin_sessions_by_themselves() {
+    let mut window = window();
+    go(&mut window, &["click:automations", "click:first-plan", "click:plan-save"]);
+    has(&mut window, "Say what the agent should do");
+    go(&mut window, &["click:plan-name", "type:Look around", "click:plan-text", "type:Please sign me in"]);
+    go(
+        &mut window,
+        &["click:plan-kind", "click:Again and again", "click:plan-every", "click:Every 30 minutes", "click:plan-save"],
+    );
+    has(&mut window, "place: automations\nfront: None");
+    has(&mut window, "\"Look around\" on: true, Every { minutes: 30 }, runs: 0");
+    // Not before its time, and then once.
+    go(&mut window, &["later:29"]);
+    has(&mut window, "runs: 0");
+    go(&mut window, &["later:1", "wait:\"Look around\" Done"]);
+    has(&mut window, "runs: 1");
+    go(&mut window, &["later:300", "wait:runs: 2"]);
+    // The run before it is out of the way then.
+    has(&mut window, "\"Look around\" Done settled");
+    let plan = window.ids().unwrap().into_iter().find_map(|id| Some(id.split(' ').next()?.strip_prefix("plan-on-")?.to_string()));
+    let plan = plan.expect("its switch is there");
+    go(&mut window, &[&format!("click:plan-on-{plan}"), "later:600"]);
+    has(&mut window, "on: false, Every { minutes: 30 }, runs: 2");
+    // Its last run is one press away, and it can be changed and deleted.
+    // The notice of the last run can still lie over the page.
+    go(&mut window, &["click:automations", &format!("click:plan-last-{plan}"), "wait:place: talk \"Look around\""]);
+    has(&mut window, "This run of “Look around” began by itself");
+    go(&mut window, &["press:cmd-k", "type:automations", "press:enter", &format!("click:plan-{plan}")]);
+    go(
+        &mut window,
+        &["click:plan-kind", "click:On days at a time", "click:plan-time", "press:cmd-a", "type:25:00", "press:enter"],
+    );
+    has(&mut window, "Write the time as 09:00");
+    go(&mut window, &["click:plan-time", "press:cmd-a", "type:7:15", "press:enter"]);
+    has(&mut window, "At { hour: 7, minute: 15, days: 31 }");
+    go(&mut window, &[&format!("click:plan-{plan}"), "click:plan-delete"]);
+    has(&mut window, "automations: \n");
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -919,6 +958,7 @@ fn main() {
         ("a_project_comes_from_github", a_project_comes_from_github),
         ("a_browser_is_used_by_the_agent_and_the_person", a_browser_is_used_by_the_agent_and_the_person),
         ("the_browser_is_turned_off_and_forgets", the_browser_is_turned_off_and_forgets),
+        ("automations_begin_sessions_by_themselves", automations_begin_sessions_by_themselves),
         ("servers_and_plugins_are_looked_after_in_the_settings", servers_and_plugins_are_looked_after_in_the_settings),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();

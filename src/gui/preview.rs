@@ -841,6 +841,11 @@ impl Preview {
                         d.jobs.iter_mut().take(1).for_each(|j| (j.state, j.note) = (rest.clone(), "All 14 pass".into()));
                         shell.event(Event::Data(Ok(Box::new(d))), window, cx);
                     }),
+                    // As if so many minutes had passed for the automations.
+                    "later" => {
+                        let minutes = rest.parse()?;
+                        shell.update(cx, |shell, cx| shell.plans_later(minutes, cx));
+                    }
                     // As if the background program were of another version.
                     "older" => shell.update(cx, |shell, _| shell.other_version = Some(rest)),
                     // As if the app was just put into its folder, and the command is not there.

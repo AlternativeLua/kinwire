@@ -257,6 +257,13 @@ pub fn who(path: Option<&str>) -> Result<Option<String>> {
     }
 }
 
+/// The open issues of the repository in this folder that are assigned to whoever is signed in, by their addresses.
+pub fn assigned(folder: &Path, path: Option<&str>) -> Result<Vec<String>> {
+    let args = ["issue", "list", "--assignee", "@me", "--state", "open", "--limit", "100", "--json", "url"];
+    let all: Vec<Value> = serde_json::from_str(&gh(folder, path, &args)?)?;
+    Ok(all.iter().map(|issue| link(&issue["url"])).filter(|l| !l.is_empty()).collect())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Repo {
     /// With its owner, as in `ann/game`.
