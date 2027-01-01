@@ -149,6 +149,13 @@ fn gh(folder: &Path, path: Option<&str>, args: &[&str]) -> Result<String> {
     bail!("{}", crate::guard::one_line(error.lines().next().unwrap_or("gh failed"), 200))
 }
 
+/// When each pull request was opened that the person wrote, the newest thousand of them.
+pub fn opened(folder: &Path, path: Option<&str>) -> Result<Vec<String>> {
+    let all = gh(folder, path, &["search", "prs", "--author", "@me", "--limit", "1000", "--json", "createdAt"])?;
+    let all: Value = serde_json::from_str(&all).context("gh gave an answer that makes no sense")?;
+    Ok(all.as_array().into_iter().flatten().filter_map(|p| p["createdAt"].as_str().map(String::from)).collect())
+}
+
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
 }

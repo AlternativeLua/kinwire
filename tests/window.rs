@@ -15,6 +15,11 @@ fn go(window: &mut Preview, steps: &[&str]) {
     }
 }
 
+/// So that the environments are in sight right below the computers.
+fn hide_total(window: &mut Preview) {
+    go(window, &["press:cmd-,", "type:total usage", "click:set-total", "press:cmd-,"]);
+}
+
 const PAGES: [&str; 2] = ["Overview", "Usage"];
 
 fn everything_is_grey() {
@@ -291,6 +296,19 @@ fn an_app_is_used_only_with_leave_and_until_it_is_taken_back() {
     assert!(window.step("hover:uses-computer").is_err());
 }
 
+fn everything_used_is_on_the_overview_until_it_is_turned_off() {
+    let mut window = window();
+    let shown = |window: &mut Preview, id: &str| window.step(&format!("hover:{id}")).is_ok();
+    for what in ["tokens", "cost", "time", "model", "lines", "commits", "pulls"] {
+        assert!(shown(&mut window, &format!("total-{what}")), "{what}");
+    }
+    // The newest and the oldest day, and one that is pressed twice.
+    go(&mut window, &["hover:day-0", "hover:day-360", "click:day-9", "click:day-9"]);
+    go(&mut window, &["click:total-span", "click:All time", "click:total-money", "click:total-money"]);
+    hide_total(&mut window);
+    assert!(!shown(&mut window, "total-tokens"));
+}
+
 fn a_terminal_runs_ends_and_starts_again() {
     let mut window = window();
     go(&mut window, &["click:t-tree", "click:talk-more", "click:Go on in a terminal"]);
@@ -331,6 +349,7 @@ fn quitting_asks_while_an_agent_works() {
 
 fn messages_are_read_and_answered() {
     let mut window = window();
+    hide_total(&mut window);
     has(&mut window, "unread: [\"net@arch\"]");
     // They are in a place like any session, and looking at them is reading them.
     go(&mut window, &["click:side-net@arch"]);
@@ -767,6 +786,7 @@ fn lines_come_one_after_the_other_and_stay() {
 
 fn an_issue_begins_a_session() {
     let mut window = window();
+    hide_total(&mut window);
     go(&mut window, &["click:page-Overview"]);
     let ids = window.ids().unwrap();
     let start = ids.iter().find(|id| id.starts_with("start-")).and_then(|id| id.split(' ').next()).expect("no free issue");
@@ -1053,6 +1073,7 @@ fn main() {
         ("graphs_of_computers_are_there_only_when_asked", graphs_of_computers_are_there_only_when_asked),
         ("roles_and_computers_are_kept_as_a_preset", roles_and_computers_are_kept_as_a_preset),
         ("clusters_are_made_and_servers_added_to_a_session", clusters_are_made_and_servers_added_to_a_session),
+        ("everything_used_is_on_the_overview_until_it_is_turned_off", everything_used_is_on_the_overview_until_it_is_turned_off),
         ("the_window_looks_as_the_person_wants_it", the_window_looks_as_the_person_wants_it),
         ("an_app_is_used_only_with_leave_and_until_it_is_taken_back", an_app_is_used_only_with_leave_and_until_it_is_taken_back),
         ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),

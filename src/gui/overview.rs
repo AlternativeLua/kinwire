@@ -36,12 +36,12 @@ pub(super) fn computer_state(p: &PeerStatus) -> (Mark, String) {
     }
 }
 
-fn card() -> Div {
+pub(super) fn card() -> Div {
     div().flex().flex_none().flex_col().rounded(theme::corner(14.0)).bg(theme::raised()).px_5().py_4()
 }
 
 /// The top of a card: its icon, its name, and what there is to do with it.
-fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, does: Vec<AnyElement>) -> Div {
+pub(super) fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, does: Vec<AnyElement>) -> Div {
     div()
         .flex()
         .items_center()
@@ -390,6 +390,7 @@ impl Shell {
             actions = vec![run.into_any_element(), link.into_any_element()];
             // First, as it is the same whatever one works on, and a few lines long.
             cards.push(self.computers_card(d, &mut order, cx));
+            cards.extend(self.look.total.then(|| self.total_card(cx)));
             let envs = self.envs();
             cards.extend(envs.iter().map(|env| self.env_card(d, env, &mut order, cx)));
             if envs.is_empty() {

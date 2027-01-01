@@ -240,6 +240,13 @@ impl Shell {
                 self.look_switch("tokens", "Tokens in sessions", look.tokens, |l, on| l.tokens = on, cx),
             ),
             line(
+                "total",
+                IconName::ChartColumn,
+                "Total usage in the overview",
+                "Tokens, costs, time, lines, commits and pull requests, with a calendar. It is counted on this computer and stays here.",
+                self.look_switch("total", "Total usage in the overview", look.total, |l, on| l.total = on, cx),
+            ),
+            line(
                 "side-plans",
                 IconName::CalendarClock,
                 "Automations in the sidebar",

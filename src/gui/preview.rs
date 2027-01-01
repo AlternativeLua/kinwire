@@ -613,6 +613,9 @@ impl Preview {
                         shell.measured_at(now - (5 - n as i64) * 8_000, machines(busy), cx);
                     }
                 }
+                if !empty {
+                    shell.total = crate::gui::total::Total::sample();
+                }
                 shell.go(crate::tui::Tab::Overview, window, cx);
             });
             kept = Some(shell.clone());

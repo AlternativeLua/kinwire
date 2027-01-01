@@ -50,10 +50,12 @@ mod signs;
 mod start;
 mod suggest;
 mod talk;
+mod tally;
 mod team;
 mod terminal;
 mod theme;
 mod tools;
+mod total;
 mod web;
 
 use crate::home::Home;
@@ -128,6 +130,7 @@ icon_assets!(
         MessageCircle,
         Gauge,
         Layers,
+        ChartColumn,
         MousePointer2,
         Bookmark,
         Boxes,
@@ -385,6 +388,7 @@ pub struct Shell {
     /// What each computer is made of, and how busy each was lately.
     machines: Vec<(String, crate::wire::Machine)>,
     busy: std::collections::HashMap<String, std::collections::VecDeque<graphs::Sample>>,
+    total: total::Total,
     /// Which graph the mouse is on, the computer it is of, and the look it is nearest to.
     graph_at: Option<(gpui_kit::SharedString, String, i64)>,
     measuring: bool,
@@ -454,6 +458,7 @@ impl Shell {
             machines: Vec::new(),
             busy: Default::default(),
             graph_at: None,
+            total: Default::default(),
             measuring: false,
             beat: 0,
             fields: None,
@@ -635,6 +640,9 @@ impl Shell {
         self.read_letters(window, cx);
         self.follow_live(window, cx);
         self.measure(window, cx);
+        if self.shows(&Place::Page) && self.brain.tab == Tab::Overview {
+            self.count_total(window, cx);
+        }
         if self.beat.is_multiple_of(6) {
             self.look_for_work(window, cx);
             self.gather(window, cx);

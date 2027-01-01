@@ -85,8 +85,19 @@ choices! {
     Lines { Usual: "Usual", Close: "Close together", Wide: "Far apart" }
     Column { Usual: "Usual", Narrow: "Narrow", Wide: "Wide", Full: "As wide as the window" }
     Motion { System: "As the system", Still: "None" }
+    /// What costs are shown in.
+    Money { Dollars: "Dollars", Euros: "Euros" }
     /// What is open at first.
     First { Last: "The last session", New: "A new session", Overview: "The overview" }
+}
+
+impl Money {
+    pub fn sign(self) -> &'static str {
+        match self {
+            Money::Dollars => "$",
+            Money::Euros => "€",
+        }
+    }
 }
 
 impl Letters {
@@ -189,6 +200,9 @@ pub struct Look {
     pub enter: bool,
     /// What a message used stands below it.
     pub tokens: bool,
+    /// What was used in all stands on the overview, and in which money.
+    pub total: bool,
+    pub money: Money,
     /// Automations and earlier sessions in the sidebar.
     pub side_plans: bool,
     pub side_earlier: bool,
@@ -229,6 +243,8 @@ impl Default for Look {
             first: First::default(),
             enter: true,
             tokens: true,
+            total: true,
+            money: Money::default(),
             side_plans: true,
             side_earlier: true,
             colored: false,
@@ -351,6 +367,8 @@ impl Look {
             first,
             enter,
             tokens,
+            total,
+            money,
             side_plans,
             side_earlier,
             ..
@@ -366,6 +384,8 @@ impl Look {
             first,
             enter,
             tokens,
+            total,
+            money,
             side_plans,
             side_earlier,
             ..Self::default()
