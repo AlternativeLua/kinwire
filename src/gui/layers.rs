@@ -150,6 +150,10 @@ impl Shell {
                 let foot = div().flex().justify_end().pt_6().child(done).into_any_element();
                 Card { title: "Rename".into(), body: vec![field, foot], wide: 420.0 }
             }
+            Some(Front::Clone(cloning)) => {
+                let body = vec![self.clone_dialog(cloning, cx).into_any_element()];
+                Card { title: "Get a repository from GitHub".into(), body, wide: 560.0 }
+            }
             Some(Front::Key(adding)) => {
                 let body = vec![self.key_dialog(adding, cx).into_any_element()];
                 Card { title: "Add an API key".into(), body, wide: 480.0 }

@@ -41,7 +41,7 @@ impl Committing {
 }
 
 /// Reviews are asked for on a branch of its own.
-fn is_main(branch: &str) -> bool {
+pub fn is_main(branch: &str) -> bool {
     matches!(branch, "main" | "master" | "trunk" | "")
 }
 

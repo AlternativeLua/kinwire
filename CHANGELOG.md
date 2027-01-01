@@ -11,6 +11,8 @@
 - Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an environment at once. What Claude Code kept goes to the trash.
 - Use an API key instead of a plan: add one for Claude Code, Codex or Grok Build in the settings under Accounts. Each gets an account of its own, and switching never goes there by itself unless you turn that on.
 - See how many tokens each message and session used, and with an API key what that costs.
+- The pull request of a session stands beside its name, with its checks and the open review comments. One button each writes what failed, or what was said, into your message for the agent.
+- Sign in to GitHub from the settings, and get one of your repositories as a new project.
 
 ### Fixes
 - Files that were dropped right after typing were ignored.

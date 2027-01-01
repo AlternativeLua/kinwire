@@ -769,6 +769,26 @@ fn a_key_is_asked_for_and_never_shown() {
     has(&mut window, "front: None");
 }
 
+fn a_pull_request_is_shown_and_handed_to_the_agent() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Please sign me in", "press:enter", "wait:runs: false", "click:pull"]);
+    go(&mut window, &["click:fix-checks", "press:enter", "wait:These checks of pull request #12 failed"]);
+    // What others wrote stands in the message first, and is only sent by the person.
+    go(&mut window, &["wait:runs: false", "click:fix-remarks"]);
+    has_not(&mut window, "A name would say it");
+    go(&mut window, &["press:enter", "wait:> Why is this `3`? A name would say it."]);
+    go(&mut window, &["click:own-changes", "click:pull-side", "click:close-changes"]);
+}
+
+fn a_project_comes_from_github() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:project", "click:From GitHub…"]);
+    has(&mut window, "front: clone into");
+    go(&mut window, &["type:site", "click:repo-ann/site", "wait:Nothing is fetched in a preview"]);
+    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-GitHub", "click:clone"]);
+    has(&mut window, "front: clone into");
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -824,6 +844,8 @@ fn main() {
         ("favourites_stand_above_everything", favourites_stand_above_everything),
         ("history_is_deleted", history_is_deleted),
         ("a_key_is_asked_for_and_never_shown", a_key_is_asked_for_and_never_shown),
+        ("a_pull_request_is_shown_and_handed_to_the_agent", a_pull_request_is_shown_and_handed_to_the_agent),
+        ("a_project_comes_from_github", a_project_comes_from_github),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let mut failed = 0;

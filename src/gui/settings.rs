@@ -108,6 +108,7 @@ impl Shell {
         search.update(cx, |search, cx| search.focus(window, cx));
         self.look_at_agents(cx);
         self.look_for_logins(cx);
+        self.look_at_github(cx);
         if self.brain.usage.is_none() {
             self.act(|_| vec![Act::Usage], window, cx);
         }
@@ -454,6 +455,8 @@ impl Shell {
             // First, as the rest is long.
             lines.splice(0..0, keys.chain([Line { words: String::new(), element: head }]));
         }
+        let hub = self.github_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+        kinds.push(("GitHub", IconName::GitPullRequest, hub));
         let tells = self.tell_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
         kinds.insert(1, (NOTIFICATIONS, IconName::Bell, tells));
         kinds

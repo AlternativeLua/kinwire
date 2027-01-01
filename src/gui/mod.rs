@@ -14,6 +14,7 @@ mod commands;
 mod commit;
 mod dictate;
 mod env;
+mod github;
 mod history;
 mod layers;
 mod letters;
@@ -142,6 +143,9 @@ icon_assets!(
         IdCard,
         KeyRound,
         TextQuote,
+        GitPullRequest,
+        FolderGit2,
+        CircleUserRound,
         Laptop,
         ListTodo,
         Mail,
@@ -297,6 +301,7 @@ enum Front {
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
     Key(api::Adding),
+    Clone(github::Cloning),
     Team(team::Setup),
     /// Whether this agent may be set up, and what that means.
     SetUp(crate::providers::Login, Vec<String>),
@@ -600,7 +605,10 @@ impl Shell {
         }
         // The time it has worked for goes on.
         let mut runs = false;
-        self.on_each_side(|this| runs |= this.open_talk().is_some_and(talk::Talk::runs));
+        self.on_each_side(|this| {
+            runs |= this.open_talk().is_some_and(talk::Talk::runs);
+            this.look_at_pull(false, cx);
+        });
         if runs {
             cx.notify();
         }
@@ -1073,6 +1081,7 @@ impl Shell {
             Some(Front::Clear(name, ids)) => format!("clear {} of {name}?", ids.len()),
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Key(adding)) => adding.state(),
+            Some(Front::Clone(cloning)) => cloning.state(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),

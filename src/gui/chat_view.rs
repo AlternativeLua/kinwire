@@ -124,7 +124,8 @@ impl Shell {
             .children(talk.remote.is_some().then(|| {
                 let about = "Also in the Claude app and on claude.ai. Open it there under “More”";
                 parts::told("remote", parts::lead(small_icon(IconName::Radio)), about)
-            }));
+            }))
+            .children(self.pull_sign(cx));
         let (id, has_session, this) = (t.id.clone(), t.session.is_some(), cx.weak_entity());
         let stands = (t.settled, t.favourite);
         let remote = talk.remote.clone();
@@ -472,7 +473,7 @@ impl Shell {
             )
             .child(parts::text_button("open-changes", "Show changes").icon(IconName::Eye).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.chats.all_changes = false;
+                    (this.chats.all_changes, this.chats.shows_pull) = (false, false);
                     if !this.chats.changes {
                         this.toggle_changes(cx);
                     }
@@ -501,10 +502,13 @@ impl Shell {
             (_, Some(Ok(list))) if list.is_empty() => (&nothing[..], Some("Everything is committed".into())),
             (_, Some(Ok(list))) => (&list[..], None),
         };
+        let pull = self.open_pull();
+        let shows = pull.filter(|_| self.chats.shows_pull);
         let side = |id: &'static str, label: &'static str, about: &'static str, to: bool| {
-            let button = parts::text_button(id, label).tooltip(about).when(all != to, |b| b.text_color(theme::muted()));
+            let there = shows.is_none() && all == to;
+            let button = parts::text_button(id, label).tooltip(about).when(!there, |b| b.text_color(theme::muted()));
             button.on_click(cx.listener(move |this, _, _, cx| {
-                this.chats.all_changes = to;
+                (this.chats.all_changes, this.chats.shows_pull) = (to, false);
                 this.look_at_changes(cx);
                 cx.notify();
             }))
@@ -514,7 +518,19 @@ impl Shell {
         let head = div().flex().flex_none().items_center().gap_1().pl_2().pr_3().pb_2();
         let head = head.child(side("own-changes", "This session", "What this session changed", false));
         let head = head.child(side("all-changes", "Not committed", "Everything not committed here, whoever changed it", true));
-        let head = head.child(div().flex_1().flex().justify_end().child(count(sum(changes)))).child(close);
+        let head = head.children(pull.map(|pull| {
+            let button = parts::text_button("pull-side", format!("#{}", pull.number)).icon(IconName::GitPullRequest);
+            let button = button.tooltip("Its pull request").when(shows.is_none(), |b| b.text_color(theme::muted()));
+            button.on_click(cx.listener(|this, _, _, cx| {
+                this.chats.shows_pull = true;
+                this.look_at_pull(true, cx);
+                cx.notify();
+            }))
+        }));
+        let sums = shows.is_none().then(|| count(sum(changes)));
+        let head = head.child(div().flex_1().flex().justify_end().children(sums)).child(close);
+        let page = shows.map(|pull| self.pull_page(pull, cx));
+        let (note, changes) = if page.is_some() { (None, &[][..]) } else { (note, changes) };
         let files = changes.iter().map(|c| {
             let name = div().flex().items_center().gap_2().px_4().pt_3().pb_1();
             let path = div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(c.path.clone());
@@ -524,7 +540,7 @@ impl Shell {
             let whole = div().id(SharedString::from(format!("change-{}", c.path)));
             whole.child(name.child(path.flex_1()).child(count(c.count()))).child(body).test_support()
         });
-        let some = matches!(known, Some(Ok(list)) if !list.is_empty());
+        let some = page.is_none() && matches!(known, Some(Ok(list)) if !list.is_empty());
         let commit = parts::primary_button("commit-panel", "Commit…")
             .icon(IconName::GitCommitHorizontal)
             .on_click(cx.listener(|this, _, window, cx| this.ask_to_commit(window, cx)));
@@ -546,7 +562,8 @@ impl Shell {
                     .overflow_y_scroll()
                     .pb_6()
                     .children(note.map(|n| parts::muted(n).px_4().pt_3()))
-                    .children(files),
+                    .children(files)
+                    .children(page.into_iter().flatten()),
             )
             .when(some, |panel| panel.child(div().flex().flex_none().justify_end().px_4().py_3().child(commit)))
             .test_support()
@@ -861,9 +878,15 @@ impl Shell {
                 }
                 let this = this.clone();
                 let menu = if rooms.is_empty() { menu } else { menu.separator() };
+                let hub = this.clone();
                 menu.item(PopupMenuItem::new("Another folder…").icon(IconName::FolderPlus).on_click(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.choose_project(window, cx));
                 }))
+                .item(PopupMenuItem::new("From GitHub…").icon(IconName::FolderGit2).on_click(
+                    move |_, window, cx| {
+                        let _ = hub.update(cx, |this, cx| this.ask_to_clone(window, cx));
+                    },
+                ))
             })
             .into_any_element()
     }

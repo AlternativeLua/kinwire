@@ -540,6 +540,26 @@ impl Preview {
             used: now() - 3000 * MINUTE,
             file: past(&folder)?,
         }]);
+        use crate::gui::talk::hub::{Check as Checked, Pull, Remark, Went};
+        let checked =
+            |name: &str, went| Checked { name: name.into(), went, link: "https://github.com/example/game/runs/1".into() };
+        let pull = Pull {
+            number: 12,
+            title: "Hide the lag of other players".into(),
+            link: "https://github.com/example/game/pull/12".into(),
+            state: "OPEN".into(),
+            review: "CHANGES_REQUESTED".into(),
+            checks: vec![checked("Test: macos", Went::Good), checked("Test: linux", Went::Bad), checked("Build", Went::Runs)],
+            remarks: vec![Remark {
+                by: "ben".into(),
+                text: "Why is this `3`? A name would say it.".into(),
+                place: "src/net/predict.rs:3".into(),
+                link: "https://github.com/example/game/pull/12#r1".into(),
+            }],
+            ..Pull::default()
+        };
+        chats.pulls.insert(game.clone(), pull.into());
+        chats.github = Some(crate::gui::github::Signed::Out);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Icons),

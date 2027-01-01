@@ -6,6 +6,7 @@ pub mod claude;
 pub mod codex;
 pub mod git;
 pub mod grok;
+pub mod hub;
 pub mod past;
 pub mod process;
 pub mod store;

@@ -16,11 +16,20 @@ pub struct Beside {
     suggest: Option<Suggest>,
     changes: bool,
     all_changes: bool,
+    shows_pull: bool,
 }
 
 impl Beside {
     fn new(place: Place) -> Self {
-        Self { place, composer: None, shown: Shown::default(), suggest: None, changes: false, all_changes: false }
+        Self {
+            place,
+            composer: None,
+            shown: Shown::default(),
+            suggest: None,
+            changes: false,
+            all_changes: false,
+            shows_pull: false,
+        }
     }
 }
 
@@ -33,6 +42,7 @@ impl Shell {
         std::mem::swap(&mut self.chats.suggest, &mut other.suggest);
         std::mem::swap(&mut self.chats.changes, &mut other.changes);
         std::mem::swap(&mut self.chats.all_changes, &mut other.all_changes);
+        std::mem::swap(&mut self.chats.shows_pull, &mut other.shows_pull);
         self.left = !self.left;
     }
 
