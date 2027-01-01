@@ -138,6 +138,17 @@ pub struct Machine {
     pub memory_used: u64,
     pub disk_free: u64,
     pub up_seconds: u64,
+    pub cards: Vec<Card>,
+}
+
+/// A graphics card. One without memory of its own uses that of the computer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Card {
+    pub name: String,
+    pub memory: u64,
+    pub memory_used: u64,
+    pub busy: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

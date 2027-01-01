@@ -640,7 +640,7 @@ impl Node {
                 let rooms = rooms.into_iter().take(100).filter(|r| guard::is_slug(r) && peer.may_use(Some(r))).collect();
                 let helps =
                     crate::jobs::HELPS.iter().find(|h| peer.mine && **h == helps).map_or(String::new(), |h| h.to_string());
-                let specs = if peer.mine { guard::one_line(&specs, 120) } else { String::new() };
+                let specs = if peer.mine { guard::one_line(&specs, 200) } else { String::new() };
                 let (open, idle) = (open && !helps.is_empty(), idle && helps == "idle");
                 let about = About { system: system.filter(|s| guard::is_slug(s)), rooms, helps, open, idle, specs };
                 if std::mem::replace(&mut *lock(&link.about), about.clone()) != about {

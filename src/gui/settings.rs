@@ -186,7 +186,7 @@ impl Shell {
                 .child(parts::state(sign, word).flex_1())
                 .child(rename)
                 .child(small_icon(IconName::ChevronRight))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_row(row.clone(), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_row_menu(row.clone(), window, cx)))
                 .test_support();
             lines.push(Line { words: format!("{name} {whose} computer rename unpair pause"), element: line.into_any_element() });
         }

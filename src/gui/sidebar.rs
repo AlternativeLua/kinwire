@@ -165,7 +165,7 @@ impl Shell {
                     });
                 })
             };
-            menu.item(item("Rename…", IconName::Pencil, true)).item(item("More…", IconName::Ellipsis, false))
+            menu.item(item("Rename…", IconName::Pencil, true)).item(item("Specs and use…", IconName::Cpu, false))
         })
         .into_any_element()
     }

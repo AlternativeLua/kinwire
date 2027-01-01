@@ -25,7 +25,7 @@
 - Go on with any earlier session of Claude Code, also one from a terminal, under “Earlier sessions” or with `/resume`. A session that is open elsewhere, here or on another computer of yours, is shown live, and you can write to it.
 - Choose which computer leads a session, at the bottom of it, and say what the others do or let the lead decide. The lead can begin sessions on your other computers with the new tool `hand_out`, and is told how they went.
 - A computer takes work from your other computers only once you turn that on there: when it is chosen, or also by itself when it is idle. What such a session may do without asking is chosen there as well. `kinwire hand-out` and `kinwire jobs` do the same in a terminal.
-- See what each of your computers is made of, and how much of its processor, memory and disk is in use.
+- See what each of your computers is made of, and how much of its processor, graphics card, memory and disk is in use. Click one for its own view. A computer with an older Kinwire says that it has to be updated first.
 - Each environment has a page of settings: who can reach it, which agent opens, file locks, its lead and its notifications.
 - Code in answers, files and changes is highlighted and can be copied, and errors and warnings in the output of a command stand out.
 - The menu for the model has the models of today, the effort, the provider and the older models one below the other, with keys for them.

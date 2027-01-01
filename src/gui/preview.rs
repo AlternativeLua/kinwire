@@ -14,7 +14,7 @@ use crate::node::{Letter, Overview, Seen, Settings, Step};
 use crate::runs::RunView;
 use crate::tui::{Act, Event};
 use crate::wire::{
-    Agent, Check, Computer, Credit, Level, Machine, Mark, Page, Piece, Plan, Run, Spent, Status, Usage, Window, now,
+    Agent, Card, Check, Computer, Credit, Level, Machine, Mark, Page, Piece, Plan, Run, Spent, Status, Usage, Window, now,
 };
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
@@ -300,6 +300,7 @@ fn machines(busy: f32) -> Vec<(String, Machine)> {
         memory_used: 21 << 30,
         disk_free: 310 * 1_000_000_000,
         up_seconds: 190_000,
+        cards: vec![Card { name: "Apple M1 Max, 24 graphics cores".into(), memory: 0, memory_used: 1 << 30, busy: busy / 2.0 }],
     };
     let desk = Machine {
         system: "Arch Linux".into(),
@@ -308,6 +309,7 @@ fn machines(busy: f32) -> Vec<(String, Machine)> {
         memory: 64 << 30,
         busy: 94.0,
         disk_free: 120 * 1_000_000_000,
+        cards: vec![Card { name: "NVIDIA GeForce RTX 3090".into(), memory: 24 << 30, memory_used: 19 << 30, busy: 98.0 }],
         ..own.clone()
     };
     vec![("studio".into(), own), ("desk".into(), desk)]

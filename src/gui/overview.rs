@@ -323,7 +323,9 @@ impl Shell {
             }))
         };
         let hush = view::minutes_left(d.settings.quiet_until);
-        let here = div()
+        let own = d.device.clone();
+        let here = parts::row("this-computer", false)
+            .on_click(cx.listener(move |this, _, window, cx| this.open_computer(&own, window, cx)))
             .flex()
             .items_center()
             .gap_2()
@@ -333,7 +335,7 @@ impl Shell {
             .child(rename(None, cx))
             .child(parts::muted("this computer").flex_1())
             .when(hush > 0, |line| line.child(time(format!("quiet, {hush} min"))));
-        let mut lines = vec![here.into_any_element()];
+        let mut lines = vec![here.test_support().into_any_element()];
         lines.extend(self.machine_line(&d.device).map(|line| line.into_any_element()));
         for p in &d.peers {
             let whose = if p.mine { "yours".to_string() } else { p.person.clone() };
@@ -381,6 +383,8 @@ impl Shell {
         let (mut cards, mut actions) = (Vec::new(), Vec::new());
         if let Some(d) = &self.brain.data {
             actions = vec![run.into_any_element(), link.into_any_element()];
+            // First, as it is the same whatever one works on, and a few lines long.
+            cards.push(self.computers_card(d, &mut order, cx));
             let envs = self.envs();
             cards.extend(envs.iter().map(|env| self.env_card(d, env, &mut order, cx)));
             if envs.is_empty() {
@@ -389,7 +393,6 @@ impl Shell {
                 let words = "No environments yet. Each project you open a session in gets its own place here.";
                 cards.push(parts::empty(IconName::Folder, words, Some(start)));
             }
-            cards.push(self.computers_card(d, &mut order, cx));
         } else if self.brain.problem.is_none() {
             cards.push(div().child(parts::muted("Connecting to the background program…")));
         }
@@ -436,7 +439,7 @@ impl Shell {
     /// Opens the form for the name of a computer: this one, or one it is paired with.
     pub(super) fn rename_computer(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = name else { return self.open_row(Row::Set(Set::Device), window, cx) };
-        self.open_row(Row::Computer(name.into()), window, cx);
+        self.open_row_menu(Row::Computer(name.into()), window, cx);
         self.act(
             |brain| {
                 let Some(Layer::Menu { items, .. }) = brain.layers.pop() else { return Vec::new() };

@@ -2,6 +2,7 @@ pub mod claude;
 pub mod connect;
 pub mod credit;
 pub mod deliver;
+pub mod graphics;
 pub mod guard;
 #[cfg(feature = "gui")]
 pub mod gui;

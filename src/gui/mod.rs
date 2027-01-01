@@ -263,6 +263,8 @@ enum Front {
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
     Team(team::Setup),
+    /// One of the computers, by its name.
+    Computer(String),
     /// What there is to say about a task, by its name.
     Job(String),
     Quit,
@@ -302,7 +304,7 @@ pub struct Shell {
     notices: notices::Notices,
     /// What each computer is made of, and how busy each was lately.
     machines: Vec<(String, crate::wire::Machine)>,
-    busy: std::collections::HashMap<String, std::collections::VecDeque<f32>>,
+    busy: std::collections::HashMap<String, std::collections::VecDeque<[f32; 3]>>,
     measuring: bool,
     /// Counts on with every look at the background program.
     beat: usize,
@@ -729,6 +731,14 @@ impl Shell {
 
     /// Opens what a row stands for.
     fn open_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        match row {
+            Row::Computer(name) => self.open_computer(&name, window, cx),
+            row => self.open_row_menu(row, window, cx),
+        }
+    }
+
+    /// The same as the overview in the terminal does it.
+    fn open_row_menu(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         self.keys = false;
         self.on_row(row, Brain::open, window, cx);
         self.focus_front(window, cx);
@@ -944,6 +954,7 @@ impl Shell {
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
+            Some(Front::Computer(name)) => format!("computer {name}"),
             Some(Front::Search(palette)) => palette.state(),
             Some(Front::Commit(c)) => c.state(),
             Some(Front::Settings(sheet)) => format!("{}, {:?}", sheet.state(), self.brain.layers.last()),

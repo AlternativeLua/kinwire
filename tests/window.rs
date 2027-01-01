@@ -264,6 +264,8 @@ fn everything_can_be_done_with_the_keyboard() {
     let mut window = window();
     // Down to the first agent, open it, and choose the second thing there.
     go(&mut window, &["press:down", "press:enter"]);
+    has(&mut window, "front: computer arch");
+    go(&mut window, &["press:escape", "press:down", "press:down", "press:enter"]);
     has(&mut window, "Agent { address: \"api@studio\"");
     go(&mut window, &["press:down", "press:enter"]);
     has(&mut window, "place: agent api@studio");
@@ -398,6 +400,20 @@ fn work_for_another_computer_begins_here() {
     has(&mut window, "mode: Supervised");
     has(&mut window, "Asked for by ui@desk");
     has(&mut window, "notices: 0 new");
+}
+
+fn computers_show_what_they_are_and_how_busy() {
+    let mut window = window();
+    go(&mut window, &["click:computer-#game-desk"]);
+    has(&mut window, "front: computer desk");
+    go(&mut window, &["click:computer-more"]);
+    has(&mut window, "front: Some(Menu { title: \"desk\"");
+    go(&mut window, &["press:escape", "press:cmd-1", "click:this-computer"]);
+    has(&mut window, "front: computer studio");
+    // From there to what runs on it.
+    go(&mut window, &["click:on-it-api@studio"]);
+    has(&mut window, "place: agent api@studio");
+    has(&mut window, "front: None");
 }
 
 fn an_environment_has_a_page_of_settings() {
@@ -552,6 +568,7 @@ fn main() {
         ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
         ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
         ("work_for_another_computer_begins_here", work_for_another_computer_begins_here),
+        ("computers_show_what_they_are_and_how_busy", computers_show_what_they_are_and_how_busy),
         ("an_environment_has_a_page_of_settings", an_environment_has_a_page_of_settings),
         ("changes_are_committed_from_the_window", changes_are_committed_from_the_window),
         ("a_session_has_a_terminal_and_the_sidebar_hides", a_session_has_a_terminal_and_the_sidebar_hides),

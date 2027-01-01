@@ -3,13 +3,16 @@
 use crate::guard;
 use crate::net::ask_for;
 use crate::node::{Node, lock};
-use crate::wire::{Answer, Frame, MAX_FRAME, Machine};
+use crate::wire::{Answer, Card, Frame, MAX_FRAME, Machine};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, RefreshKind, System};
 
 /// How often it is measured at most, however many ask.
 const FRESH: Duration = Duration::from_secs(1);
+/// Asking about the graphics takes a program of its own each time, so that is done less often, and hardly where there are none.
+const CARDS: Duration = Duration::from_secs(2);
+const NO_CARDS: Duration = Duration::from_secs(600);
 /// Busier than this, nobody would call a computer idle.
 const BUSY: f32 = 50.0;
 
@@ -17,6 +20,7 @@ const BUSY: f32 = 50.0;
 pub(crate) struct Gauge {
     system: Option<System>,
     last: Option<(Instant, Machine)>,
+    cards: Option<(Instant, Vec<Card>)>,
 }
 
 impl Gauge {
@@ -36,6 +40,9 @@ impl Gauge {
         system.refresh_specifics(what);
         let chip = system.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default();
         let (disk, free) = disk();
+        let known = self.cards.take().filter(|(at, cards)| at.elapsed() < if cards.is_empty() { NO_CARDS } else { CARDS });
+        let (at, cards) = known.unwrap_or_else(|| (Instant::now(), crate::graphics::cards()));
+        self.cards = Some((at, cards.clone()));
         let machine = Machine {
             system: System::long_os_version().unwrap_or_default(),
             chip,
@@ -46,6 +53,7 @@ impl Gauge {
             memory_used: system.used_memory(),
             disk_free: free,
             up_seconds: System::uptime(),
+            cards,
         };
         self.last = Some((Instant::now(), machine.clone()));
         machine
@@ -72,24 +80,34 @@ pub fn size(bytes: u64, binary: bool) -> String {
 }
 
 impl Machine {
-    /// In one line: the chip, its cores and the memory.
+    /// In one line: the chip, its cores, the memory, and graphics cards that are not a part of the chip.
     pub fn specs(&self) -> String {
         let cores = (self.cores > 0).then(|| format!("{} cores", self.cores));
         let memory = (self.memory > 0).then(|| size(self.memory, true));
         let chip = Some(self.chip.clone()).filter(|c| !c.is_empty());
-        chip.into_iter().chain(cores).chain(memory).collect::<Vec<_>>().join(", ")
+        let cards = self.cards.iter().filter(|c| c.memory > 0).map(|c| format!("{} with {}", c.name, size(c.memory, true)));
+        chip.into_iter().chain(cores).chain(memory).chain(cards).collect::<Vec<_>>().join(", ")
     }
 
     /// From another computer, whose words and numbers may be anything.
     fn checked(self) -> Self {
         let part = |used: u64, all: u64| used.min(all);
+        let percent = |busy: f32| if busy.is_finite() { busy.clamp(0.0, 100.0) } else { 0.0 };
         Self {
             system: guard::one_line(&self.system, 64),
             chip: guard::one_line(&self.chip, 64),
             cores: self.cores.min(4096),
-            busy: if self.busy.is_finite() { self.busy.clamp(0.0, 100.0) } else { 0.0 },
+            busy: percent(self.busy),
             memory_used: part(self.memory_used, self.memory),
             disk_free: part(self.disk_free, self.disk),
+            cards: (self.cards.iter().take(8))
+                .map(|c| Card {
+                    name: guard::one_line(&c.name, 64),
+                    busy: percent(c.busy),
+                    memory: c.memory,
+                    memory_used: if c.memory > 0 { c.memory_used.min(c.memory) } else { c.memory_used.min(self.memory) },
+                })
+                .collect(),
             ..self
         }
     }

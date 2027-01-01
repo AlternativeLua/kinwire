@@ -108,6 +108,9 @@ impl Shell {
                 body: vec![self.setup_dialog(setup, cx).into_any_element()],
                 wide: 560.0,
             },
+            Some(Front::Computer(name)) => {
+                Card { title: name.clone(), body: vec![self.machine_dialog(name, cx).into_any_element()], wide: 640.0 }
+            }
             Some(Front::Job(id)) => {
                 let (title, body) = self.job_dialog(id, cx);
                 Card { title, body: vec![body.into_any_element()], wide: 560.0 }
