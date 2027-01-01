@@ -164,7 +164,7 @@ impl Shell {
         };
         let writing = self.composer(cx);
         // The one that answers for this computer works alone.
-        let who = (!t.contact).then(|| self.team_row(cx));
+        let who = (!t.contact).then(|| below(self.team_row(cx), self.team_actions(cx)));
         // Back to the newest, for whoever reads further up.
         let up = self.chats.shown.list.is_scrolled_to_end() == Some(false);
         let newest = up.then(|| {
@@ -841,8 +841,7 @@ impl Shell {
         let this = cx.weak_entity();
         let modes = login.map_or_else(|| Mode::ALL.into(), |l| Mode::of(l.provider));
         let now = if modes.contains(&now) { now } else { modes[0] };
-        parts::text_button("mode", now.name())
-            .icon(signs::of_mode(now))
+        parts::sign_button("mode", parts::small_sign(signs::of_mode(now)), now.name(), false)
             .tooltip(super::pages::sentence(now.about()))
             .dropdown_menu(move |menu, _, _| {
                 modes.iter().copied().fold(menu, |menu, mode| {
@@ -864,7 +863,7 @@ impl Shell {
         let place = draft.folder.as_deref();
         let private = place.is_some_and(|f| self.room_of(f).is_none());
         let branch = place.and_then(|f| self.chats.branches.get(f)).cloned();
-        let where_to = div().flex().flex_wrap().items_center().gap_1().pt_2().pl(px(18.0 - parts::INSET));
+        let where_to = div().flex().flex_wrap().items_center().gap_1();
         let where_to = where_to.child(self.project_menu(cx));
         let where_to = where_to.when_some(branch, |row, branch| row.child(self.checkout_menu(branch, cx)));
         let head = match place {
@@ -889,8 +888,8 @@ impl Shell {
                 .child(motion::come(logo, "logo", 0))
                 .child(motion::come(title, "asks", 1))
                 .child(motion::come(self.composer(cx), "writes", 2))
-                .child(motion::come(where_to, "where", 3))
-                .child(motion::come(self.team_row(cx), "who", 4))
+                .child(motion::come(below(Some(where_to), self.team_actions(cx)), "where", 3))
+                .children(self.team_row(cx).map(|who| motion::come(below(Some(who), div()).pt_1(), "who", 4)))
                 .children(note.map(|n| parts::muted(n).pl_4().pt_3())),
         );
         let page = div().id("new-page").flex().flex_col().flex_1().min_h_0();
@@ -904,7 +903,7 @@ impl Shell {
         let (this, rooms, now) = (cx.weak_entity(), self.rooms(), self.chats.draft.folder.clone());
         let label = now.as_deref().map_or("Choose a project".into(), |f| self.project_of(f));
         let about = now.as_deref().map_or("Where it works".into(), short);
-        let button = parts::text_button("project", label).icon(IconName::Folder).dropdown_caret(true).tooltip(about);
+        let button = parts::sign_button("project", parts::small_sign(IconName::Folder), label, true).tooltip(about);
         button
             .dropdown_menu(move |mut menu, _, _| {
                 for (name, path) in &rooms {
@@ -934,7 +933,7 @@ impl Shell {
     fn checkout_menu(&self, branch: String, cx: &mut Context<Self>) -> AnyElement {
         let (this, own) = (cx.weak_entity(), self.chats.draft.worktree);
         let label = if own { "New worktree".to_string() } else { branch.clone() };
-        let button = parts::text_button("checkout", label).icon(IconName::GitBranch).dropdown_caret(true);
+        let button = parts::sign_button("checkout", parts::small_sign(IconName::GitBranch), label, true);
         button
             .tooltip(if own { "It works in a copy of its own" } else { "It works in the project itself" })
             .dropdown_menu(move |menu, _, _| {
@@ -954,6 +953,14 @@ impl Shell {
             })
             .into_any_element()
     }
+}
+
+/// A row below the place where one writes. Its first sign stands below the first letter, and its last words end where the button
+/// that sends does.
+fn below(row: Option<Div>, does: Div) -> Div {
+    let row = div().flex_1().min_w_0().children(row);
+    let all = div().flex().items_start().gap_2().pt_2();
+    all.pl(px(19.0 - parts::INSET)).pr(px(13.0 - parts::INSET)).child(row).child(does)
 }
 
 /// Everything in the middle column.

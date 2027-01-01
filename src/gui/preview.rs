@@ -931,7 +931,13 @@ impl Drop for Preview {
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let (options, steps): (Vec<_>, Vec<_>) = args.partition(|a| a.starts_with("--"));
     let has = |name: &str| options.iter().any(|o| o == name);
-    let (wide, high) = if has("--small") { (820.0, 520.0) } else { (1180.0, 760.0) };
+    // Or any other size, such as --size=820x1200.
+    let size = options.iter().find_map(|o| o.strip_prefix("--size=")?.split_once('x'));
+    let (wide, high) = match size {
+        Some((wide, high)) => (wide.parse()?, high.parse()?),
+        None if has("--small") => (820.0, 520.0),
+        None => (1180.0, 760.0),
+    };
     let mut preview =
         Preview::with_glass(wide, high, (has("--light"), !has("--grey"), has("--empty")), !has("--solid"), !has("--solid"))?;
     for step in steps {

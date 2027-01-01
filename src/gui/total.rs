@@ -24,8 +24,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const WEEKS: i32 = 53;
-const CELL: f32 = 12.6;
+/// The least width of a day, which is a little more where there is room for it.
+const CELL: f32 = 12.0;
+/// Where the words of a card begin, below its name and not below its icon.
+const IN: f32 = 24.0;
+/// The least width of a figure.
+const FIGURE: f32 = 104.0;
 const GAP: f32 = 3.0;
+/// How high the names of the months are.
+const NAMES: f32 = 15.0;
 /// Between two looks at what is new, while somebody has the card in front of them.
 const OFTEN: Duration = Duration::from_secs(120);
 
@@ -408,10 +415,12 @@ impl Shell {
     }
 
     fn total_figures(&self, known: &Known, sum: &Sum) -> Div {
+        // All are as wide as each other, also where they need more than one line.
+        let place = || div().flex().flex_col().flex_grow(1.0).flex_basis(theme::letters(FIGURE)).min_w_0().overflow_hidden();
         let tile = |id: &'static str, label: &'static str, value: AnyElement, about: String| {
             let label = parts::muted(label).text_size(theme::letters(12.0));
             let value = parts::figures(div().text_size(theme::letters(18.0)).line_height(theme::letters(26.0)).child(value));
-            let tile = div().id(id).flex().flex_col().flex_none().min_w(px(88.0)).child(label).child(value);
+            let tile = place().id(id).pt_3().child(label).child(value);
             tile.tipped(about).test_support().into_any_element()
         };
         let words = |text: String| div().child(text).into_any_element();
@@ -457,7 +466,8 @@ impl Shell {
 
         let lines = div()
             .flex()
-            .gap_2()
+            .gap(px(6.0))
+            .whitespace_nowrap()
             .child(div().text_color(theme::sign(Tone::Good)).child(format!("+{}", large(sum.added))))
             .child(div().text_color(theme::sign(Tone::Bad)).child(format!("−{}", large(sum.removed))));
         let (pulls, why) = match &known.pulls {
@@ -465,7 +475,7 @@ impl Shell {
             Some(Err(why)) => ("–".into(), why.clone()),
             None => ("–".into(), "Not asked yet".into()),
         };
-        div().flex().flex_wrap().gap_x_8().gap_y_3().pt_2().children([
+        let all = [
             tile("total-tokens", "Tokens", words(large(tokens.all())), parts_of.join("\n")),
             tile("total-cost", "API cost", words(amount), cost.join("\n")),
             tile(
@@ -487,7 +497,10 @@ impl Shell {
             ),
             tile("total-commits", "Commits", words(grouped(sum.commits)), "Yours, in the projects where sessions worked".into()),
             tile("total-pulls", "Pull requests", words(pulls), why),
-        ])
+        ];
+        // What is left of the last line is filled with nothing, so that its figures stand below the others.
+        let rest = (1..all.len()).map(|_| place().h_0());
+        div().flex().flex_wrap().gap_x_3().pl(px(IN)).children(all).children(rest)
     }
 
     /// A year of days, each darker or brighter by what was used on it. One that is pressed is shown by itself.
@@ -510,21 +523,22 @@ impl Shell {
             0 => theme::line().opacity(0.5),
             step => theme::sign(Tone::Good).opacity([0.3, 0.52, 0.76, 1.0][step.min(4) - 1]),
         };
-        let cell = || div().flex_none().size(px(CELL)).rounded(px(3.0));
+        let cell = || div().flex_none().w_full().h(px(CELL)).rounded(px(3.0));
         let rate = self.total.rate.as_ref().filter(|_| self.look.money == Money::Euros).and_then(|r| r.as_ref().ok());
-        let weeks = (0..WEEKS).map(|week| {
+        let weeks = (0..WEEKS).rev().map(|week| {
             let monday = first + week * 7;
             // The name of a month stands above the week that it begins in.
             let begins = (monday..monday + 7).map(civil_of).find(|d| d.day() == 1);
-            let above = div().relative().h(px(15.0)).w(px(CELL)).children(begins.filter(|_| week < WEEKS - 1).map(|day| {
-                parts::muted(month(day.month()))
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .text_size(px(10.0))
-                    .line_height(px(12.0))
-                    .whitespace_nowrap()
-            }));
+            let above =
+                div().relative().flex_none().h(px(NAMES)).w_full().children(begins.filter(|_| week < WEEKS - 1).map(|day| {
+                    parts::muted(month(day.month()))
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .text_size(px(10.0))
+                        .line_height(px(12.0))
+                        .whitespace_nowrap()
+                }));
             let days = (monday..monday + 7).map(|date| {
                 if date > today {
                     return cell().into_any_element();
@@ -553,15 +567,18 @@ impl Shell {
                     .test_support()
                     .into_any_element()
             });
-            div().flex().flex_none().flex_col().gap(px(GAP)).child(above).children(days)
+            let week = div().flex().flex_col().flex_grow(1.0).flex_shrink_0().flex_basis(px(CELL));
+            week.gap(px(GAP)).child(above).children(days)
         });
         let small = |words: &'static str| parts::muted(words).text_size(theme::letters(11.0));
-        let scale = (0..5).map(|step| cell().bg(fill(step)));
+        let scale = (0..5).map(|step| cell().w(px(CELL)).bg(fill(step)));
         let legend = div().flex().items_center().justify_end().gap(px(GAP)).pt_2();
         let legend = legend.child(small("Less").pr_1()).children(scale).child(small("More").pl_1());
-        // Where it is narrow, the oldest weeks are cut off and not the newest.
-        let weeks = div().flex().justify_end().gap(px(GAP)).overflow_hidden().children(weeks);
-        div().flex().flex_col().pt_5().child(weeks).child(legend)
+        // From the newest to the oldest. Where it is narrow, the oldest go to a line of their own, which is not shown, so that the
+        // others fill the whole width.
+        let weeks = div().flex().flex_row_reverse().flex_wrap().gap_x(px(GAP)).children(weeks);
+        let weeks = weeks.h(px(NAMES + 7.0 * (CELL + GAP))).overflow_hidden();
+        div().flex().flex_col().pt_5().pl(px(IN)).child(weeks).child(legend)
     }
 }
 

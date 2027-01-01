@@ -163,7 +163,7 @@ impl Shell {
     /// Beside those who work on it.
     pub(super) fn presets_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let (this, names) = (cx.weak_entity(), self.chats.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
-        let button = parts::text_button("presets", "Presets").icon(IconName::Bookmark);
+        let button = parts::sign_button("presets", parts::small_sign(IconName::Bookmark), "Presets", false);
         let button = button.tooltip("Roles and computers that you kept under a name");
         let menu = button.dropdown_menu(move |menu, _, _| {
             let none = names.is_empty();

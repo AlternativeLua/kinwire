@@ -393,7 +393,14 @@ impl Shell {
         let picker = self.chats.picker.as_ref().filter(|p| p.left == self.left);
         let open = picker.is_some();
         let caret = parts::turned_chevron("model-caret", open);
-        let words = div().flex().items_center().gap(px(6.0)).child(sign).child(name).children(effort).child(caret);
+        let words = div()
+            .flex()
+            .items_center()
+            .gap(px(parts::SIGN_GAP))
+            .child(parts::lead(sign))
+            .child(name)
+            .children(effort)
+            .child(caret);
         let button = gpui_kit::component::button::Button::new("model");
         let button = parts::quiet(button).child(words).selected(open).tooltip("Model, effort, context and provider");
         let button = button

@@ -35,6 +35,8 @@ pub const SIDEBAR: f32 = 256.0;
 /// From the edge of a quiet button to its words. A button at the edge of something goes out by this, so that its words stand in
 /// line with everything else there.
 pub const INSET: f32 = 8.0;
+/// Between the sign of a button and its words.
+pub const SIGN_GAP: f32 = 6.0;
 /// The same for a button that is only an icon.
 pub const ICON_INSET: f32 = 5.0;
 static SIDE: AtomicBool = AtomicBool::new(true);
@@ -277,6 +279,21 @@ pub fn key_button(id: impl Into<ElementId>, icon: IconName, name: &'static str, 
 
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).ghost().small().label(label)
+}
+
+/// A button around the place where one writes: its sign, its words, and an arrow if a menu comes out of it. All of them have the
+/// same distances, whether the sign is an icon or the logo of an agent.
+pub fn sign_button(id: impl Into<ElementId>, sign: impl IntoElement, label: impl Into<SharedString>, opens: bool) -> Button {
+    let label = label.into();
+    let caret = opens.then(|| Icon::new(IconName::ChevronDown).size(px(14.0)).text_color(theme::muted()));
+    let words = div().max_w(px(260.0)).truncate().child(label.clone());
+    let all = div().flex().items_center().gap(px(SIGN_GAP)).child(lead(sign)).child(words).children(caret);
+    quiet(Button::new(id)).child(all).accessibility_label(label)
+}
+
+/// The sign of such a button, unless it is a logo.
+pub fn small_sign(name: IconName) -> Icon {
+    Icon::new(name).size(px(15.0))
 }
 
 /// The one thing to do. Never two at once.

@@ -575,33 +575,21 @@ impl Shell {
         }
     }
 
-    /// Below where one writes: who works on it, each with its roles, and a way to add others.
-    pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Div {
+    /// Below where one writes: who works on it, each with its roles. Nothing while it works alone.
+    pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (members, team) = (self.everyone_here(), self.team().clone());
-        let (on, off): (Vec<_>, Vec<_>) = members.iter().enumerate().partition(|(n, m)| *n == 0 || !team.is_out(m));
-        let row = div().flex().flex_wrap().items_center().gap_1().pt_2().pl(px(18.0));
+        let on: Vec<usize> = (0..members.len()).filter(|n| *n == 0 || !team.is_out(&members[*n])).collect();
         // Alone, it needs no role.
         let on = if on.len() > 1 { on } else { Vec::new() };
-        let on: Vec<Div> = on
-            .into_iter()
-            .map(|(n, m)| {
-                let sign = match &m.agent {
-                    Some(login) => parts::agent_icon(login.provider.icon),
-                    None => parts::lead(parts::icon(IconName::Monitor)),
-                };
-                div().flex().items_center().mr_1().child(sign).child(self.role_menu(&team, &members, n, false, true, cx))
-            })
-            .collect();
-        let off: Vec<(usize, Member)> = off.into_iter().map(|(n, m)| (n, m.clone())).collect();
-        let (this, more) = (cx.weak_entity(), members.len() > 1);
+        let on: Vec<AnyElement> = on.into_iter().map(|n| self.role_menu(&team, &members, n, false, true, cx)).collect();
+        let this = cx.weak_entity();
         let used: Vec<_> = self
             .servers_of(&team)
             .into_iter()
             .map(|s| {
                 let this = this.clone();
-                let button =
-                    parts::text_button(SharedString::from(format!("uses-{}", s.name)), s.name.clone()).dropdown_caret(true);
-                let menu = button.icon(IconName::Server).dropdown_menu(move |menu, _, _| {
+                let (id, sign) = (SharedString::from(format!("uses-{}", s.name)), parts::small_sign(IconName::Server));
+                let menu = parts::sign_button(id, sign, s.name.clone(), true).dropdown_menu(move |menu, _, _| {
                     let (this, name) = (this.clone(), s.name.clone());
                     let item = PopupMenuItem::new("Not part of it").icon(IconName::X);
                     menu.item(item.on_click(move |_, _, cx| drop(this.update(cx, |this, cx| this.toggle_servers(&name, cx)))))
@@ -609,14 +597,23 @@ impl Shell {
                 menu.into_any_element()
             })
             .collect();
+        let row = div().flex().flex_wrap().items_center().gap_1();
+        (!on.is_empty() || !used.is_empty()).then(|| row.children(on).children(used))
+    }
+
+    /// Ways to add others. They always stand at the same place, however many there are already.
+    pub(super) fn team_actions(&self, cx: &mut Context<Self>) -> Div {
+        let (members, team) = (self.everyone_here(), self.team().clone());
+        let (this, more) = (cx.weak_entity(), members.len() > 1);
+        let off = members.into_iter().enumerate().filter(|(n, m)| *n > 0 && team.is_out(m));
+        let off: Vec<(usize, Member)> = off.collect();
         let servers: Vec<String> =
             self.chats.servers.iter().map(|s| s.name.clone()).filter(|n| !team.servers.contains(n)).collect();
         let clusters = self.brain.data.iter().flat_map(|d| &d.clusters).filter(|c| !c.computers.is_empty());
         let clusters: Vec<String> = clusters.map(|c| c.name.clone()).collect();
         let presets = (more || !self.chats.presets.is_empty()).then(|| self.presets_button(cx));
         let old = self.is_behind();
-        let add = parts::text_button("add-agent", "Add agent")
-            .icon(IconName::Plus)
+        let add = parts::sign_button("add-agent", parts::small_sign(IconName::Plus), "Add agent", false)
             .tooltip("Another agent or computer works on it too");
         let add = add.dropdown_menu(move |mut menu, _, _| {
             if old {
@@ -664,7 +661,7 @@ impl Shell {
                 let _ = set_up.update(cx, |this, cx| this.open_settings_at(super::settings::AGENTS, window, cx));
             }))
         });
-        row.children(on).children(used).child(add).children(presets)
+        div().flex().flex_none().items_center().gap_1().children(presets).child(add)
     }
 
     /// `own` is whether it has words of its own, and `page` whether this stands on the page of a new session.
@@ -683,9 +680,12 @@ impl Shell {
         let icon = chosen.first().map_or(IconName::WandSparkles, |(.., icon)| *icon);
         let this = cx.weak_entity();
         let id = if page { format!("on-{key}") } else { format!("role-{key}") };
-        let button = parts::text_button(SharedString::from(id), label).dropdown_caret(true);
-        // On the page its logo stands there already.
-        let button = if page { button } else { button.icon(icon) };
+        let id = SharedString::from(id);
+        let button = match (page, &members[n].agent) {
+            (true, Some(login)) => parts::sign_button(id, parts::agent_icon(login.provider.icon), label, true),
+            (true, None) => parts::sign_button(id, parts::small_sign(IconName::Monitor), label, true),
+            _ => parts::text_button(id, label).dropdown_caret(true).icon(icon),
+        };
         let button = button.accessibility_label(format!("Roles of {name}"));
         let menu = button.dropdown_menu(move |menu, _, _| {
             all.iter().enumerate().fold(menu, |menu, (at, (role, label, icon))| {
