@@ -532,7 +532,8 @@ impl Shell {
                 let used = amounts[(date - first) as usize];
                 let about = || {
                     let sum = Sum::of(known, others, date, date);
-                    let lines = format!("+{} −{} lines, {} commits", large(sum.added), large(sum.removed), sum.commits);
+                    let commits = if sum.commits == 1 { "1 commit".into() } else { format!("{} commits", sum.commits) };
+                    let lines = format!("+{} −{} lines, {commits}", large(sum.added), large(sum.removed));
                     let cost = money(sum.tokens().dollars, rate);
                     format!("{}\n{} tokens, {cost}, {}\n{lines}", named(date), large(used), lasted(sum.minutes))
                 };
