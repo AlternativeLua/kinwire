@@ -67,7 +67,9 @@ impl Member {
     }
 
     fn here(login: Login, own: &Login) -> Self {
-        let (local, name) = (login.provider.is_local(), login.name());
+        let local = login.provider.is_local();
+        // The same one again is another session with it.
+        let name = if login.key() == own.key() { format!("Another {}", login.name()) } else { login.name() };
         // Another account of the same agent, or a small model on this computer, is nothing to use unasked.
         let usual = !local && login.provider != own.provider;
         let about = if local { "A model on this computer" } else { "On this computer" }.to_string();
@@ -341,7 +343,7 @@ impl Shell {
         let logins = d.has.iter().filter_map(|name| providers::parse(name).ok());
         // Without any agent, the background program is one from before and can give nothing to them.
         let models = self.chats.logins.iter().flatten().filter(|l| !d.has.is_empty() && l.provider.is_local());
-        let here = logins.chain(models.cloned()).filter(|l| l.key() != own.key()).map(|l| Member::here(l, own));
+        let here = logins.chain(models.cloned()).map(|l| Member::here(l, own));
         here.chain(d.helpers.iter().map(|h| Member::of(h, room))).collect()
     }
 
@@ -386,14 +388,11 @@ impl Shell {
     pub(super) fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (room, own) = (self.team_room().unwrap_or_default(), self.own_login());
         let others = self.members(&own, &room);
-        if self.brain.data.as_ref().is_some_and(|d| d.has.is_empty()) {
-            let words = "The Kinwire in the background is an older one, so agents on this computer cannot work together yet. Install \
-                this version and restart it";
-            self.say(false, words.into());
-            if others.is_empty() {
-                return cx.notify();
-            }
-        } else if others.is_empty() {
+        if self.is_behind() {
+            self.say(false, "An older Kinwire still runs in the background. Restart it first, below".into());
+            return cx.notify();
+        }
+        if others.is_empty() {
             self.say(false, "Set up another agent first, in the settings under Agents, or add another computer of yours".into());
             return cx.notify();
         }
@@ -483,6 +482,8 @@ impl Shell {
                 let (device, before) = (self.device(), format!("{}{HERE}", self.own_login().handle()));
                 let (mine, its) = (team.parts.remove(&device), team.parts.remove(&team.lead));
                 team.lead.clear();
+                // What was chosen for another session with it does not count for this one.
+                team.parts.remove(&before);
                 team.parts.extend(mine.map(|part| (before, part)));
                 team.parts.extend(its.filter(|part| part != FREE && part != OUT).map(|part| (device, part)));
                 self.choose_team(|now| *now = team, cx);
@@ -511,10 +512,20 @@ impl Shell {
             .collect();
         let off: Vec<(usize, Member)> = off.into_iter().map(|(n, m)| (n, m.clone())).collect();
         let (this, more) = (cx.weak_entity(), members.len() > 1);
+        let old = self.is_behind();
         let add = parts::text_button("add-agent", "Add agent")
             .icon(IconName::Plus)
             .tooltip("Another agent or computer works on it too");
         let add = add.dropdown_menu(move |mut menu, _, _| {
+            if old {
+                // It could give nothing to them, so there is nobody to choose until then.
+                let this = this.clone();
+                let why = PopupMenuItem::new("An older Kinwire still runs in the background").disabled(true);
+                let item = PopupMenuItem::new("Restart it to add agents").icon(IconName::RotateCw);
+                return menu.item(why).item(item.on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.act(|_| vec![Act::Restart], window, cx));
+                }));
+            }
             for (n, m) in &off {
                 let (this, n) = (this.clone(), *n);
                 let item = PopupMenuItem::new(m.name.clone());

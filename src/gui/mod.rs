@@ -1088,17 +1088,21 @@ impl Shell {
         vec![button.on_click(cx.listener(|this, _, window, cx| this.split(window, cx))).into_any_element()]
     }
 
+    /// The background program is from before agents could work together, which its version alone does not tell.
+    fn is_behind(&self) -> bool {
+        self.brain.data.as_ref().is_some_and(|d| d.speaks < crate::wire::SPEAKS)
+    }
+
     /// Says what is wrong with the background program, and offers the way out.
     fn trouble(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let old = self.brain.data.as_ref().is_some_and(|d| d.speaks < crate::wire::SPEAKS);
         let (words, button, act) = match (&self.brain.problem, &self.other_version) {
             (Some(problem), _) => (crate::gui::pages::sentence(problem), "Start it", Act::Start),
             (None, Some(version)) => {
                 let own = env!("CARGO_PKG_VERSION");
                 (format!("Kinwire {version} still runs in the background, and this is {own}"), "Restart it", Act::Restart)
             }
-            _ if old => {
-                let words = "An older Kinwire still runs in the background, and agents cannot work together with it";
+            _ if self.is_behind() => {
+                let words = "An older Kinwire still runs in the background. Restart it, and you can add agents to a session";
                 (words.into(), "Restart it", Act::Restart)
             }
             _ => return None,

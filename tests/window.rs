@@ -403,6 +403,7 @@ fn agents_are_added_right_where_a_session_begins() {
     has(&mut window, "parts: {\"codex@here\": \"Test what is done, Review the changes\"}");
     go(&mut window, &["click:on-grok@here", "click:Not part of it"]);
     assert!(!window.ids().unwrap().iter().any(|id| id.starts_with("on-grok@here")));
+    go(&mut window, &["click:add-agent", "click:Another Claude Code", "click:on-claude@here", "click:Not part of it"]);
     go(&mut window, &["click:add-agent", "click:Grok Build"]);
     assert!(window.ids().unwrap().iter().any(|id| id.starts_with("on-grok@here")));
     // Words of one's own need a field, which the dialog has.
@@ -412,6 +413,17 @@ fn agents_are_added_right_where_a_session_begins() {
     go(&mut window, &["click:on-codex@here", "click:Lead: splits the work and puts it together"]);
     has(&mut window, "\"studio\": \"Test what is done, Review the changes\"");
     go(&mut window, &["click:on-claude@here", "press:escape", "click:add-agent", "click:Set up another agent…"]);
+    has(&mut window, "front: settings: Agents");
+}
+
+fn an_older_kinwire_in_the_background_is_replaced_where_agents_are_added() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "behind:0", "click:add-agent"]);
+    assert!(window.ids().unwrap().iter().any(|id| id.contains("An older Kinwire still runs")), "{:?}", window.ids());
+    go(&mut window, &["click:Restart it to add agents"]);
+    // As soon as the new one answers, they are there. The same agent can take part twice.
+    let now = format!("behind:{}", kinwire::wire::SPEAKS);
+    go(&mut window, &[&now, "click:add-agent", "click:Set up another agent…"]);
     has(&mut window, "front: settings: Agents");
 }
 
@@ -678,6 +690,10 @@ fn main() {
         ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
         ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
         ("agents_are_added_right_where_a_session_begins", agents_are_added_right_where_a_session_begins),
+        (
+            "an_older_kinwire_in_the_background_is_replaced_where_agents_are_added",
+            an_older_kinwire_in_the_background_is_replaced_where_agents_are_added,
+        ),
         ("agents_are_added_to_a_session_that_runs_already", agents_are_added_to_a_session_that_runs_already),
         ("a_computer_has_an_agent_for_messages", a_computer_has_an_agent_for_messages),
         ("thoughts_and_commands_stay_in_sight", thoughts_and_commands_stay_in_sight),

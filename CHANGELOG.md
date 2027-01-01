@@ -30,7 +30,8 @@
 - Choose one agent for each of your computers that answers for it, in the settings under Computers or with `kinwire set contact grok`. You and your agents then write to the computer by its name alone. Its session begins by itself when a message comes, and only your own computers reach it.
 - The window shows the real logos of Claude, Codex, Grok, Antigravity, Ollama and LM Studio.
 - Conversations show the commands that were used and a part of what the agent thought, also once a turn is over. The settings can fold them away.
-- When an older Kinwire still runs in the background, the window says so and can replace it.
+- When an older Kinwire still runs in the background, the window says so and can replace it, also from the menu that adds agents.
+- The same agent can take part more than once, such as a second Claude Code that reviews.
 - Codex, Grok Build and Antigravity get a new turn in the window when somebody writes to them or a task is done, as Claude Code does.
 - A computer takes work from your other computers only once you turn that on there: when it is chosen, or also by itself when it is idle. What such a session may do without asking is chosen there as well. `kinwire hand-out` and `kinwire jobs` do the same in a terminal.
 - See what each of your computers is made of, and how much of its processor, graphics card, memory and disk is in use. Click one for its own view. A computer with an older Kinwire says that it has to be updated first.

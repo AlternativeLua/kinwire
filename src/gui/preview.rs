@@ -734,6 +734,12 @@ impl Preview {
                     }),
                     // As if the background program were of another version.
                     "older" => shell.update(cx, |shell, _| shell.other_version = Some(rest)),
+                    // Or from before agents could work together, which has the same version.
+                    "behind" => shell.update(cx, |shell, cx| {
+                        let Some(mut d) = shell.brain.data.clone() else { return };
+                        (d.speaks, d.has) = (rest.parse().unwrap_or_default(), Vec::new());
+                        shell.event(Event::Data(Ok(Box::new(d))), window, cx);
+                    }),
                     "read" => shell.update(cx, |shell, cx| {
                         shell.read(&rest, window, cx);
                         let page = Event::Page { address: rest.clone(), back: true, page: Ok(conversation()) };
