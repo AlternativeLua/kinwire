@@ -30,7 +30,6 @@ use gpui_kit::{
 use std::path::Path;
 
 /// The column of a conversation, which text and the place to write share.
-const COLUMN: f32 = 760.0;
 const PANEL: f32 = 420.0;
 /// From how much room on, a session and something beside it fit next to each other.
 pub(super) const ROOM: f32 = 860.0;
@@ -183,7 +182,7 @@ impl Shell {
             match theme::is_glass() {
                 true => {
                     let well = div().flex_1().min_h_0().mx(px(parts::EDGE - 12.0)).mb_3().px(px(12.0)).py_2();
-                    place.child(well.rounded(px(12.0)).bg(theme::well()).child(view.clone()))
+                    place.child(well.rounded(theme::corner(12.0)).bg(theme::well()).child(view.clone()))
                 }
                 false => {
                     let place = place.border_t_1().border_color(theme::line());
@@ -195,7 +194,7 @@ impl Shell {
             let add = parts::text_button("add-output", "Add output to message").icon(IconName::TextQuote);
             let add = add.tooltip("What the last command wrote, or what is marked");
             let add = add.on_click(cx.listener(|this, _, window, cx| this.add_output(window, cx)));
-            let add = div().rounded(px(8.0)).bg(theme::floating()).child(add);
+            let add = div().rounded(theme::corner(8.0)).bg(theme::floating()).child(add);
             shell.relative().child(div().absolute().top_2().right(px(parts::EDGE)).occlude().child(add))
         });
         // The terminal keeps its size while the place for it opens and closes, or its program would draw itself anew.
@@ -257,9 +256,10 @@ impl Shell {
     /// Files from another program can be let go anywhere on the page, and it says so while they are held over it.
     fn takes_files(&self, page: Stateful<Div>, words: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let left = self.left;
-        let card = div().flex().items_center().gap_2().px_5().py_3().rounded(px(12.0)).bg(theme::floating());
+        let card = div().flex().items_center().gap_2().px_5().py_3().rounded(theme::corner(12.0)).bg(theme::floating());
         let card = card.shadow(theme::shadow()).child(parts::icon(IconName::FilePlus)).child(words);
-        let over = div().absolute().inset_3().rounded(px(14.0)).border_1().border_dashed().border_color(theme::muted());
+        let over =
+            div().absolute().inset_3().rounded(theme::corner(14.0)).border_1().border_dashed().border_color(theme::muted());
         let over = over.bg(theme::hover()).flex().items_center().justify_center().child(card);
         let over = over.opacity(0.0).drag_over::<ExternalPaths>(|over, _, _, _| over.opacity(1.0));
         page.relative().child(gpui_kit::deferred(over)).on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
@@ -281,9 +281,13 @@ impl Shell {
                     true => vec![markdown(format!("{}-{n}", talk.thread.id), text).into_any_element()],
                     false => vec![parts::text("words", text.clone()).into_any_element()],
                 };
-                let bubble = div().max_w(px(COLUMN * 0.8)).rounded(px(14.0)).bg(theme::raised()).px_4().py_3();
+                let bubble = div().max_w(theme::column() * 0.8).rounded(theme::corner(14.0)).bg(theme::raised()).px_4().py_3();
                 let pictures = images.iter().map(|path| {
-                    img(path.clone()).max_h(px(220.0)).max_w(px(320.0)).rounded(px(10.0)).object_fit(ObjectFit::Contain)
+                    img(path.clone())
+                        .max_h(px(220.0))
+                        .max_w(px(320.0))
+                        .rounded(theme::corner(10.0))
+                        .object_fit(ObjectFit::Contain)
                 });
                 let pictures = div().flex().flex_wrap().justify_end().gap_2().children(pictures);
                 div()
@@ -340,7 +344,7 @@ impl Shell {
                 });
                 let foot = div().flex().items_center().gap_2().ml(px(-6.0)).pb_2().child(copy);
                 let used = super::api::spent_line("turn-used", spent, &talk.thread.login);
-                foot.children(when.map(|w| parts::muted(w).text_size(px(12.0)))).children(used)
+                foot.children(when.map(|w| parts::muted(w).text_size(theme::letters(12.0)))).children(used)
             }
             Row::Fold { end, open } => {
                 let Some(Item::End { ms, .. }) = items.get(end) else { return div().into_any_element() };
@@ -410,7 +414,7 @@ impl Shell {
             .child(div().flex_none().child(verb(step)))
             .child(parts::told(
                 "what",
-                div().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.5)).child(first),
+                div().min_w_0().truncate().font_family(theme::mono()).text_size(theme::letters(12.5)).child(first),
                 step.what.chars().take(600).collect::<String>(),
             ))
             .when(!step.changes.is_empty(), |row| row.child(count(sum(&step.changes))))
@@ -422,12 +426,13 @@ impl Shell {
                 }))
             });
         let more = (open && has_more).then(|| {
-            let body = div().ml(px(24.0)).my_1().rounded(px(8.0)).bg(theme::raised()).py_2().overflow_hidden();
+            let body = div().ml(px(24.0)).my_1().rounded(theme::corner(8.0)).bg(theme::raised()).py_2().overflow_hidden();
             match step.changes.is_empty() {
                 false => body.children(step.changes.iter().enumerate().map(|(n, c)| div().id(("change", n)).child(hunks(c)))),
                 true => {
                     let all = step.output.lines().count();
-                    let body = body.px_3().font_family(theme::MONO).text_size(px(12.0)).line_height(px(18.0));
+                    let body =
+                        body.px_3().font_family(theme::mono()).text_size(theme::letters(12.0)).line_height(theme::letters(18.0));
                     // The line above shows only its beginning, and cannot be marked.
                     let whole = (step.verb == "Ran" || step.what.contains('\n'))
                         .then(|| div().pb_2().child(div().id("command").child(listing("a.sh", &step.what))));
@@ -456,7 +461,7 @@ impl Shell {
             .py_1()
             .text_color(theme::muted())
             .child(parts::told("sign", parts::lead(small_icon(IconName::Brain)), "What it thought"))
-            .child(words.flex_1().min_w_0().text_size(px(13.0)).line_height(px(20.0)));
+            .child(words.flex_1().min_w_0().text_size(theme::letters(13.0)).line_height(theme::letters(20.0)));
         let row = row.when(long, |row| {
             row.child(parts::chevron("chevron", open)).on_click(cx.listener(move |this, _, window, cx| {
                 if open && parts::is_marked(window, cx) {
@@ -505,7 +510,7 @@ impl Shell {
             let sign = parts::lead(small_icon(IconName::FileText));
             div().flex().items_center().gap_2().min_h(px(26.0)).child(sign).child(name).child(count(c.count()))
         });
-        let card = div().rounded(px(12.0)).bg(theme::raised()).px_4().py_3().child(head).children(files);
+        let card = div().rounded(theme::corner(12.0)).bg(theme::raised()).px_4().py_3().child(head).children(files);
         let rest = changes.len().saturating_sub(MOST);
         div().py_3().child(card.when(rest > 0, |card| card.child(parts::muted(format!("and {rest} more")))))
     }
@@ -606,16 +611,16 @@ impl Shell {
         };
         // Writing is an answer too, and nothing else would say so.
         let foot = |hint: &'static str| {
-            let hint = parts::muted(hint).flex_1().min_w_0().truncate().text_size(px(12.0));
+            let hint = parts::muted(hint).flex_1().min_w_0().truncate().text_size(theme::letters(12.0));
             div().flex().items_center().gap_2().pt_3().pl(px(20.0)).child(hint)
         };
-        let card = div().flex().flex_col().rounded(px(14.0)).bg(theme::raised()).px_4().py_3().mb_2().child(head);
+        let card = div().flex().flex_col().rounded(theme::corner(14.0)).bg(theme::raised()).px_4().py_3().mb_2().child(head);
         let card = match &ask.wants {
             Wants::Leave { always } => {
                 let detail = (!ask.detail.is_empty()).then(|| {
                     // Below the words of the question, and not below its sign.
                     let words = div().id("ask-detail").ml(px(20.0)).mt_2().max_h(px(160.0)).overflow_y_scroll();
-                    let words = words.font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted());
+                    let words = words.font_family(theme::mono()).text_size(theme::letters(12.5)).text_color(theme::muted());
                     words.child(listing(if ask.title == "Run this command?" { "a.sh" } else { "" }, &ask.detail))
                 });
                 let no = parts::text_button("decline", "Decline").icon(IconName::X).tooltip("It goes on without this");
@@ -775,14 +780,14 @@ impl Shell {
                     cx.notify();
                 },
             ));
-            let picture = img(path.clone()).size(px(56.0)).rounded(px(8.0)).object_fit(ObjectFit::Cover);
+            let picture = img(path.clone()).size(px(56.0)).rounded(theme::corner(8.0)).object_fit(ObjectFit::Cover);
             motion::come(div().flex().items_start().child(picture).child(away), ("picture", n), 0)
         });
         let pictures: Vec<_> = pictures.collect();
         let field = div()
             .flex()
             .flex_col()
-            .rounded(px(16.0))
+            .rounded(theme::corner(16.0))
             .bg(theme::raised())
             .border_1()
             .border_color(theme::line())
@@ -815,7 +820,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.take_offer(Some(n), window, cx)))
                 .test_support()
         });
-        let card = div().id("offered").flex().flex_col().p_1().mb_2().rounded(px(12.0)).bg(theme::floating());
+        let card = div().id("offered").flex().flex_col().p_1().mb_2().rounded(theme::corner(12.0)).bg(theme::floating());
         let card = card.max_h(px(264.0)).overflow_y_scroll().track_scroll(&self.chats.offered);
         let card = card.shadow(theme::shadow()).children(rows);
         Some(motion::come(card, "offers", 0).into_any_element())
@@ -861,7 +866,13 @@ impl Shell {
             _ => self.lead_note(),
         };
         let logo = div().flex().justify_center().pb_5().child(Icon::default().path(super::LOGO).size(px(44.0)));
-        let title = div().text_size(px(22.0)).line_height(px(30.0)).font_medium().text_center().pb_6().child(head);
+        let title = div()
+            .text_size(theme::letters(22.0))
+            .line_height(theme::letters(30.0))
+            .font_medium()
+            .text_center()
+            .pb_6()
+            .child(head);
         let middle = column(
             div()
                 .child(motion::come(logo, "logo", 0))
@@ -936,7 +947,7 @@ impl Shell {
 
 /// Everything in the middle column.
 pub(super) fn column(inside: Div) -> Div {
-    let inside = inside.w_full().max_w(px(COLUMN));
+    let inside = inside.w_full().max_w(theme::column());
     div().w_full().flex().justify_center().px(px(parts::EDGE)).child(inside)
 }
 
@@ -999,7 +1010,7 @@ fn answer(id: impl Into<gpui_kit::ElementId>, text: &str, runs: Option<WeakEntit
         let code = block.code();
         let mut key = DefaultHasher::new();
         code.hash(&mut key);
-        let name = block.lang().filter(|l| !l.is_empty()).map(|l| parts::muted(l).text_size(px(11.0)));
+        let name = block.lang().filter(|l| !l.is_empty()).map(|l| parts::muted(l).text_size(theme::letters(11.0)));
         let key = key.finish();
         let command = super::run::command_in(&block.lang().unwrap_or_default(), &code);
         let run = runs.clone().zip(command).map(|(this, command)| {
@@ -1109,9 +1120,9 @@ fn hunks(change: &Change) -> Div {
     let blocks: Vec<Stateful<Div>> = blocks.collect();
     let all: usize = change.hunks.iter().map(|h| h.lines.len()).sum();
     div()
-        .font_family(theme::MONO)
-        .text_size(px(12.0))
-        .line_height(px(18.0))
+        .font_family(theme::mono())
+        .text_size(theme::letters(12.0))
+        .line_height(theme::letters(18.0))
         .children(blocks)
         .when(all > MOST_LINES, |d| d.child(parts::muted(format!("{} more lines", all - MOST_LINES)).px_4()))
 }

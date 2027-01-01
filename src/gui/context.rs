@@ -98,12 +98,20 @@ impl Shell {
         let talk = self.open_talk()?;
         let (mind, window) = (&talk.thread.mind, talk.thread.options.window);
         let login = crate::providers::parse(&talk.thread.login).ok()?;
-        let small = |words: String| parts::muted(words).text_size(px(12.0));
+        let small = |words: String| parts::muted(words).text_size(theme::letters(12.0));
         let line = |id: SharedString, name: String, tokens: u64| {
             let share = parts::figures(small(part_of(tokens, size))).w(px(58.0)).flex().justify_end();
             let figure = parts::figures(div().child(short(tokens)));
             let words = div().flex_1().min_w_0().truncate().child(name);
-            div().id(id).flex().items_center().text_size(px(13.0)).child(words).child(figure).child(share).test_support()
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .text_size(theme::letters(13.0))
+                .child(words)
+                .child(figure)
+                .child(share)
+                .test_support()
         };
         let full = (used as f32 / size.max(1) as f32).clamp(0.01, 1.0);
         let bar = div().h(px(4.0)).w_full().rounded_full().bg(theme::line());
@@ -134,7 +142,7 @@ impl Shell {
             .gap_3()
             .w(px(WIDE))
             .p_3()
-            .rounded(px(12.0))
+            .rounded(theme::corner(12.0))
             .bg(theme::floating())
             .shadow(theme::shadow())
             .child(div().flex().flex_col().gap_2().child(head).child(bar))

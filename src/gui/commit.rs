@@ -227,7 +227,7 @@ impl Shell {
                     1 => "1 file".to_string(),
                     all => format!("{chosen} of {all} files"),
                 })
-                .text_size(px(12.0))
+                .text_size(theme::letters(12.0))
                 .pt_4()
                 .pb_1(),
             )

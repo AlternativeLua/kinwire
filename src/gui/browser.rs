@@ -324,7 +324,8 @@ impl Render for Screen {
             button.on_click(cx.listener(move |this, _, _, cx| this.go(to.into(), cx)))
         };
         let sign = if self.loads { parts::mark(parts::Mark::Works) } else { div().child(small_icon(IconName::Globe)) };
-        let field = div().flex().flex_1().min_w_0().items_center().h(px(28.0)).pl_2().rounded(px(8.0)).bg(theme::raised());
+        let field =
+            div().flex().flex_1().min_w_0().items_center().h(px(28.0)).pl_2().rounded(theme::corner(8.0)).bg(theme::raised());
         let field = field.child(parts::lead(sign));
         let field = field.child(Input::new(&self.line).id("web-address").aria_label("Address").small().appearance(false));
         let address = self.address.clone();
@@ -366,7 +367,7 @@ impl Render for Screen {
             div().absolute().inset_0().flex().child(parts::empty(IconName::Globe, words.to_string(), None))
         });
         let wrong = (there && !self.problem.is_empty()).then(|| {
-            let card = div().px_3().py_2().rounded(px(10.0)).bg(theme::floating()).shadow(theme::shadow());
+            let card = div().px_3().py_2().rounded(theme::corner(10.0)).bg(theme::floating()).shadow(theme::shadow());
             div().absolute().top_2().left_2().right_2().flex().justify_center().child(card.child(self.problem.clone()))
         });
         let (this, heard) = (cx.entity(), cx.entity());

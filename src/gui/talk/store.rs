@@ -101,6 +101,24 @@ impl Store {
         self.write("rooms.json", rooms)
     }
 
+    pub fn presets(&self) -> Vec<crate::gui::presets::Preset> {
+        fs::read(self.0.join("presets.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn set_presets(&self, all: &[crate::gui::presets::Preset]) -> Result<()> {
+        self.write("presets.json", &all)
+    }
+
+    pub fn servers(&self) -> Vec<crate::servers::Server> {
+        let all: Vec<_> =
+            fs::read(self.0.join("servers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        all.into_iter().filter(|s: &crate::servers::Server| s.check().is_ok()).collect()
+    }
+
+    pub fn set_servers(&self, all: &[crate::servers::Server]) -> Result<()> {
+        self.write("servers.json", &all)
+    }
+
     pub fn automations(&self) -> Vec<crate::gui::plan::Automation> {
         fs::read(self.0.join("automations.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }

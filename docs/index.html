@@ -75,6 +75,11 @@
 <h2>Show only the rooms you need</h2>
 <p>With several projects, press <kbd>f</kbd> or click “All rooms” at the top right, and tick the rooms you want to see. Every page then shows only those, also the next time you open Kinwire.</p>
 
+<h2>Work with several computers as one</h2>
+<p>In the window, open the settings at Clusters. A cluster has several of your own computers under one name, and work for it goes to the one with the least to do. “Add computers” makes one code for all of them. In a terminal: <code>kinwire cluster set home desk rack</code> and <code>kinwire cluster invite home --count 3</code>.</p>
+<p>A computer only takes work once that is on in its settings, or when it joined with <code>--take-work</code>, and only while its Kinwire window is open.</p>
+<p>On the same page you find one model on several computers, with <a href="https://github.com/exo-explore/exo">exo</a>, and servers with Kubernetes or Slurm. A session may use servers once you add them to it with “Add agent”.</p>
+
 <h2>See what is used</h2>
 <p>The Usage page shows the tokens of every open session on your own computers: how full its context is, and what it has read and written.</p>
 <p>In the window, press the percentage below a message to see what fills the context of that session. How large it may grow is in the menu of the model, for Claude Code and Codex.</p>
@@ -93,6 +98,7 @@
 <tr><td><span class="icon" aria-hidden="true">◉</span>Ollama</td><td><code>ollama/qwen3:8b</code></td><td>Local models</td></tr>
 <tr><td><span class="icon" aria-hidden="true">≡</span>LM Studio</td><td><code>lmstudio/openai/gpt-oss-20b</code></td><td>Local models</td></tr>
 <tr><td><span class="icon" aria-hidden="true">λ</span>llama.cpp</td><td><code>llamacpp</code></td><td>Local models</td></tr>
+<tr><td><span class="icon" aria-hidden="true">⊞</span>exo</td><td><code>exo</code></td><td>One model on several computers</td></tr>
 </tbody>
 </table></div>
 <p>The icon stands before every agent in the overview, so you see what each one runs in. <code>kinwire connect</code> lists what there is on this computer. To use another one just once, write it behind <code>--with</code>:</p>

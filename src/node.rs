@@ -47,6 +47,8 @@ pub(crate) struct Inner {
     pub sessions: Mutex<Vec<Session>>,
     pub links: Mutex<HashMap<EndpointId, Arc<Link>>>,
     pub invites: Mutex<Vec<Invite>>,
+    /// The cluster that computers join which use this invite.
+    pub joins: Mutex<Vec<([u8; 16], String)>>,
     pub pairing: Mutex<Vec<Connection>>,
     /// The computer that used an invite from here last, and when.
     pub last_paired: Mutex<Option<(String, i64)>>,
@@ -241,6 +243,9 @@ pub struct Who {
     /// Computers of the user that have an agent to answer for them, and which one.
     #[serde(default)]
     pub contacts: Vec<(String, String)>,
+    /// Computers of the user that are given work under one name.
+    #[serde(default)]
+    pub clusters: Vec<crate::clusters::Cluster>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +368,8 @@ pub struct Overview {
     /// The other computers of this person, and whether they take work.
     #[serde(default)]
     pub helpers: Vec<Helper>,
+    #[serde(default)]
+    pub clusters: Vec<crate::clusters::Cluster>,
     /// The coding agents on this computer that take tasks. Empty from a background program that cannot do that yet.
     #[serde(default)]
     pub has: Vec<String>,
@@ -477,6 +484,7 @@ impl Node {
             sessions: Mutex::default(),
             links: Mutex::default(),
             invites: Mutex::default(),
+            joins: Mutex::default(),
             pairing: Mutex::default(),
             last_paired: Mutex::default(),
             rates: Mutex::default(),
@@ -1043,6 +1051,7 @@ impl Node {
             helpers: self.helpers()?.into_iter().filter(|h| !matches!(h.helps.as_str(), "" | "off")).collect(),
             has: self.lent(),
             contacts: self.contacts()?,
+            clusters: self.clusters()?,
             jobs: self.jobs()?.into_iter().filter(|j| j.session == id).take(20).collect(),
         })
     }
@@ -2167,6 +2176,7 @@ impl Node {
             runs: self.runs()?,
             jobs: self.jobs()?,
             helpers: self.helpers()?,
+            clusters: self.clusters()?,
             has: self.has(),
             waiting: self.kept_waiting()?,
             speaks: crate::wire::SPEAKS,

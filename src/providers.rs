@@ -37,7 +37,7 @@ pub struct Provider {
     pub kind: Kind,
 }
 
-pub static ALL: [Provider; 7] = [
+pub static ALL: [Provider; 8] = [
     Provider {
         id: "claude",
         name: "Claude Code",
@@ -93,6 +93,15 @@ pub static ALL: [Provider; 7] = [
         program: "claude",
         site: "https://github.com/ggml-org/llama.cpp",
         kind: Kind::Local { address: "http://127.0.0.1:9931", start: "llama-server -m <model.gguf>" },
+    },
+    // Runs one model on several computers together, each with a part of it.
+    Provider {
+        id: "exo",
+        name: "exo",
+        icon: "⊞",
+        program: "claude",
+        site: "https://github.com/exo-explore/exo",
+        kind: Kind::Local { address: "http://127.0.0.1:52415", start: "uv run exo" },
     },
 ];
 
@@ -197,6 +206,10 @@ impl Provider {
 
     /// The models it has, or an error when it does not answer.
     pub fn models(&self) -> Result<Vec<String>> {
+        // It lists everything one could download, and answers only for what it has started.
+        if self.id == "exo" {
+            return Ok(started_in(&self.ask("/state/instances", None, 2)?));
+        }
         models_in(&self.ask("/v1/models", None, 2)?)
     }
 
@@ -250,6 +263,37 @@ fn models_in(answer: &[u8]) -> Result<Vec<String>> {
     let list = answer.get("data").and_then(|d| d.as_array()).into_iter().flatten();
     let names = list.filter_map(|m| m.get("id")?.as_str()).filter(|n| is_model(n) && !n.contains("embed"));
     Ok(names.map(String::from).collect())
+}
+
+/// The models that exo runs now. Each stands in the parts that its computers have of it, at a depth that differs by how it is split.
+fn started_in(answer: &[u8]) -> Vec<String> {
+    fn look(value: &serde_json::Value, found: &mut std::collections::BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(all) => {
+                found.extend(all.get("modelId").and_then(|m| m.as_str()).filter(|m| is_model(m)).map(String::from));
+                all.values().for_each(|v| look(v, found));
+            }
+            serde_json::Value::Array(all) => all.iter().for_each(|v| look(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = std::collections::BTreeSet::new();
+    look(&serde_json::from_slice(answer).unwrap_or_default(), &mut found);
+    found.into_iter().collect()
+}
+
+/// How many computers exo runs on, and their memory together.
+fn pooled(answer: &[u8]) -> Option<(usize, u64)> {
+    let answer: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    let all = answer.as_object()?;
+    Some((all.len(), all.values().filter_map(|n| n["ramTotal"]["inBytes"].as_u64()).sum()))
+}
+
+/// The computers that exo has joined, with their memory and the models it runs, or an error when it does not answer here.
+pub fn pool() -> Result<((usize, u64), Vec<String>)> {
+    let exo = find("exo").context("exo is not known")?;
+    let nodes = pooled(&exo.ask("/state/nodeMemory", None, 2)?).context("exo gave an answer that makes no sense")?;
+    Ok((nodes, exo.models()?))
 }
 
 fn is_model(name: &str) -> bool {
@@ -439,6 +483,21 @@ pub fn started_by() -> Option<(&'static Provider, i32)> {
 mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn what_exo_runs_is_found_however_it_is_split() {
+        let part = |model: &str| serde_json::json!({ "shardAssignments": { "modelId": model, "nodeToRunner": { "a": "r" } } });
+        let all = serde_json::json!({
+            "i-1": { "MlxRingInstance": part("mlx-community/Big-4bit") },
+            "i-2": { "MlxJacclInstance": part("mlx-community/Big-4bit") },
+            "i-3": { "MlxRingInstance": part("--evil name") },
+        });
+        assert_eq!(started_in(all.to_string().as_bytes()), ["mlx-community/Big-4bit"]);
+        assert!(started_in(b"{}").is_empty() && started_in(b"nonsense").is_empty());
+        let memory = |n: u64| serde_json::json!({ "ramTotal": { "inBytes": n }, "ramAvailable": { "inBytes": 1 } });
+        let nodes = serde_json::json!({ "a": memory(100), "b": memory(28), "c": {} });
+        assert_eq!(pooled(nodes.to_string().as_bytes()), Some((3, 128)));
+    }
 
     #[test]
     fn a_login_has_one_way_to_be_stored() {

@@ -184,6 +184,7 @@ pub fn sample() -> Overview {
             has: vec!["claude".into(), "codex".into()],
             contact: "codex".into(),
         }],
+        clusters: vec![crate::clusters::Cluster { name: "home".into(), computers: vec!["desk".into()] }],
         has: vec!["claude".into(), "codex".into(), "grok".into()],
         waiting: vec![],
         speaks: crate::wire::SPEAKS,
@@ -566,6 +567,12 @@ impl Preview {
         };
         chats.pulls.insert(game.clone(), pull.into());
         chats.tools = crate::gui::tools::Tools::sample();
+        chats.clusters = crate::gui::clusters::Found::sample();
+        use crate::servers::{Kind, Server};
+        chats.servers = vec![
+            Server { name: "lab".into(), kind: Kind::Kubernetes { context: "admin@lab".into(), namespace: "games".into() } },
+            Server { name: "hpc".into(), kind: Kind::Slurm { host: "ann@login.example.org".into(), partition: "gpu".into() } },
+        ];
         chats.github = Some(crate::gui::github::Signed::Out);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),

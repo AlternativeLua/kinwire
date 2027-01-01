@@ -219,7 +219,7 @@ pub fn drags_window(strip: Div) -> Div {
 pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> impl IntoElement {
     // What can be pressed keeps the press, or the window would move with it.
     let actions = div().flex().flex_none().items_center().gap_1().occlude().children(actions);
-    let title = div().flex_1().min_w_0().truncate().text_size(px(15.0)).font_medium().child(title);
+    let title = div().flex_1().min_w_0().truncate().text_size(theme::letters(15.0)).font_medium().child(title);
     let strip = drags_window(div())
         .flex()
         .flex_none()
@@ -292,10 +292,10 @@ pub fn row(id: impl Into<ElementId>, chosen: bool) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .gap_2()
-        .min_h(px(34.0))
+        .min_h(theme::high(34.0))
         .mx(px(-8.0))
         .px_2()
-        .rounded(px(8.0))
+        .rounded(theme::corner(8.0))
         .when(chosen, |row| row.bg(theme::selected()))
         .when(!chosen, |row| row.hover(|row| row.bg(theme::hover())))
         .active(|row| row.bg(theme::selected()))
@@ -307,7 +307,7 @@ pub fn section(text: impl Into<SharedString>) -> Div {
 }
 
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    div().flex().flex_none().items_center().min_h(px(34.0)).font_medium().child(text.into())
+    div().flex().flex_none().items_center().min_h(theme::high(34.0)).font_medium().child(text.into())
 }
 
 /// A button whose words are its children.
@@ -460,7 +460,7 @@ pub fn side_row(
 ) -> Stateful<Div> {
     row(id, chosen)
         .mx_0()
-        .min_h(px(30.0))
+        .min_h(theme::high(30.0))
         .child(lead)
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .on_click(press)

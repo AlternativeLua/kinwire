@@ -296,7 +296,10 @@ impl Shell {
         let head = |text: &'static str, about: &'static str| {
             let words = div().flex().flex_col().pt_2().pb_1();
             let words = words.child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(text));
-            (format!("{text} {about}"), words.child(parts::muted(about).text_size(px(12.0))).into_any_element())
+            (
+                format!("{text} {about}"),
+                words.child(parts::muted(about).text_size(super::theme::letters(12.0))).into_any_element(),
+            )
         };
         let add = |id: &'static str, label: &'static str, icon| parts::text_button(id, label).icon(icon);
         let line = |button: gpui_kit::component::button::Button| {
@@ -448,7 +451,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn wrong(problem: &str) -> Option<Div> {
+    pub(super) fn wrong(problem: &str) -> Option<Div> {
         (!problem.is_empty()).then(|| {
             let line = div().flex().items_start().gap_2().pt_3().child(div().pt(px(4.0)).child(parts::mark(Mark::Bad)));
             line.child(div().flex_1().min_w_0().child(problem.to_string()))
@@ -456,7 +459,7 @@ impl Shell {
     }
 
     pub(super) fn server_dialog(&self, new: &NewServer, cx: &mut Context<Self>) -> Div {
-        let label = |text: &'static str| parts::muted(text).text_size(px(12.0)).pt_4().pb_1();
+        let label = |text: &'static str| parts::muted(text).text_size(super::theme::letters(12.0)).pt_4().pb_1();
         let about = format!(
             "{} can use it in every project. A command runs on this computer with your rights.",
             self.tools_login().name()

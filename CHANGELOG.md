@@ -19,6 +19,11 @@
 - A browser beside each session, for the agent and for you, with Cmd+B (Ctrl+B on Linux). Claude Code, Codex and Grok Build can open pages in it, read them, click, type, take pictures and look at the console, for example to try what they build. You see all of it live and can use the same page. It is apart from your own browser, has no sign-ins but those you make in it, and can be turned off or emptied in the settings. It needs Chrome, Chromium, Edge or Brave on the computer.
 - See how full the battery of each of your laptops is, whether it charges, and how long it lasts: in the overview, in the sidebar and in the view of a computer.
 - See the use of your computers over the last ten minutes as graphs: processor, graphics and memory. A button on the card “Computers” and in the view of a computer turns them on and off, and pointing at one tells what it was at that moment.
+- Keep who works on something as a preset: agents, computers, servers and the role of each. “Presets” below the message sets them for the next session, or for the open one.
+- Clusters of your computers: several under one name, where work goes to the one with the least to do. One code adds up to 20 computers at once, and `kinwire cluster` does the same in a terminal.
+- Use one large model on several computers with exo, which shares it among their memory. What exo runs can be chosen like any other local model.
+- Add Kubernetes and Slurm to a session, and its agent can run jobs there. The settings show how many nodes are ready and which of your jobs run or wait. Agents use `kubectl` and `ssh` as you do, and ask as for any other command.
+- Make the window yours, in the settings under Appearance: an accent colour, a black background, the size and font of text and of code, corners, the room between lines, the width of conversations and movement. Under Window, choose what opens first, whether Enter sends, and what the sidebar shows. One button brings the usual look back.
 - Automations begin a session by themselves: on chosen days at a time, every few minutes or hours, once, when a project has new commits, or when an issue is assigned to you on GitHub. Each has its own project, agent and limits, and can work in a worktree or wait until a laptop is plugged in. They run while the window is open, and what was missed runs once when it opens again.
 
 ### Fixes

@@ -174,7 +174,7 @@ fn pane(state: &Entity<State>, menu: PopupMenu, cx: &mut App) -> AnyElement {
         .max_h(px(380.0))
         .overflow_y_scroll()
         .p_1()
-        .rounded(px(12.0))
+        .rounded(theme::corner(12.0))
         .bg(theme::floating())
         .shadow(theme::shadow())
         .children(lines)

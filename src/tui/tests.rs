@@ -95,6 +95,7 @@ fn full() -> Overview {
         runs: vec![],
         jobs: vec![],
         helpers: vec![],
+        clusters: vec![],
         has: vec![],
         waiting: vec![],
         speaks: 8,

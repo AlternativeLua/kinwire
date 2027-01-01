@@ -34,7 +34,7 @@ enum Open {
 fn line(id: impl Into<SharedString>, open: Open, sign: impl IntoElement, name: impl Into<SharedString>) -> Stateful<Div> {
     parts::row(id.into(), open == Open::Here)
         .mx_0()
-        .min_h(px(30.0))
+        .min_h(theme::high(30.0))
         .when(open == Open::Beside, |row| row.bg(theme::hover()))
         .child(parts::lead(sign))
         .child(div().flex_1().min_w_0().truncate().child(name.into()))
@@ -47,7 +47,7 @@ fn unread() -> Div {
 }
 
 fn far(text: impl Into<SharedString>) -> Div {
-    parts::figures(parts::muted(text).flex_none().text_size(px(12.0)))
+    parts::figures(parts::muted(text).flex_none().text_size(theme::letters(12.0)))
 }
 
 impl Shell {
@@ -232,7 +232,7 @@ impl Shell {
         let head = parts::row(group.clone(), false)
             .group(group.clone())
             .mx_0()
-            .min_h(px(30.0))
+            .min_h(theme::high(30.0))
             .child(parts::lead(parts::chevron("sign", open)))
             .child(div().flex_1().min_w_0().truncate().font_medium().child(env.name.clone()))
             .children(
@@ -297,7 +297,7 @@ impl Shell {
                 lines.push(come(format!("settled-{}", talk.thread.id), 0, true, self.talk_line(talk, cx)));
             }
         }
-        if let Some(folder) = env.folder.clone() {
+        if let Some(folder) = env.folder.clone().filter(|_| self.look.side_earlier) {
             let clock = super::layers::small_icon(IconName::Clock);
             let row = line(format!("earlier-{}", env.name), Open::No, clock, "Earlier sessions")
                 .text_color(theme::muted())
@@ -322,7 +322,7 @@ impl Shell {
         let open = !self.chats.folded.contains("favourites");
         let head = parts::row("favourites", false)
             .mx_0()
-            .min_h(px(30.0))
+            .min_h(theme::high(30.0))
             .child(parts::lead(parts::chevron("sign", open)))
             .child(div().flex_1().min_w_0().truncate().font_medium().child("Favourites"))
             .on_click(cx.listener(|this, _, _, cx| this.fold("favourites", cx)))
@@ -392,7 +392,7 @@ impl Shell {
                 .justify_center()
                 .gap_2()
                 .h(px(32.0))
-                .rounded(px(8.0))
+                .rounded(theme::corner(8.0))
                 .hover(|sign| sign.bg(theme::hover()))
                 .child(parts::icon(icon))
                 .aria_label(name)
@@ -402,7 +402,7 @@ impl Shell {
         });
         // One ground for all of them, which goes to the one that is open.
         let wide = (parts::SIDEBAR - 2.0 * SIDE_EDGE) / 3.0;
-        let ground = div().absolute().top(px(8.0)).h(px(32.0)).w(px(wide)).rounded(px(8.0)).bg(theme::selected());
+        let ground = div().absolute().top(px(8.0)).h(px(32.0)).w(px(wide)).rounded(theme::corner(8.0)).bg(theme::selected());
         let to = at.unwrap_or_default() as f32;
         let ground = motion::follow(ground, "page-ground", to, None, move |g, at| g.left(px(SIDE_EDGE + at * wide)));
         let ground = div().absolute().inset_0().child(ground);
@@ -425,7 +425,15 @@ impl Shell {
                     .pr(px(SIDE_EDGE))
                     .child(div().occlude().child(self.bell(cx))),
             )
-            .child(div().flex_none().px(px(SIDE_EDGE)).child(find).child(new).child(plans).children(self.callers(cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(SIDE_EDGE))
+                    .child(find)
+                    .child(new)
+                    .children(self.look.side_plans.then_some(plans))
+                    .children(self.callers(cx)),
+            )
             .child(
                 div()
                     .id("sessions")

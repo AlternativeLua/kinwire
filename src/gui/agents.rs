@@ -195,7 +195,9 @@ impl Shell {
                 _ => about.to_string(),
             };
             let words = div().flex().flex_col().flex_1().min_w_0().child(login.name());
-            let words = words.child(parts::muted(about.clone()).text_size(px(12.0)).line_height(px(17.0)));
+            let words = words.child(
+                parts::muted(about.clone()).text_size(super::theme::letters(12.0)).line_height(super::theme::letters(17.0)),
+            );
             let site = provider.site;
             let get = || {
                 let button = parts::text_button(id("get"), "Get it").icon(IconName::ExternalLink);

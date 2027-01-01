@@ -7,10 +7,12 @@
 mod agents;
 mod answers;
 mod api;
+mod appearance;
 mod automations;
 mod browser;
 mod chat;
 mod chat_view;
+mod clusters;
 mod code;
 mod commands;
 mod commit;
@@ -34,6 +36,7 @@ mod panes;
 mod parts;
 mod picker;
 mod plan;
+mod presets;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
@@ -124,6 +127,9 @@ icon_assets!(
         MessageCircle,
         Gauge,
         Layers,
+        Bookmark,
+        Boxes,
+        Server,
         ChartLine,
         SquarePen,
         ListFilter,
@@ -325,6 +331,9 @@ enum Front {
     Server(tools::NewServer),
     Plugin(tools::NewPlugin),
     Drop(tools::Gone),
+    Cluster(clusters::Editing),
+    ClusterCode(clusters::Inviting),
+    Servers(clusters::Adding),
     /// Whether the browser forgets everything.
     ClearWeb,
     /// An automation that is made or changed.
@@ -601,7 +610,7 @@ impl Shell {
             cx.notify();
         }));
         let strip = div().flex().flex_none().items_center().gap_2().mx(px(parts::EDGE)).my_3().px_3().py_2();
-        let strip = strip.rounded(px(8.0)).bg(theme::raised()).child(parts::mark(Mark::Waits));
+        let strip = strip.rounded(theme::corner(8.0)).bg(theme::raised()).child(parts::mark(Mark::Waits));
         Some(strip.child(div().flex_1().min_w_0().child(words)).children(add).child(away).into_any_element())
     }
 
@@ -945,13 +954,28 @@ impl Shell {
         }
     }
 
+    /// What the person wants to see first.
+    fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.look.first {
+            theme::First::New => self.new_session(window, cx),
+            theme::First::Overview => self.go(Tab::Overview, window, cx),
+            // That is where it begins anyway.
+            theme::First::Last => {}
+        }
+    }
+
     fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.look = look;
         // For sessions that start from now on.
         self.chats.engine.remote = look.remote;
         self.chats.web.set_on(look.browser);
         look.show(cx);
-        self.on_each_side(Self::draw_again);
+        self.on_each_side(|this| {
+            if let Some(area) = this.chats.composer.as_ref().map(|c| c.area.clone()) {
+                area.update(cx, |area, cx| area.set_submit_on_enter(look.enter, cx));
+            }
+            this.draw_again();
+        });
         if let Some(Err(error)) = self.link.as_ref().map(|l| look.save(&l.home)) {
             self.brain.toast = Some((false, format!("Not kept: {error:#}"), Instant::now()));
         }
@@ -1119,6 +1143,9 @@ impl Shell {
             Some(Front::Plugin(new)) => new.state(),
             Some(Front::Drop(gone)) => format!("remove {}?", gone.name()),
             Some(Front::ClearWeb) => "forget the browser?".into(),
+            Some(Front::Cluster(_)) => "cluster?".into(),
+            Some(Front::ClusterCode(inviting)) => inviting.state(),
+            Some(Front::Servers(adding)) => adding.state(),
             Some(Front::Plan(editing)) => editing.state(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
@@ -1285,7 +1312,7 @@ impl Shell {
                 .my_3()
                 .px_3()
                 .py_2()
-                .rounded(px(8.0))
+                .rounded(theme::corner(8.0))
                 .bg(theme::raised())
                 .child(parts::mark(Mark::Bad))
                 .child(div().flex_1().min_w_0().child(words))
@@ -1309,7 +1336,7 @@ impl Shell {
             .max_w(px(520.0))
             .px_3()
             .py_2()
-            .rounded(px(10.0))
+            .rounded(theme::corner(10.0))
             .bg(theme::floating())
             .shadow(theme::shadow())
             .child(parts::mark(sign))
@@ -1401,10 +1428,10 @@ impl Render for Shell {
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
-            .font_family(theme::TEXT)
+            .font_family(theme::face())
             .font_features(theme::plain_letters())
-            .text_size(px(14.0))
-            .line_height(px(20.0))
+            .text_size(theme::letters(14.0))
+            .line_height(theme::letters(20.0))
             .child(motion::follow(
                 div()
                     .relative()
@@ -1628,6 +1655,7 @@ fn show(
                 shell.hear_web(told, window, cx);
                 window.focus(&shell.focus, cx);
                 shell.begin_here(window, cx);
+                shell.open_first(window, cx);
                 shell
             });
             let (closing, turned) = (shell.downgrade(), shell.downgrade());
@@ -1669,7 +1697,7 @@ mod tests {
     /// Every agent has its logo, except for the one that has none.
     #[test]
     fn logos_are_there_and_can_be_drawn() {
-        for provider in crate::providers::ALL.iter().filter(|p| p.id != "llamacpp") {
+        for provider in crate::providers::ALL.iter().filter(|p| !matches!(p.id, "llamacpp" | "exo")) {
             let logo = super::brand(&format!("brands/{}", provider.id)).unwrap_or_else(|| panic!("{} has no logo", provider.id));
             assert!(usvg::Tree::from_data(logo, &usvg::Options::default()).is_ok(), "{}", provider.id);
         }

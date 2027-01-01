@@ -171,10 +171,10 @@ impl Shell {
                 });
             },
         );
-        let small = |words: String| parts::muted(words).text_size(px(12.0));
+        let small = |words: String| parts::muted(words).text_size(theme::letters(12.0));
         let head = div().flex().items_center().justify_between().gap_2().child(small(label.into()).flex_none());
-        let head = head.child(parts::figures(div().min_w_0().truncate().text_size(px(12.0)).child(said.clone())));
-        let time = |words: String| parts::muted(words).text_size(px(11.0));
+        let head = head.child(parts::figures(div().min_w_0().truncate().text_size(theme::letters(12.0)).child(said.clone())));
+        let time = |words: String| parts::muted(words).text_size(theme::letters(11.0));
         let feet = div().flex().justify_between().child(time(format!("{} min ago", long / MINUTE))).child(time("Now".into()));
         div()
             .id(SharedString::from(format!("graph-{id}")))

@@ -39,9 +39,9 @@ fn meter(id: SharedString, name: &'static str, part: f32, value: String, about: 
         .flex()
         .items_center()
         .gap_2()
-        .child(parts::muted(name).text_size(px(12.0)))
+        .child(parts::muted(name).text_size(theme::letters(12.0)))
         .child(bar)
-        .child(parts::figures(parts::muted(value).text_size(px(12.0))))
+        .child(parts::figures(parts::muted(value).text_size(theme::letters(12.0))))
         .tipped(about)
         .test_support()
         .into_any_element()
@@ -117,7 +117,7 @@ impl Shell {
         };
         let color = low.map_or(theme::muted(), theme::sign);
         let sign = Icon::new(icon).size(px(16.0)).text_color(color);
-        let words = parts::figures(parts::muted(format!("{}%", b.percent)).text_size(px(12.0)));
+        let words = parts::figures(parts::muted(format!("{}%", b.percent)).text_size(theme::letters(12.0)));
         let line = div().flex().flex_none().items_center().gap_1().child(sign).child(words);
         Some(parts::told(SharedString::from(format!("battery-{name}")), line, b.words()).test_support().into_any_element())
     }
@@ -159,7 +159,7 @@ impl Shell {
     pub(super) fn machine_line(&self, name: &str, cx: &mut Context<Self>) -> Option<Div> {
         let place = div().flex().flex_col().gap_1().pl(px(24.0)).pb_2();
         let Some(m) = self.machine(name) else {
-            return self.not_measured(name).map(|why| place.child(parts::muted(why).text_size(px(12.0))));
+            return self.not_measured(name).map(|why| place.child(parts::muted(why).text_size(theme::letters(12.0))));
         };
         let id = |what: &str| SharedString::from(format!("{what}-{name}"));
         let disk = m.disk.saturating_sub(m.disk_free);
@@ -179,7 +179,7 @@ impl Shell {
         );
         let specs = [m.specs(), m.system.clone(), format!("on for {}", lasted(m.up_seconds))];
         let specs = specs.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
-        let place = place.child(parts::muted(specs).text_size(px(12.0)));
+        let place = place.child(parts::muted(specs).text_size(theme::letters(12.0)));
         if self.look.graphs {
             let graphs = self.graphs("card", name, m, cx);
             return Some(place.child(graphs.py_1()).child(div().flex().child(disk)));

@@ -15,8 +15,6 @@ use gpui_kit::{
 };
 use std::ops::Range;
 
-const FONT: f32 = 13.0;
-const HIGH: f32 = 18.0;
 /// A gap this wide splits a row into parts that are shaped alone, so that rows full of spaces cost little.
 const GAP: usize = 12;
 
@@ -121,12 +119,12 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn new(window: &Window) -> Self {
-        let mut font = font(theme::MONO);
+        let mut font = font(theme::mono());
         // Joined characters would leave their cells.
         font.features = FontFeatures::disable_ligatures();
         let text = window.text_system();
-        let wide = text.advance(text.resolve_font(&font), px(FONT), 'm').map_or(px(8.0), |s| s.width);
-        Self { font, cell: size(wide, px(HIGH)) }
+        let wide = text.advance(text.resolve_font(&font), theme::code_size(13.0), 'm').map_or(px(8.0), |s| s.width);
+        Self { font, cell: size(wide, theme::code_size(18.0).round()) }
     }
 }
 
@@ -221,7 +219,7 @@ impl Screen {
             }
             for (column, wide, text, runs) in &row.text {
                 let text = text.clone().into();
-                let shaped = window.text_system().shape_line(text, px(FONT), runs, Some(cell.width * *wide as f32));
+                let shaped = window.text_system().shape_line(text, theme::code_size(13.0), runs, Some(cell.width * *wide as f32));
                 put(&shaped, area(line, *column..*column).origin, window, cx);
             }
         }
@@ -238,7 +236,7 @@ impl Screen {
             _ => {
                 window.paint_quad(fill(at, theme::text()));
                 let runs = [run(cursor.text.len(), &metrics.font, theme::bg())];
-                let shaped = window.text_system().shape_line(cursor.text.clone().into(), px(FONT), &runs, None);
+                let shaped = window.text_system().shape_line(cursor.text.clone().into(), theme::code_size(13.0), &runs, None);
                 put(&shaped, at.origin, window, cx);
             }
         }
@@ -246,15 +244,15 @@ impl Screen {
 }
 
 fn put(line: &ShapedLine, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let _ = line.paint(at, px(HIGH), TextAlign::Left, None, window, cx);
+    let _ = line.paint(at, theme::code_size(18.0).round(), TextAlign::Left, None, window, cx);
 }
 
 /// Text that an input method has not finished, over the cursor.
 pub fn composing(text: &str, at: Point<Pixels>, metrics: &Metrics, window: &mut Window, cx: &mut App) {
     let mut run = run(text.len(), &metrics.font, theme::text());
     run.underline = Some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false });
-    let line = window.text_system().shape_line(text.replace('\n', " ").into(), px(FONT), &[run], None);
-    window.paint_quad(fill(Bounds::new(at, size(line.width, px(HIGH))), theme::raised()));
+    let line = window.text_system().shape_line(text.replace('\n', " ").into(), theme::code_size(13.0), &[run], None);
+    window.paint_quad(fill(Bounds::new(at, size(line.width, theme::code_size(18.0).round())), theme::raised()));
     put(&line, at, window, cx);
 }
 

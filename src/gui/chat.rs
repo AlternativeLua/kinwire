@@ -280,6 +280,11 @@ pub struct Chats {
     /// Who is signed in to GitHub, once that was asked.
     pub github: Option<super::github::Signed>,
     pub plans: super::automations::Plans,
+    /// Teams that were kept under a name.
+    pub presets: Vec<super::presets::Preset>,
+    /// Kubernetes and Slurm, and how those and exo stood when somebody looked last.
+    pub servers: Vec<crate::servers::Server>,
+    pub clusters: super::clusters::Found,
     /// The browser, those pages of it that are drawn here, and for which sessions it is open.
     pub web: super::web::Web,
     pub screens: HashMap<String, (Entity<super::browser::Screen>, Subscription)>,
@@ -324,7 +329,11 @@ impl Chats {
         let draft = Draft { folder: last.folder, options, worktree: last.worktree, ..Draft::default() };
         let talks = store.all().into_iter().map(Talk::kept).collect();
         let (rooms, plans) = (store.rooms(), super::automations::Plans::new(store.automations()));
+        let (presets, servers) = (store.presets(), store.servers());
         Self {
+            presets,
+            servers,
+            clusters: Default::default(),
             engine,
             store,
             talks,
@@ -922,7 +931,7 @@ impl Shell {
         self.chats.suggest = None;
         if self.chats.composer.as_ref().is_none_or(|c| c.of != of) {
             let area = cx.new(|cx| {
-                let area = TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true);
+                let area = TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(super::theme::look().enter);
                 area.placeholder(hint).default_value(text)
             });
             let whose = of.clone();
@@ -942,7 +951,10 @@ impl Shell {
                 InputEvent::Focus if this.chats.composer.as_ref().is_some_and(|c| c.of != whose) => {
                     this.go_to_side(!this.left, window, cx);
                 }
-                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                // With Cmd, or Ctrl elsewhere, it always sends.
+                InputEvent::PressEnter { secondary, shift } if *secondary || super::theme::look().enter && !shift => {
+                    this.send(window, cx)
+                }
                 InputEvent::Blur => this.save(&whose),
                 _ => {}
             });

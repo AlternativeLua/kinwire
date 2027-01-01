@@ -37,7 +37,7 @@ pub(super) fn computer_state(p: &PeerStatus) -> (Mark, String) {
 }
 
 fn card() -> Div {
-    div().flex().flex_none().flex_col().rounded(px(14.0)).bg(theme::raised()).px_5().py_4()
+    div().flex().flex_none().flex_col().rounded(theme::corner(14.0)).bg(theme::raised()).px_5().py_4()
 }
 
 /// The top of a card: its icon, its name, and what there is to do with it.
@@ -48,7 +48,7 @@ fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, 
         .gap_2()
         .min_h(px(30.0))
         .child(parts::lead(parts::icon(icon)))
-        .child(div().flex_none().text_size(px(15.0)).font_medium().child(name.into()))
+        .child(div().flex_none().text_size(theme::letters(15.0)).font_medium().child(name.into()))
         .child(about)
         .child(div().flex_1())
         // The words of its buttons end where the lines below them do, and not their grounds.

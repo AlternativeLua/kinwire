@@ -123,12 +123,12 @@ impl Shell {
         };
         // That it is new, one sees by reading it.
         let state = view::letter_state(l).filter(|_| mine);
-        let foot = div().flex().items_center().gap_2().pt_1().text_size(px(12.0));
+        let foot = div().flex().items_center().gap_2().pt_1().text_size(theme::letters(12.0));
         let foot = foot.child(parts::muted(time)).children(state.map(|(sign, words)| parts::state(sign.into(), words)));
         let note = Some(l.note.clone()).filter(|n| !n.is_empty() && held_until(l).is_none());
         let bubble = div().max_w(px(600.0)).children(words);
         let bubble = match mine {
-            true => bubble.rounded(px(14.0)).bg(theme::raised()).px_4().py_3(),
+            true => bubble.rounded(theme::corner(14.0)).bg(theme::raised()).px_4().py_3(),
             false => bubble,
         };
         let line = div().flex().flex_col().py_2().child(bubble).children(note.map(parts::muted)).child(foot);
@@ -193,8 +193,9 @@ impl Shell {
             .map(|(n, l)| motion::come(self.letter(l), ("letter", l.seq as usize), (n + 4).saturating_sub(letters.len())))
             .collect();
         let sending = self.letters.sending.as_ref().filter(|(_, to, _)| to == address).map(|(_, _, words)| {
-            let bubble = div().max_w(px(600.0)).rounded(px(14.0)).bg(theme::raised()).px_4().py_3().child(words.text.clone());
-            let foot = parts::state(Mark::Works, "Sending").pt_1().text_size(px(12.0));
+            let bubble =
+                div().max_w(px(600.0)).rounded(theme::corner(14.0)).bg(theme::raised()).px_4().py_3().child(words.text.clone());
+            let foot = parts::state(Mark::Works, "Sending").pt_1().text_size(theme::letters(12.0));
             motion::come(div().flex().flex_col().items_end().py_2().child(bubble).child(foot), "sending", 0)
         });
         let hint = match address.starts_with('#') {

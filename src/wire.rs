@@ -11,7 +11,8 @@ pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
 /// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs, 5 shows
 /// sessions to other computers of the same person, 6 what they used, and 7 tells how busy a computer is and takes work.
-pub const SPEAKS: u32 = 8;
+/// 9 has clusters, which only the window and the background program of one computer talk about.
+pub const SPEAKS: u32 = 9;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
 /// The agent that answers for a computer, if its person chose one: `contact@desk`, or only `desk`.

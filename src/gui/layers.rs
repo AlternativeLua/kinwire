@@ -135,7 +135,7 @@ impl Shell {
                     });
                     let words = div().flex().flex_col().child("Also from the earlier sessions of Claude Code");
                     let about = "That part goes to the trash, and can be taken back from there.";
-                    let words = words.child(parts::muted(about).text_size(px(12.0)));
+                    let words = words.child(parts::muted(about).text_size(theme::letters(12.0)));
                     let row = parts::row("also-kept", false).mt_3().py_1().on_click(press);
                     let row = row.child(parts::mark(if kept { Mark::Good } else { Mark::Empty })).child(words);
                     card.body.insert(1, row.test_support().into_any_element());
@@ -157,6 +157,18 @@ impl Shell {
             Some(Front::Server(new)) => {
                 let body = vec![self.server_dialog(new, cx).into_any_element()];
                 Card { title: "Add an MCP server".into(), body, wide: 480.0 }
+            }
+            Some(Front::Cluster(editing)) => {
+                let body = vec![self.cluster_dialog(editing, cx).into_any_element()];
+                Card { title: "Cluster of computers".into(), body, wide: 440.0 }
+            }
+            Some(Front::ClusterCode(inviting)) => {
+                let body = vec![self.cluster_code_dialog(inviting, cx).into_any_element()];
+                Card { title: "Add computers to the cluster".into(), body, wide: 520.0 }
+            }
+            Some(Front::Servers(adding)) => {
+                let body = vec![self.servers_dialog(adding, cx).into_any_element()];
+                Card { title: "Add servers".into(), body, wide: 480.0 }
             }
             Some(Front::Plugin(new)) => {
                 let body = vec![self.plugin_dialog(new, cx).into_any_element()];
@@ -229,7 +241,7 @@ impl Shell {
             .pr_4()
             .pt_4()
             .pb_2()
-            .child(div().min_w_0().truncate().text_size(px(16.0)).font_medium().child(card.title))
+            .child(div().min_w_0().truncate().text_size(theme::letters(16.0)).font_medium().child(card.title))
             .child(close);
         let body =
             div().id("dialog-body").flex().flex_col().min_h_0().overflow_y_scroll().px_6().pb_6().pt_1().children(card.body);
@@ -240,7 +252,7 @@ impl Shell {
             .flex_col()
             .w(px(card.wide))
             .max_h(high * 0.82)
-            .rounded(px(14.0))
+            .rounded(theme::corner(14.0))
             .bg(theme::pane())
             .shadow(theme::shadow())
             .map(|panel| match matches!(self.front, Some(Front::Search(_))) {
@@ -426,7 +438,7 @@ impl Shell {
                         }
                         _ => input,
                     };
-                    let label = parts::muted(field.label).text_size(px(12.0));
+                    let label = parts::muted(field.label).text_size(theme::letters(12.0));
                     body.push(div().flex().flex_col().gap_1().pt_4().child(label).child(input).into_any_element());
                 }
                 body.extend(self.outcome(problem).map(|o| div().pt_3().child(o).into_any_element()));
@@ -446,8 +458,16 @@ impl Shell {
             None => "This long code is for computers that cannot use a short one. Paste it in Kinwire on the other computer.",
         };
         let shown = match short {
-            Some(short) => div().font_family(theme::MONO).text_size(px(22.0)).line_height(px(32.0)).child(short.clone()),
-            None => div().font_family(theme::MONO).text_size(px(12.0)).text_color(theme::muted()).child(code.long.clone()),
+            Some(short) => div()
+                .font_family(theme::mono())
+                .text_size(theme::letters(22.0))
+                .line_height(theme::letters(32.0))
+                .child(short.clone()),
+            None => div()
+                .font_family(theme::mono())
+                .text_size(theme::letters(12.0))
+                .text_color(theme::muted())
+                .child(code.long.clone()),
         };
         let who = match mine {
             true => "That computer will then reach every session here, so give the code to nobody else.".to_string(),

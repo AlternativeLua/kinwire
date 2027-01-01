@@ -436,6 +436,8 @@ pub struct Team {
     pub with: std::collections::BTreeMap<String, String>,
     /// Computers that are idle join by themselves.
     pub idle: bool,
+    /// The servers where its agent may run jobs, by the names they have in the settings.
+    pub servers: Vec<String>,
 }
 
 /// What is kept of a conversation.

@@ -238,6 +238,7 @@ impl Node {
             "" => String::new(),
             name => providers::parse(name)?.handle(),
         };
+        let cluster = self.clusters()?.iter().any(|c| c.name == to);
         let here = to == HERE || to == device || to.is_empty() && !with.is_empty();
         let (session, name, room, folder) = match caller {
             Some(caller) => {
@@ -262,6 +263,8 @@ impl Node {
             let Some(room) = &room else { bail!("this folder is in no room, so no other computer has it") };
             ensure!(self.rooms()?.iter().any(|(n, _)| n == room), "there is no room called {room} here");
         }
+        let chosen = if cluster { self.one_of_cluster(to, room.as_deref().unwrap_or_default())? } else { None };
+        let to = chosen.as_deref().unwrap_or(to);
         let (jobs, by) = (self.jobs()?, format!("{name}@{device}"));
         let open = jobs.iter().filter(|j| !j.here && !j.is_over()).count();
         ensure!(open < MOST_OPEN, "{open} tasks are handed out already; wait until some of them are done");

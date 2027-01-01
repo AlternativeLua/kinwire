@@ -135,7 +135,7 @@ impl Shell {
             "Every message of a session with this account is paid for by use, and {maker} sends you the bill. {kept} Kinwire never \
              switches to it by itself unless you turn that on."
         );
-        let label = |text: &'static str| parts::muted(text).text_size(px(12.0)).pt_4().pb_1();
+        let label = |text: &'static str| parts::muted(text).text_size(theme::letters(12.0)).pt_4().pb_1();
         let problem = (!adding.problem.is_empty()).then(|| {
             let line = div().flex().items_start().gap_2().pt_3().child(div().pt(px(4.0)).child(parts::mark(Mark::Bad)));
             line.child(div().flex_1().min_w_0().child(adding.problem.clone()))
@@ -179,7 +179,7 @@ impl Shell {
     pub(super) fn key_lines(&self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
         let about = "Sessions with an API key are paid for by use, and need no plan.";
         let words = div().flex().flex_col().child("API keys");
-        let words = words.child(parts::muted(about).font_weight(gpui_kit::FontWeight::NORMAL).text_size(px(12.0)));
+        let words = words.child(parts::muted(about).font_weight(gpui_kit::FontWeight::NORMAL).text_size(theme::letters(12.0)));
         let head = div().pt_1().pb_1().font_weight(gpui_kit::FontWeight::MEDIUM).child(words).into_any_element();
         let mut lines = vec![(format!("API keys tokens pay by use {about}"), head)];
         for (login, _) in self.chats.agents.iter().flatten().filter(|(login, _)| keys::is_keyed(login)) {
@@ -235,8 +235,11 @@ pub fn spent_words(spent: &super::talk::Spent, login: &str) -> Option<(String, S
 
 /// A quiet line of it, with the rest in its tooltip.
 pub fn spent_line(id: &'static str, spent: &super::talk::Spent, login: &str) -> Option<AnyElement> {
+    if !theme::look().tokens {
+        return None;
+    }
     let (words, about) = spent_words(spent, login)?;
-    let line = parts::figures(div().flex_none().text_color(theme::muted()).text_size(px(12.0)).child(words));
+    let line = parts::figures(div().flex_none().text_color(theme::muted()).text_size(theme::letters(12.0)).child(words));
     Some(parts::told(id, line, about).test_support().into_any_element())
 }
 

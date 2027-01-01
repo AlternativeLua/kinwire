@@ -131,7 +131,7 @@ impl Shell {
             .gap_1()
             .px_2()
             .h(px(24.0))
-            .rounded(px(8.0))
+            .rounded(theme::corner(8.0))
             .occlude()
             .hover(|sign| sign.bg(theme::hover()))
             .font_weight(gpui_kit::FontWeight::NORMAL)
@@ -203,7 +203,7 @@ impl Shell {
             let top = div().flex().items_center().gap_2().child(parts::muted(place).flex_1().min_w_0().truncate());
             let top = top.when(!remark.link.is_empty(), |top| top.child(go));
             let words = super::chat_view::markdown(("remark", n), &remark.text);
-            let card = div().mx_4().mt_2().px_3().py_2().rounded(px(10.0)).bg(theme::raised()).child(top).child(words);
+            let card = div().mx_4().mt_2().px_3().py_2().rounded(theme::corner(10.0)).bg(theme::raised()).child(top).child(words);
             out.push(card.into_any_element());
         }
         out
@@ -252,7 +252,7 @@ impl Shell {
         };
         let about = "Kinwire asks GitHub through its own program gh, and never sees your password or token.";
         let words = div().flex().flex_col().flex_1().min_w_0().child("Account");
-        let words = words.child(parts::muted(about).text_size(px(12.0)).line_height(px(17.0)));
+        let words = words.child(parts::muted(about).text_size(theme::letters(12.0)).line_height(theme::letters(17.0)));
         let row = parts::row("github-account", false).py_2().child(parts::lead(parts::icon(IconName::CircleUserRound)));
         let row = row.child(words).child(parts::state(sign, word).max_w(px(260.0))).children(action);
         let add = parts::text_button("clone", "Get a repository…").icon(IconName::FolderGit2);

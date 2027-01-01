@@ -246,8 +246,8 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .child(div().truncate().when(!n.read, |title| title.font_medium()).child(n.title.clone()))
-            .child(parts::muted(n.body.clone()).text_size(px(12.0)).line_height(px(17.0)).truncate());
-        let time = (!card).then(|| parts::muted(view::ago(n.at)).flex_none().text_size(px(12.0)));
+            .child(parts::muted(n.body.clone()).text_size(theme::letters(12.0)).line_height(theme::letters(17.0)).truncate());
+        let time = (!card).then(|| parts::muted(view::ago(n.at)).flex_none().text_size(theme::letters(12.0)));
         let name = if card { format!("new-notice-{id}") } else { format!("notice-{id}") };
         parts::row(SharedString::from(name), false)
             .aria_label(n.title.clone())
@@ -297,7 +297,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .p_2()
-                .rounded(px(12.0))
+                .rounded(theme::corner(12.0))
                 .bg(theme::floating())
                 .shadow(theme::shadow())
                 .child(head)
@@ -320,7 +320,7 @@ impl Shell {
             let card = div()
                 .w(px(320.0))
                 .p_1()
-                .rounded(px(12.0))
+                .rounded(theme::corner(12.0))
                 .bg(theme::floating())
                 .shadow(theme::shadow())
                 .child(self.notice_row(n, true, cx));

@@ -316,12 +316,12 @@ impl Shell {
             Some(icon) => parts::lead(super::layers::small_icon(icon)),
             None => parts::agent_icon(r.sign),
         };
-        let tag = r.tag.then(|| parts::muted("Default").flex_none().text_size(px(12.0)));
+        let tag = r.tag.then(|| parts::muted("Default").flex_none().text_size(theme::letters(12.0)));
         let right = match r.chosen {
             true => {
                 div().child(gpui_kit::component::Icon::new(IconName::Check).size(px(14.0)).text_color(theme::sign(Tone::Works)))
             }
-            false => parts::figures(parts::muted(r.right).text_size(px(13.0))).min_w_0().truncate(),
+            false => parts::figures(parts::muted(r.right).text_size(theme::letters(13.0))).min_w_0().truncate(),
         };
         let label: SharedString = r.label.into();
         let whole = (label.chars().count() > 26).then(|| label.clone());
@@ -369,7 +369,7 @@ impl Shell {
             .max_h(px(400.0))
             .overflow_y_scroll()
             .p_1()
-            .rounded(px(12.0))
+            .rounded(theme::corner(12.0))
             .bg(theme::floating())
             .shadow(theme::shadow())
             .children(children)

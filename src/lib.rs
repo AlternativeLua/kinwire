@@ -1,5 +1,6 @@
 pub mod browse;
 pub mod claude;
+pub mod clusters;
 pub mod connect;
 pub mod credit;
 pub mod deliver;
@@ -23,6 +24,7 @@ pub mod power;
 pub mod providers;
 pub mod reach;
 pub mod runs;
+pub mod servers;
 pub mod session;
 pub mod setup;
 pub mod short;

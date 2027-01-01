@@ -753,6 +753,7 @@ impl Node {
         let mut invites = lock(&self.0.invites);
         let before = invites.len();
         invites.retain(|i| i.expires > now());
+        lock(&self.0.joins).retain(|(secret, _)| invites.iter().any(|i| i.secret == *secret));
         if invites.is_empty() && before > 0 {
             self.0.endpoint.set_alpns(vec![MAIN.to_vec()]);
         }
@@ -780,6 +781,7 @@ impl Node {
             Some(_) if request.addr.id != conn.remote_id() => PairAnswer::Refused { reason: "wrong key".into() },
             Some(invite) => {
                 let paired = self.save_paired(request.addr, &request.device, &request.person, invite.mine, &invite.rooms)?;
+                self.joined_cluster(&invite.secret, &conn.remote_id().to_string())?;
                 *lock(&self.0.last_paired) = Some((paired.name, now()));
                 PairAnswer::Paired { device: self.device()?, person: self.person()? }
             }

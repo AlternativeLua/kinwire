@@ -28,7 +28,7 @@ fn everything_is_grey() {
         assert_eq!(window.colour().unwrap(), 0, "graphs, light {light}");
         go(&mut window, &["click:page-Overview", "click:agent-api@studio"]);
         assert_eq!(window.colour().unwrap(), 0, "a dialog, light {light}");
-        for kind in ["Window", "Computers", "Agents"] {
+        for kind in ["Window", "Appearance", "Computers", "Clusters", "Agents"] {
             go(&mut window, &["press:escape", "press:cmd-,", &format!("click:kind-{kind}")]);
             assert_eq!(window.colour().unwrap(), 0, "settings, {kind}, light {light}");
         }
@@ -70,7 +70,7 @@ fn a_terminal_keeps_its_colours_only_when_asked() {
     // Code and signs have some as well, until the person wants none.
     go(&mut window, &["click:t-done"]);
     assert!(window.colour().unwrap() > 30);
-    go(&mut window, &["press:cmd-,", "click:set-color", "press:escape"]);
+    go(&mut window, &["press:cmd-,", "click:kind-Appearance", "click:set-color", "press:escape"]);
     assert_eq!(window.colour().unwrap(), 0);
 }
 
@@ -191,6 +191,85 @@ fn graphs_of_computers_are_there_only_when_asked() {
     assert!(!shown(&mut window, "graph-card-studio-0") && shown(&mut window, "busy-studio"));
 }
 
+fn roles_and_computers_are_kept_as_a_preset() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:presets", "click:Make or change presets…"]);
+    go(&mut window, &["click:role-desk", "click:Test", "press:escape"]);
+    go(&mut window, &["click:keep-preset", "press:enter"]);
+    has(&mut window, "Give it a name first");
+    go(&mut window, &["type:Release", "press:enter"]);
+    has(&mut window, "The preset “Release” is kept");
+    // Left without using it, nothing is chosen for the session.
+    go(&mut window, &["press:escape"]);
+    has_not(&mut window, "Test what is done");
+    go(&mut window, &["click:presets", "click:Release"]);
+    has(&mut window, "\"desk\": \"Test what is done\"");
+    // For a session that runs as well, and it can go again.
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    go(&mut window, &["click:presets", "click:Release"]);
+    has(&mut window, "hears of it with your next message");
+    go(&mut window, &["click:presets", "click:Make or change presets…", "click:drop-preset-Release"]);
+    has(&mut window, "is gone");
+    assert!(window.step("hover:preset-Release").is_err());
+}
+
+fn clusters_are_made_and_servers_added_to_a_session() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Clusters", "click:new-cluster", "type:Not a name!", "click:save-cluster"]);
+    has(&mut window, "The name can use");
+    go(&mut window, &["press:cmd-a", "type:rack", "click:in-cluster-desk", "click:save-cluster"]);
+    has(&mut window, "settings: Clusters");
+    go(&mut window, &["wait:rack is kept", "click:invite-to-home", "click:make-code"]);
+    go(&mut window, &["wait:kinwire join k7f2-9qxm-4wtr --take-work", "press:escape"]);
+    // What would reach a shell is refused.
+    go(
+        &mut window,
+        &["press:cmd-,", "click:kind-Clusters", "click:new-servers", "click:slurm", "click:servers-name", "type:big"],
+    );
+    go(&mut window, &["click:servers-place", "type:-oProxyCommand=x", "click:add-servers"]);
+    has(&mut window, "Write the computer as in ssh");
+    go(&mut window, &["click:servers-place", "press:cmd-a", "type:ann@big", "click:add-servers"]);
+    has(&mut window, "settings: Clusters");
+    go(&mut window, &["press:escape", "press:cmd-n", "click:add-agent", "click:Servers big"]);
+    has(&mut window, "servers: [\"big\"]");
+    go(&mut window, &["type:Hide the lag", "press:enter", "wait:Jobs can run on big"]);
+}
+
+fn the_window_looks_as_the_person_wants_it() {
+    let mut window = Preview::new(1180.0, 760.0, false, true, false).unwrap();
+    go(&mut window, &["press:cmd-,", "click:kind-Appearance"]);
+    let before = window.colour().unwrap();
+    go(&mut window, &["click:set-accent", "click:Teal", "click:set-black"]);
+    assert!(window.colour().unwrap() > before);
+    // The later ones are further down, and the search finds them.
+    for (words, menu, one) in [
+        ("size of text", "letters", "Largest"),
+        ("size of code", "code-letters", "Small"),
+        ("corners", "corners", "Sharp"),
+        ("lines of lists", "lines", "Far apart"),
+        ("width of", "column", "As wide as the window"),
+        ("movement", "motion", "None"),
+        ("font", "face", "That of the system"),
+    ] {
+        go(&mut window, &["click:search-settings", "press:cmd-a", &format!("type:{words}")]);
+        go(&mut window, &[&format!("click:set-{menu}"), &format!("click:{one}")]);
+    }
+    for (words, switch) in [("enter sends", "enter"), ("tokens in", "tokens"), ("automations in", "side-plans")] {
+        go(&mut window, &["click:search-settings", "press:cmd-a", &format!("type:{words}"), &format!("click:set-{switch}")]);
+    }
+    go(&mut window, &["press:cmd-,"]);
+    assert!(window.step("hover:automations").is_err());
+    // Enter is a new line now, and with Cmd it sends.
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "type:please"]);
+    has(&mut window, "new, \"Hide the lag\\nplease\"");
+    go(&mut window, &["press:cmd-enter", "wait:Needs you", "click:allow", "wait:14 passed", "wait:runs: false"]);
+    assert!(window.step("hover:used-up").is_err());
+    // Every page can be drawn like this, and everything goes back.
+    go(&mut window, &["click:page-Overview", "click:graphs", "click:page-Usage", "press:cmd-,", "type:usual look"]);
+    go(&mut window, &["click:plain-look", "click:kind-Window", "click:set-enter", "click:set-side-plans", "press:escape"]);
+    go(&mut window, &["hover:automations", "press:cmd-n", "type:Again", "press:enter", "wait:talk \"Again\""]);
+}
+
 fn a_terminal_runs_ends_and_starts_again() {
     let mut window = window();
     go(&mut window, &["click:t-tree", "click:talk-more", "click:Go on in a terminal"]);
@@ -285,7 +364,7 @@ fn settings_change_where_they_stand() {
     // What deletes something asks first.
     has(&mut window, "Older ones are deleted from this computer now");
     // Solid instead of glass, and back.
-    go(&mut window, &["press:escape", "click:kind-Window"]);
+    go(&mut window, &["press:escape", "click:kind-Appearance"]);
     if cfg!(target_os = "macos") {
         for _ in 0..2 {
             go(&mut window, &["click:set-glass"]);
@@ -951,6 +1030,9 @@ fn main() {
         ("a_choice_counts_for_the_next_message", a_choice_counts_for_the_next_message),
         ("the_context_is_shown_and_its_size_chosen", the_context_is_shown_and_its_size_chosen),
         ("graphs_of_computers_are_there_only_when_asked", graphs_of_computers_are_there_only_when_asked),
+        ("roles_and_computers_are_kept_as_a_preset", roles_and_computers_are_kept_as_a_preset),
+        ("clusters_are_made_and_servers_added_to_a_session", clusters_are_made_and_servers_added_to_a_session),
+        ("the_window_looks_as_the_person_wants_it", the_window_looks_as_the_person_wants_it),
         ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),
         ("what_was_begun_is_not_lost", what_was_begun_is_not_lost),
         ("quitting_asks_while_an_agent_works", quitting_asks_while_an_agent_works),

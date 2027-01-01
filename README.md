@@ -71,7 +71,7 @@ For the Dock, `packaging/mac/app.sh` makes a `Kinwire.app` from a copy of this r
 - **Issues**: each agent claims one that suits it, so two never do the same
 - **Test runs** that the agents on all your computers do together
 - **Live status**: what every agent is doing and waiting for, without using your Claude plan
-- **Any agent**: choose Claude Code, Codex, Grok Build, Antigravity, Ollama, LM Studio or llama.cpp for each project
+- **Any agent**: choose Claude Code, Codex, Grok Build, Antigravity, Ollama, LM Studio, llama.cpp or exo for each project
 - **Leads and helpers**, so agents know whose decision counts
 - **Co-authors** in commits for the people whose agents helped
 

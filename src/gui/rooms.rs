@@ -90,7 +90,7 @@ impl Shell {
             this.focus_back(window, cx);
             cx.notify();
         }));
-        let title = div().text_size(px(15.0)).font_medium().child(room.to_string());
+        let title = div().text_size(super::theme::letters(15.0)).font_medium().child(room.to_string());
         let head = div().flex().items_center().gap_1().ml(px(-6.0)).min_h(px(34.0)).child(back).child(title);
         let mut out = vec![head.into_any_element()];
         let line = |id: String| parts::row(SharedString::from(id), false);
@@ -297,7 +297,12 @@ impl Shell {
         };
         let to = room.to_string();
         let words = div().flex().flex_col().flex_1().min_w_0().child(room.to_string());
-        let words = words.child(parts::muted(short(folder)).text_size(px(12.0)).line_height(px(17.0)).truncate());
+        let words = words.child(
+            parts::muted(short(folder))
+                .text_size(super::theme::letters(12.0))
+                .line_height(super::theme::letters(17.0))
+                .truncate(),
+        );
         let row = parts::row(SharedString::from(format!("room-{room}")), false)
             .py_2()
             .child(parts::lead(parts::icon(IconName::Folder)))

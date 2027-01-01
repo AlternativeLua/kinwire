@@ -486,7 +486,7 @@ impl Shell {
             true => "Another window of Kinwire runs them right now.",
             false => "They run while this window is open. What was missed runs once when you open it again.",
         };
-        let note = parts::muted(note).text_size(px(12.0)).pt_4();
+        let note = parts::muted(note).text_size(theme::letters(12.0)).pt_4();
         let list = div().id("plan-list").flex_1().min_h_0().overflow_y_scroll().pt_1().pb_8();
         page.child(list.child(column(div().flex().flex_col().children(lines).child(note)))).test_support().into_any_element()
     }
@@ -504,7 +504,7 @@ impl Shell {
         };
         let about = format!("{}, in {}", a.when.words(&tz), self.project_of(&a.folder));
         let words = div().flex().flex_col().flex_1().min_w_0().child(div().truncate().child(a.name.clone()));
-        let words = words.child(parts::muted(about).truncate().text_size(px(12.0)).line_height(px(17.0)));
+        let words = words.child(parts::muted(about).truncate().text_size(theme::letters(12.0)).line_height(theme::letters(17.0)));
         let show = last.map(|(run, talk)| {
             let (to, when) = (talk.thread.id.clone(), plan::day_words(run.at, now(), &tz));
             let button = parts::icon_button(id("plan-last"), IconName::MessageCircle, "Its last run")
@@ -541,7 +541,7 @@ impl Shell {
     }
 
     pub(super) fn plan_dialog(&self, e: &Editing, cx: &mut Context<Self>) -> Div {
-        let label = |text: &'static str| parts::muted(text).text_size(px(12.0)).pt_4().pb_1();
+        let label = |text: &'static str| parts::muted(text).text_size(theme::letters(12.0)).pt_4().pb_1();
         // A setting of it: what it is, and a menu at the right.
         let line = |name: &'static str, icon: IconName, value: AnyElement| {
             let line = div().flex().items_center().gap_2().min_h(px(34.0)).child(parts::lead(small_icon(icon)));
@@ -644,12 +644,12 @@ impl Shell {
         });
         let save = parts::primary_button("plan-save", if e.of.is_some() { "Save" } else { "Create" });
         let save = save.on_click(cx.listener(|this, _, window, cx| this.save_plan(window, cx)));
-        let area = div().rounded(px(8.0)).bg(theme::raised()).border_1().border_color(theme::line()).px_1().py_1();
+        let area = div().rounded(theme::corner(8.0)).bg(theme::raised()).border_1().border_color(theme::line()).px_1().py_1();
         let area = area.child(Textarea::new(&e.text).appearance(false).aria_label("What to do"));
         div()
             .flex()
             .flex_col()
-            .child(parts::muted("Name").text_size(px(12.0)).pb_1())
+            .child(parts::muted("Name").text_size(theme::letters(12.0)).pb_1())
             .child(Input::new(&e.name).id("plan-name").aria_label("Name"))
             .child(label("What to do"))
             .child(area.id("plan-text").test_support())
