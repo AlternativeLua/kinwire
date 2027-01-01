@@ -250,10 +250,10 @@ impl Shell {
             }
             let row = parts::row(id("agent-line"), false)
                 .py_2()
-                .child(parts::agent_icon(provider.icon))
+                .child(parts::agent_icon(provider.icon).h(px(20.0)).self_start())
                 .child(words)
                 .child(parts::state(sign, word.clone()).flex_none())
-                .child(div().flex().flex_none().items_center().gap_1().children(does))
+                .child(div().flex().flex_none().items_center().gap_1().mr(px(-parts::ICON_INSET)).children(does))
                 .tipped(if there { signs_in(provider).to_string() } else { provider.site.to_string() });
             let found = format!("{} {word} {about} agent provider ai connect sign in", login.name());
             (found, row.test_support().into_any_element())

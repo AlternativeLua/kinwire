@@ -497,7 +497,7 @@ impl Shell {
     pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Div {
         let (members, team) = (self.everyone_here(), self.team().clone());
         let (on, off): (Vec<_>, Vec<_>) = members.iter().enumerate().partition(|(n, m)| *n == 0 || !team.is_out(m));
-        let row = div().flex().flex_wrap().items_center().gap_1().pt_1().pl_2();
+        let row = div().flex().flex_wrap().items_center().gap_1().pt_2().pl(px(18.0));
         // Alone, it needs no role.
         let on = if on.len() > 1 { on } else { Vec::new() };
         let on: Vec<Div> = on
@@ -507,7 +507,7 @@ impl Shell {
                     Some(login) => parts::agent_icon(login.provider.icon),
                     None => parts::lead(parts::icon(IconName::Monitor)),
                 };
-                div().flex().items_center().pl_1().child(sign).child(self.role_menu(&team, &members, n, false, true, cx))
+                div().flex().items_center().mr_1().child(sign).child(self.role_menu(&team, &members, n, false, true, cx))
             })
             .collect();
         let off: Vec<(usize, Member)> = off.into_iter().map(|(n, m)| (n, m.clone())).collect();

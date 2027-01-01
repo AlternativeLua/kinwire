@@ -298,8 +298,9 @@ impl Shell {
             (format!("{text} {about}"), words.child(parts::muted(about).text_size(px(12.0))).into_any_element())
         };
         let add = |id: &'static str, label: &'static str, icon| parts::text_button(id, label).icon(icon);
-        let line =
-            |button: gpui_kit::component::button::Button| div().flex().pt_1().ml(px(-6.0)).child(button).into_any_element();
+        let line = |button: gpui_kit::component::button::Button| {
+            div().flex().pt_1().ml(px(-parts::INSET)).child(button).into_any_element()
+        };
         out.push(head("MCP servers", "Tools and data that the agent can use, from a program here or an address on the web."));
         let mut servers = Vec::new();
         match &tools.servers {
@@ -620,7 +621,11 @@ impl Shell {
         let shop = self.shop_named(cx).map(|shop| {
             let label = if new.busy { "One moment…".to_string() } else { format!("Add the marketplace {shop}") };
             let add = parts::text_button("add-shop", label).icon(IconName::Plus).disabled(new.busy);
-            div().flex().ml(px(-6.0)).pt_2().child(add.on_click(cx.listener(|this, _, window, cx| this.add_shop(window, cx))))
+            div()
+                .flex()
+                .ml(px(-parts::INSET))
+                .pt_2()
+                .child(add.on_click(cx.listener(|this, _, window, cx| this.add_shop(window, cx))))
         });
         let note = match &self.chats.tools.offered {
             None => Some("Looking at what there is…".to_string()),

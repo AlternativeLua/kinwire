@@ -351,7 +351,7 @@ impl Shell {
                 let from = items[..end].iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |n| n + 1);
                 let steps = items[from..end].iter().filter(|i| matches!(i, Item::Step(_))).count();
                 let steps = if steps == 1 { ", 1 step".to_string() } else { format!(", {steps} steps") };
-                let row = parts::row(("fold", end), false).gap_1().text_color(theme::muted()).on_click(press);
+                let row = parts::row(("fold", end), false).text_color(theme::muted()).on_click(press);
                 let row = row.tipped(if open { "Show less" } else { "Show all it did on the way" });
                 let row = row.child(parts::lead(small_icon(IconName::Clock)));
                 div().py_1().child(
@@ -364,11 +364,13 @@ impl Shell {
             }
             Row::Works => {
                 if !talk.asks.is_empty() {
-                    return column(div().py_2().child(parts::state(Mark::Waits, "Waiting for you"))).into_any_element();
+                    let sign = parts::lead(parts::mark(Mark::Waits));
+                    let line = div().flex().items_center().gap_2().py_2().child(sign).child(parts::muted("Waiting for you"));
+                    return column(line).into_any_element();
                 }
                 let time = talk.began.map(|began| lasted(crate::wire::now() - began));
                 let doing = talk.doing();
-                let sign = motion::works(18.0, theme::sign(Tone::Works));
+                let sign = motion::works(16.0, theme::sign(Tone::Works));
                 // The word comes anew whenever it does something else, and the time beside it stays where it is.
                 let word = motion::come(div().flex_none().child(doing), SharedString::from(format!("doing-{doing}")), 0);
                 let line = div().flex().items_center().gap_2().py_2().child(sign).child(word);
@@ -487,14 +489,17 @@ impl Shell {
                     .tooltip("Choose files and write a message first")
                     .on_click(cx.listener(|this, _, window, cx| this.ask_to_commit(window, cx))),
             )
-            .child(parts::text_button("open-changes", "Show changes").icon(IconName::Eye).on_click(cx.listener(
-                |this, _, _, cx| {
-                    (this.chats.all_changes, this.chats.shows_pull) = (false, false);
-                    if !this.chats.changes {
-                        this.toggle_changes(cx);
-                    }
-                },
-            )));
+            .child(
+                parts::text_button("open-changes", "Show changes")
+                    .icon(IconName::Eye)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        (this.chats.all_changes, this.chats.shows_pull) = (false, false);
+                        if !this.chats.changes {
+                            this.toggle_changes(cx);
+                        }
+                    }))
+                    .mr(px(-parts::INSET)),
+            );
         let files = changes.iter().take(MOST).map(|c| {
             let name = div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(c.path.clone());
             let sign = parts::lead(small_icon(IconName::FileText));
@@ -602,13 +607,14 @@ impl Shell {
         // Writing is an answer too, and nothing else would say so.
         let foot = |hint: &'static str| {
             let hint = parts::muted(hint).flex_1().min_w_0().truncate().text_size(px(12.0));
-            div().flex().items_center().gap_2().pt_3().child(hint)
+            div().flex().items_center().gap_2().pt_3().pl(px(20.0)).child(hint)
         };
         let card = div().flex().flex_col().rounded(px(14.0)).bg(theme::raised()).px_4().py_3().mb_2().child(head);
         let card = match &ask.wants {
             Wants::Leave { always } => {
                 let detail = (!ask.detail.is_empty()).then(|| {
-                    let words = div().id("ask-detail").mt_2().max_h(px(160.0)).overflow_y_scroll();
+                    // Below the words of the question, and not below its sign.
+                    let words = div().id("ask-detail").ml(px(20.0)).mt_2().max_h(px(160.0)).overflow_y_scroll();
                     let words = words.font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted());
                     words.child(listing(if ask.title == "Run this command?" { "a.sh" } else { "" }, &ask.detail))
                 });
@@ -725,7 +731,8 @@ impl Shell {
                 send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
             }
         };
-        let bar = div().flex().items_center().gap_1().pl_2().pr_3().pb_3();
+        // Its first icon stands below the first letter.
+        let bar = div().flex().items_center().gap_1().pl(px(18.0 - parts::ICON_INSET)).pr_3().pb_3();
         let add = parts::icon_button("attach", IconName::Paperclip, "Add pictures or files")
             .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx)));
         // Only once it is worth knowing.
@@ -846,7 +853,7 @@ impl Shell {
         let place = draft.folder.as_deref();
         let private = place.is_some_and(|f| self.room_of(f).is_none());
         let branch = place.and_then(|f| self.chats.branches.get(f)).cloned();
-        let where_to = div().flex().flex_wrap().items_center().gap_1().pt_2().pl_2();
+        let where_to = div().flex().flex_wrap().items_center().gap_1().pt_2().pl(px(18.0 - parts::INSET));
         let where_to = where_to.child(self.project_menu(cx));
         let where_to = where_to.when_some(branch, |row, branch| row.child(self.checkout_menu(branch, cx)));
         let head = match place {

@@ -147,13 +147,13 @@ impl Shell {
             .flex_col()
             .child(parts::muted(about))
             .child(label("Agent"))
-            .child(div().flex().gap_1().ml(px(-6.0)).children(agents))
+            .child(div().flex().gap_1().ml(px(-parts::INSET)).children(agents))
             .child(label("Name of the account"))
             .child(Input::new(&adding.name).id("key-name").aria_label("Name of the account"))
             .child(label("API key"))
             .child(Input::new(&adding.key).id("key-itself").aria_label("API key"))
             .children(problem)
-            .child(div().flex().items_center().justify_between().pt_6().child(div().ml(px(-6.0)).child(get)).child(add))
+            .child(div().flex().items_center().justify_between().pt_6().child(div().ml(px(-parts::INSET)).child(get)).child(add))
     }
 
     fn remove_key(&mut self, login: Login, cx: &mut Context<Self>) {
@@ -195,7 +195,7 @@ impl Shell {
         }
         let add = parts::text_button("new-key", "Add an API key").icon(IconName::KeyRound);
         let add = add.on_click(cx.listener(|this, _, window, cx| this.ask_for_key(None, window, cx)));
-        lines.push(("add API key token".into(), div().flex().pt_1().ml(px(-6.0)).child(add).into_any_element()));
+        lines.push(("add API key token".into(), div().flex().pt_1().ml(px(-parts::INSET)).child(add).into_any_element()));
         lines
     }
 }

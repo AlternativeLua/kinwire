@@ -19,6 +19,7 @@ pub mod mcp;
 pub mod net;
 pub mod node;
 pub mod plugins;
+pub mod power;
 pub mod providers;
 pub mod reach;
 pub mod runs;

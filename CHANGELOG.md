@@ -15,9 +15,11 @@
 - Sign in to GitHub from the settings, and get one of your repositories as a new project.
 - The settings have a page for what agents can reach: MCP servers, which can be added, removed and signed in to, the connectors of your Claude account, and plugins, which can be found, installed, switched off and removed. Codex has its servers there as well.
 - A browser beside each session, for the agent and for you, with Cmd+B (Ctrl+B on Linux). Claude Code, Codex and Grok Build can open pages in it, read them, click, type, take pictures and look at the console, for example to try what they build. You see all of it live and can use the same page. It is apart from your own browser, has no sign-ins but those you make in it, and can be turned off or emptied in the settings. It needs Chrome, Chromium, Edge or Brave on the computer.
+- See how full the battery of each of your laptops is, whether it charges, and how long it lasts: in the overview, in the sidebar and in the view of a computer.
 
 ### Fixes
 - Files that were dropped right after typing were ignored.
+- Lists, menus and buttons stand in line with each other, and what belongs together stands closer than what does not.
 
 ## 1.0.0-alpha
 

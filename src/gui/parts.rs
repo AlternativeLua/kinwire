@@ -32,6 +32,11 @@ pub const CORNER: f32 = if cfg!(target_os = "macos") { 84.0 } else { 12.0 };
 /// From the edge of a page to what is on it.
 pub const EDGE: f32 = 24.0;
 pub const SIDEBAR: f32 = 256.0;
+/// From the edge of a quiet button to its words. A button at the edge of something goes out by this, so that its words stand in
+/// line with everything else there.
+pub const INSET: f32 = 8.0;
+/// The same for a button that is only an icon.
+pub const ICON_INSET: f32 = 5.0;
 static SIDE: AtomicBool = AtomicBool::new(true);
 
 /// Whether the sidebar is there. Without it, the top of a page makes room for the window's own buttons.
@@ -130,7 +135,7 @@ pub fn mark(mark: Mark) -> Div {
 
 /// A mark and its word.
 pub fn state(sign: Mark, word: impl Into<SharedString>) -> Div {
-    div().flex().items_center().gap_1().min_w_0().child(mark(sign)).child(muted(word).truncate())
+    div().flex().items_center().gap(px(6.0)).min_w_0().child(mark(sign)).child(muted(word).truncate())
 }
 
 pub fn muted(text: impl Into<SharedString>) -> Div {
@@ -280,6 +285,11 @@ pub fn row(id: impl Into<ElementId>, chosen: bool) -> Stateful<Div> {
         .when(chosen, |row| row.bg(theme::selected()))
         .when(!chosen, |row| row.hover(|row| row.bg(theme::hover())))
         .active(|row| row.bg(theme::selected()))
+}
+
+/// Above a few lines that belong together, further from what stands before it than from them.
+pub fn section(text: impl Into<SharedString>) -> Div {
+    div().flex().flex_none().items_end().pt_5().pb_1().font_medium().child(text.into())
 }
 
 pub fn heading(text: impl Into<SharedString>) -> Div {

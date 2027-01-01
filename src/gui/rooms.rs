@@ -133,7 +133,7 @@ impl Shell {
             out.push(setting_line(line(format!("room-line-{n}")), icon, &title, about, button).into_any_element());
         }
 
-        out.push(parts::heading("Who can reach it").pt_2().into_any_element());
+        out.push(parts::section("Who can reach it").into_any_element());
         for p in &d.peers {
             let (sign, word) = super::overview::computer_state(p);
             let icon = if p.mine { IconName::Laptop } else { IconName::UserRound };
@@ -171,7 +171,7 @@ impl Shell {
         }));
         out.push(div().flex().ml(px(-6.0)).child(invite).into_any_element());
 
-        out.push(parts::heading("New sessions").pt_2().into_any_element());
+        out.push(parts::section("New sessions").into_any_element());
         if !d.helpers.is_empty() {
             let team = self.chats.rooms.get(room).map(|k| k.team.clone()).unwrap_or_default();
             let lead = if team.lead.is_empty() { d.device.clone() } else { team.lead };

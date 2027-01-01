@@ -150,6 +150,19 @@ pub struct Machine {
     pub disk_free: u64,
     pub up_seconds: u64,
     pub cards: Vec<Card>,
+    /// A laptop has one.
+    pub battery: Option<Battery>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Battery {
+    pub percent: u8,
+    /// It gets its power from the wall.
+    pub plugged: bool,
+    pub charging: bool,
+    /// Until it is empty, or full while it charges.
+    pub minutes: Option<u32>,
 }
 
 /// A graphics card. One without memory of its own uses that of the computer.

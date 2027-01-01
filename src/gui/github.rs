@@ -259,7 +259,10 @@ impl Shell {
         let add = add.on_click(cx.listener(|this, _, window, cx| this.ask_to_clone(window, cx)));
         vec![
             (format!("GitHub account sign in {about}"), row.test_support().into_any_element()),
-            ("clone get a repository project GitHub".into(), div().flex().pt_1().ml(px(-6.0)).child(add).into_any_element()),
+            (
+                "clone get a repository project GitHub".into(),
+                div().flex().pt_1().ml(px(-parts::INSET)).child(add).into_any_element(),
+            ),
         ]
     }
 

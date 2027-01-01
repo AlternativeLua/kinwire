@@ -80,6 +80,11 @@ pub(super) fn setting_line(
     row.py_2().child(sign).child(words).child(div().flex_none().pl_4().child(value))
 }
 
+/// A menu at the right of a line, whose words and arrow end where everything else there does.
+pub(super) fn at_end(button: impl IntoElement) -> gpui_kit::Div {
+    div().mr(px(-parts::INSET)).child(button)
+}
+
 impl Sheet {
     /// Goes to the page of an environment, or back to all of them.
     pub fn show_room(&mut self, room: Option<String>) {
@@ -165,7 +170,7 @@ impl Shell {
         let browser = div().flex().items_center().gap_2().child(clear).child(browser).into_any_element();
         let details = switch("set-details", "Commands and thinking", look.details, |l, on| l.details = on, cx);
         let mut lines = vec![
-            line("look-light", IconName::SunMoon, "Look", "", shade.into_any_element()),
+            line("look-light", IconName::SunMoon, "Look", "", at_end(shade).into_any_element()),
             line(
                 "look-details",
                 IconName::Brain,
@@ -248,7 +253,7 @@ impl Shell {
             this.focus_front(window, cx);
             cx.notify();
         }));
-        let line = div().flex().pt_1().ml(px(-6.0)).child(add);
+        let line = div().flex().pt_1().ml(px(-parts::INSET)).child(add);
         lines.push(Line { words: "add pair another computer code".into(), element: line.into_any_element() });
         lines
     }
@@ -283,7 +288,7 @@ impl Shell {
                         }))
                     })
                 });
-                setting_line(line, icon, &label, about, button)
+                setting_line(line, icon, &label, about, at_end(button))
             }
             _ => {
                 let shown = div()
@@ -341,7 +346,7 @@ impl Shell {
     fn spare_lines(&self, spares: &str, cx: &mut Context<Self>) -> Vec<Line> {
         let mut lines = Vec::new();
         let about = view::about_setting(&Set::AccountSpares);
-        let head = parts::heading("May take over").pt_2().into_any_element();
+        let head = parts::section("May take over").into_any_element();
         lines.push(Line { words: format!("spare accounts may take over {about}"), element: head });
         if self.chats.agents.is_none() {
             let line = parts::muted("Looking for accounts…").py_2().into_any_element();
@@ -456,14 +461,14 @@ impl Shell {
         // First who can work here, and below that what counts for all of them.
         if let Some((.., rules)) = kinds.iter_mut().find(|(name, ..)| *name == AGENTS) {
             let mut lines: Vec<Line> = self.agent_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
-            let head = parts::heading("How they work together").pt_2().into_any_element();
+            let head = parts::section("How they work together").into_any_element();
             lines.push(Line { words: String::new(), element: head });
             lines.append(rules);
             *rules = lines;
         }
         if let Some((.., lines)) = kinds.iter_mut().find(|(name, ..)| *name == ACCOUNTS) {
             let keys = self.key_lines(cx).into_iter().map(|(words, element)| Line { words, element });
-            let head = parts::heading("Plans").pt_2().into_any_element();
+            let head = parts::section("Plans").into_any_element();
             // First, as the rest is long.
             lines.splice(0..0, keys.chain([Line { words: String::new(), element: head }]));
         }
@@ -573,7 +578,7 @@ impl Shell {
                     .when(nothing, |list| list.child(parts::empty(IconName::Search, "No setting is called that", None)))
                     .children(shown),
             )
-            .child(div().absolute().top(px(12.0)).right(px(12.0)).child(close))
+            .child(div().absolute().top(px(17.0)).right(px(24.0 - parts::ICON_INSET)).child(close))
             .test_support()
             .into_any_element()
     }

@@ -9,8 +9,8 @@ use crate::tui::{Row, Tab};
 use crate::wire::Machine;
 use anyhow::Result;
 use gpui_kit::{
-    Context, Div, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName, component::Icon, div, px,
 };
 
 use super::parts::Tipped as _;
@@ -89,6 +89,24 @@ impl Shell {
 
     fn machine(&self, name: &str) -> Option<&Machine> {
         self.machines.iter().find(|(n, _)| n == name).map(|(_, m)| m)
+    }
+
+    /// How full the battery of a laptop is, and whether it is on charge.
+    pub(super) fn battery_sign(&self, name: &str) -> Option<AnyElement> {
+        let b = self.machine(name)?.battery?;
+        let (icon, low) = match (b.plugged, b.percent) {
+            (true, _) if b.charging => (IconName::BatteryCharging, None),
+            (true, _) => (IconName::BatteryPlus, None),
+            (_, 0..=10) => (IconName::BatteryWarning, Some(Tone::Bad)),
+            (_, 11..=25) => (IconName::BatteryLow, Some(Tone::Waits)),
+            (_, 26..=70) => (IconName::BatteryMedium, None),
+            _ => (IconName::BatteryFull, None),
+        };
+        let color = low.map_or(theme::muted(), theme::sign);
+        let sign = Icon::new(icon).size(px(16.0)).text_color(color);
+        let words = parts::figures(parts::muted(format!("{}%", b.percent)).text_size(px(12.0)));
+        let line = div().flex().flex_none().items_center().gap_1().child(sign).child(words);
+        Some(parts::told(SharedString::from(format!("battery-{name}")), line, b.words()).test_support().into_any_element())
     }
 
     /// How busy one part of it was lately, as small bars.
@@ -226,7 +244,8 @@ impl Shell {
                     .child(fact("Disk", size(m.disk, false)))
                     .child(fact("System", m.system.clone()))
                     .child(fact("On for", lasted(m.up_seconds)))
-                    .child(parts::heading("In use").pt_2())
+                    .children(m.battery.map(|b| fact("Battery", format!("{}%. {}", b.percent, b.words()))))
+                    .child(parts::section("In use"))
                     .child(used("Processor", m.busy / 100.0, format!("{:.0}%", m.busy), Some(0)));
                 for c in &m.cards {
                     body = body.child(used("Graphics", c.busy / 100.0, format!("{:.0}%", c.busy), Some(2)));
@@ -264,7 +283,7 @@ impl Shell {
             })
             .collect();
         if !agents.is_empty() {
-            body = body.child(parts::heading("Sessions").pt_2()).children(agents);
+            body = body.child(parts::section("Sessions")).children(agents);
         }
         let more = (!here).then(|| {
             let to = name.to_string();
@@ -291,7 +310,8 @@ impl Shell {
         let words = self.machine(name).map(|m| {
             let free = m.memory.saturating_sub(m.memory_used);
             let cards = m.cards.iter().map(|c| format!("graphics {:.0}%, ", c.busy)).collect::<String>();
-            format!("{}\nProcessor {:.0}%, {cards}{} of memory free", m.specs(), m.busy, size(free, true))
+            let battery = m.battery.map(|b| format!("\nBattery {}%. {}", b.percent, b.words())).unwrap_or_default();
+            format!("{}\nProcessor {:.0}%, {cards}{} of memory free{battery}", m.specs(), m.busy, size(free, true))
         });
         words.or_else(|| self.not_measured(name)).map(|w| format!("\n{w}")).unwrap_or_default()
     }

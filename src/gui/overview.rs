@@ -51,13 +51,14 @@ fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, 
         .child(div().flex_none().text_size(px(15.0)).font_medium().child(name.into()))
         .child(about)
         .child(div().flex_1())
-        .children(does)
+        // The words of its buttons end where the lines below them do, and not their grounds.
+        .child(div().flex().flex_none().items_center().gap_1().mr(px(-parts::INSET)).children(does))
 }
 
 /// What a few lines are about at their left, and the lines beside it.
 fn block(label: &'static str, lines: Vec<AnyElement>) -> Div {
     let label = parts::muted(label).flex_none().w(px(84.0)).pt(px(7.0)).pl_6();
-    div().flex().items_start().gap_4().child(label).child(div().flex().flex_col().flex_1().min_w_0().children(lines))
+    div().flex().items_start().gap_4().pt_2().child(label).child(div().flex().flex_col().flex_1().min_w_0().children(lines))
 }
 
 impl Shell {
@@ -177,7 +178,7 @@ impl Shell {
             let label = if open { "Show fewer".to_string() } else { format!("Show {more} more") };
             let press = cx.listener(move |this, _, _: &mut Window, cx| this.fold(&key, cx));
             let button = parts::text_button(SharedString::from(format!("more-issues-{room}")), label).on_click(press);
-            lines.push(div().flex().ml(px(-6.0)).child(button).into_any_element());
+            lines.push(div().flex().ml(px(-parts::INSET)).child(button).into_any_element());
         }
         match self.brain.issues.get(room) {
             None if env.folder.is_some() => lines.push(quiet_line("Asking GitHub…")),
@@ -334,6 +335,7 @@ impl Shell {
             .child(div().flex_none().child(d.device.clone()))
             .child(rename(None, cx))
             .child(parts::muted("this computer").flex_1())
+            .children(self.battery_sign(&d.device))
             .when(hush > 0, |line| line.child(time(format!("quiet, {hush} min"))));
         let mut lines = vec![here.test_support().into_any_element()];
         lines.extend(self.machine_line(&d.device).map(|line| line.into_any_element()));
@@ -350,6 +352,7 @@ impl Shell {
                 .child(rename(Some(p.name.clone()), cx))
                 .child(parts::told("whose", parts::muted(whose).flex_none(), shares))
                 .child(parts::state(sign, word).flex_1())
+                .children(self.battery_sign(&p.name))
                 .child(parts::told("speed", time(speed), "How long a message takes there and back"));
             lines.push(line.test_support().into_any_element());
             lines.extend(self.machine_line(&p.name).map(|line| line.into_any_element()));
@@ -408,7 +411,7 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll[Tab::Overview as usize])
-            .gap_1()
+            .gap_4()
             .px(px(parts::EDGE))
             .pt_1()
             .pb_8()

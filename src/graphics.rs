@@ -11,7 +11,7 @@ const WAIT: Duration = Duration::from_millis(1500);
 const MOST: usize = 8;
 
 /// What a program says, if it does so in time.
-fn said(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn said(program: &str, args: &[&str]) -> Option<String> {
     let mut command = Command::new(program);
     let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;

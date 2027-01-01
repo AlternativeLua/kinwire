@@ -19,6 +19,9 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
+/// Between two environments.
+const APART: f32 = 10.0;
+
 /// Whether something in the sidebar is what the person is in, or open beside it.
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
@@ -154,6 +157,7 @@ impl Shell {
             .group(group.clone())
             .when(new, |row| row.font_medium())
             .child(div().flex_none().invisible().group_hover(group, |b| b.visible()).child(rename))
+            .children(self.battery_sign(&p.name))
             .child(if new { unread() } else { parts::mark(sign) })
             .tipped(format!("{owner}\n{}{}", super::pages::sentence(&word), self.machine_words(&p.name)))
             // Somebody else’s has a person to write to, and one’s own has only what can be set.
@@ -244,7 +248,8 @@ impl Shell {
         let settled: Vec<&Talk> = self.talks_in(env, true).into_iter().filter(|t| !t.thread.favourite).collect();
         let ids: Vec<String> = settled.iter().map(|t| t.thread.id.clone()).collect();
         let head = with_menu(format!("head-{key}"), head, move |menu, _, _| Self::env_menu(menu, &of, ids.clone(), &this));
-        let mut lines = vec![head.into_any_element()];
+        // What is above it belongs to something else.
+        let mut lines = vec![div().pt(px(APART)).child(head).into_any_element()];
         if !open {
             return lines;
         }
@@ -322,7 +327,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().font_medium().child("Favourites"))
             .on_click(cx.listener(|this, _, _, cx| this.fold("favourites", cx)))
             .test_support();
-        let mut lines = vec![head.into_any_element()];
+        let mut lines = vec![div().pt(px(APART)).child(head).into_any_element()];
         for talk in talks.into_iter().filter(|_| open) {
             let line = div().flex().flex_none().flex_col().pl(px(8.0)).child(self.talk_line(talk, cx));
             let id = SharedString::from(format!("come-favourite-{}", talk.thread.id));
@@ -412,7 +417,7 @@ impl Shell {
                     .pr(px(SIDE_EDGE))
                     .child(div().occlude().child(self.bell(cx))),
             )
-            .child(div().flex_none().px(px(SIDE_EDGE)).pb_2().child(find).child(new).children(self.callers(cx)))
+            .child(div().flex_none().px(px(SIDE_EDGE)).child(find).child(new).children(self.callers(cx)))
             .child(
                 div()
                     .id("sessions")
