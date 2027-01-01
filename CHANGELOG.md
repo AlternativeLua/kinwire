@@ -29,8 +29,8 @@
 - Each environment has a page of settings: who can reach it, which agent opens, file locks, its lead and its notifications.
 - Code in answers, files and changes is highlighted and can be copied, and errors and warnings in the output of a command stand out.
 - New sessions use Auto mode until you choose another one: the agent judges by itself what is safe, and asks about the rest. Models that cannot do that ask as before.
-- Grok Build and Antigravity are conversations in the window as well, like Claude Code and Codex. The settings show all agents under Agents, with a button to get, connect or open each.
-- When only the app of Codex, Grok Build or Antigravity is installed and not its command, Kinwire says which command is missing.
+- Grok Build and Antigravity are conversations in the window as well, like Claude Code and Codex. The settings show all agents under Agents, with a button to set up or open each.
+- Set up Claude Code, Codex, Grok Build or Antigravity in one step, with “Set up…” in the settings or `kinwire connect grok`. It gets the command from its maker, adds Kinwire and signs you in, leaves out what is done already, and says all of that first. It also helps where only the app of an agent is installed, which does not bring the command.
 - The menu for the model has the models of today, the effort, the provider and the older models one below the other, with keys for them.
 - Dictate a message with the microphone button, on a Mac with Dictation turned on.
 

@@ -396,6 +396,11 @@ pub(super) fn answer(act: &Act) -> Option<Event> {
 
 /// Looks like an agent, and does nothing.
 const STAND_IN: &str = r#"#!/bin/sh
+if [ "$1" = connect ]; then
+  printf '\nGetting %s from its maker\n\nAdding Kinwire to %s\n\nSigning in to %s. Your browser opens for that.\n' "$2" "$2" "$2"
+  [ "$2" = grok ] && { echo 'kinwire: you are not signed in'; exit 1; }
+  read -r line; exit 0
+fi
 printf '\033]0;✳ Hiding lag behind prediction\007'
 printf '\033[?2004h'
 printf '\n \033[38;5;173m▐▛███▜▌\033[0m   \033[1mStand-in\033[0m v1.0\n'

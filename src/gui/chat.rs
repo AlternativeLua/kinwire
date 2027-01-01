@@ -720,6 +720,12 @@ impl Shell {
         self.write_here(window, cx);
         self.look_at_branches(cx);
         self.ask_models(cx);
+        self.look_for_logins(cx);
+        cx.notify();
+    }
+
+    /// Those a session can be begun with.
+    pub(super) fn look_for_logins(&mut self, cx: &mut Context<Self>) {
         // Asks the programs that run models here, which can take a moment.
         let found = cx.background_spawn(async {
             let installed = providers::ALL.iter().filter(|p| p.path().is_some());
@@ -734,7 +740,6 @@ impl Shell {
             .await;
         })
         .detach();
-        cx.notify();
     }
 
     /// A new conversation that begins with these words, below whatever was begun there already.

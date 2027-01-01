@@ -149,12 +149,13 @@ impl Provider {
 
     /// What to say when its program is not here.
     pub fn missing(&self) -> String {
-        match self.only_app() {
-            true => format!(
-                "The {} app is here, but not its command {}, which Kinwire works with. Get it at {}",
-                self.name, self.program, self.site
-            ),
-            false => format!("{} is not installed on this computer. Get it at {}", self.name, self.site),
+        let what = match self.only_app() {
+            true => format!("The {} app is here, but not its command {}, which Kinwire works with.", self.name, self.program),
+            false => format!("{} is not installed on this computer.", self.name),
+        };
+        match crate::setup::installer(self) {
+            Some(_) => format!("{what} Kinwire sets it up with: kinwire connect {}", self.id),
+            None => format!("{what} Get it at {}", self.site),
         }
     }
 

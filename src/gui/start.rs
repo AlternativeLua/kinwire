@@ -92,12 +92,26 @@ impl Shell {
                 Told::Ended { failed, problem } => {
                     let words = if *failed { "It stopped with an error" } else { "It has ended" };
                     session.over = Some(problem.clone().unwrap_or_else(|| words.into()));
+                    if let (false, Some(login)) = (*failed, session.sets_up.clone()) {
+                        return this.is_set_up(id, login, window, cx);
+                    }
                 }
                 Told::Again => this.again(id, window, cx),
             }
             cx.notify();
         });
-        self.sessions.push(Open { id, name, icon, title: String::new(), calls: false, over: None, launch, view, _told: told });
+        self.sessions.push(Open {
+            id,
+            name,
+            icon,
+            title: String::new(),
+            calls: false,
+            over: None,
+            sets_up: None,
+            launch,
+            view,
+            _told: told,
+        });
         self.go_to_session(id, window, cx);
     }
 
@@ -106,7 +120,8 @@ impl Shell {
         let Some(at) = self.sessions.iter().position(|s| s.id == id) else { return };
         let old = self.sessions.remove(at);
         self.open_session(old.launch.clone(), old.icon, window, cx);
-        if let Some(new) = self.sessions.pop() {
+        if let Some(mut new) = self.sessions.pop() {
+            (new.title, new.sets_up) = (old.title, old.sets_up);
             self.sessions.insert(at, new);
         }
     }

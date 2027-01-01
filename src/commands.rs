@@ -13,6 +13,7 @@ use kinwire::net::PeerChange;
 use kinwire::node::{Opening, Overview, Settings, more_say};
 use kinwire::providers::{self, Kind, Login};
 use kinwire::runs::{self, Plan, Planned, Report, RunView};
+use kinwire::setup;
 use kinwire::short;
 use kinwire::store::Forget;
 use kinwire::wire::{Credit, Invite, Level, now};
@@ -264,6 +265,10 @@ pub async fn open_claude(home: &Home, args: Vec<OsString>) -> Result<()> {
 fn start(home: &Home, login: &Login, args: Vec<OsString>) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let provider = login.provider;
+    if provider.path().is_none() && setup::installer(provider).is_some() {
+        super::person_only()?;
+        connect(&login.key(), false, false)?;
+    }
     let path = provider.path().with_context(|| match provider.is_local() {
         true => format!("{} needs Claude Code as well. Get it at {}", provider.name, providers::ALL[0].site),
         false => provider.missing(),
@@ -306,14 +311,7 @@ fn claude_account(home: &Home, login: &Login, claude: &mut std::process::Command
     if !claude::has_plugin(&folder)
         && confirm("Each account has settings and plugins of its own, and this one does not have Kinwire yet. Install it there?")?
     {
-        for args in [["marketplace", "add", "AlternativeLua/kinwire"], ["install", "kinwire@kinwire", "--scope=user"]] {
-            let done = std::process::Command::new(claude.get_program())
-                .arg("plugin")
-                .args(args)
-                .env("CLAUDE_CONFIG_DIR", &folder)
-                .status();
-            ensure!(done.context("cannot start claude")?.success(), "the plugin was not installed");
-        }
+        setup::plugin(login)?;
     }
     // Whoever shows the limits of the plan does so for every account.
     if claude::limits(&claude::settings_file()?).unwrap_or(false) {
@@ -347,9 +345,9 @@ pub fn agents() -> Result<()> {
                 Err(_) => format!("not running; start it with: {start}"),
             },
             _ if provider.only_app() => {
-                format!("its app is here, but not its command {}; see {}", provider.program, provider.site)
+                format!("only its app is here; set it up with: kinwire connect {}", provider.id)
             }
-            _ if provider.path().is_none() => format!("not installed; see {}", provider.site),
+            _ if provider.path().is_none() => format!("not installed; set it up with: kinwire connect {}", provider.id),
             _ => "installed".into(),
         };
         println!("{} {:12} {state}", provider.icon, provider.name);
@@ -368,29 +366,23 @@ pub fn agents() -> Result<()> {
     Ok(())
 }
 
-pub fn connect(agent: &str, remove: bool) -> Result<()> {
+/// Gets an agent ready, or takes Kinwire out of it.
+pub fn connect(agent: &str, remove: bool, yes: bool) -> Result<()> {
     let login = providers::parse(agent)?;
-    ensure!(
-        login.provider.hooked(),
-        "Claude Code has a plugin for this, also with models on this computer: claude plugin install kinwire@kinwire"
-    );
+    ensure!(!login.provider.is_local(), "Claude Code works with the models on this computer: kinwire connect claude");
     if remove {
         connect::disconnect(&login)?;
         println!("Kinwire is no longer part of {}.", login.said());
         return Ok(());
     }
-    if connect::connected(&login) {
-        println!("Kinwire is part of {} already.", login.said());
-        return Ok(());
-    }
-    println!("{}", connect::means(login.provider));
-    if !confirm("Add them?")? {
+    let steps = setup::steps(&login);
+    println!("To set up {}, Kinwire will:", login.said());
+    steps.iter().enumerate().for_each(|(n, step)| println!("  {}. {step}", n + 1));
+    if !yes && !confirm("Go on?")? {
         println!("Nothing was changed.");
         return Ok(());
     }
-    connect::connect(&login)?;
-    println!("Kinwire is now part of {}. It counts for new sessions.", login.said());
-    Ok(())
+    setup::run(&login)
 }
 
 fn plan_limits(home: &Home, value: &str) -> Result<()> {

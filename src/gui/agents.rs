@@ -1,9 +1,9 @@
 //! The coding agents that can work here, and whether Kinwire is a part of each: to add it, to sign in, and to begin with one.
 
 use super::parts::{self, Mark, Tipped as _};
-use super::{Front, Shell};
+use super::{Front, Place, Shell};
 use crate::providers::{self, Kind, Login, Provider};
-use crate::{claude, connect};
+use crate::{connect, setup};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _,
     TestSupportExt as _, Window, assets::IconName, div, px,
@@ -35,12 +35,8 @@ pub fn look() -> Vec<(Login, Standing)> {
         _ if provider.only_app() => vec![(login(provider, ""), Standing::OnlyApp)],
         _ if provider.path().is_none() => vec![(login(provider, ""), Standing::Missing)],
         _ => {
-            let stands = |l: &Login| match l.provider.hooked() {
-                true => connect::connected(l),
-                false => l.folder().is_ok_and(|f| claude::has_plugin(&f)),
-            };
             let all = provider.logins().into_iter();
-            all.map(|l| if stands(&l) { (l, Standing::Connected) } else { (l, Standing::Alone) }).collect()
+            all.map(|l| if setup::takes_part(&l) { (l, Standing::Connected) } else { (l, Standing::Alone) }).collect()
         }
     });
     each.collect()
@@ -84,25 +80,29 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_in_terminal(&mut self, login: &Login, window: &mut Window, cx: &mut Context<Self>) {
+    /// The one a session would begin in, so that no other folder turns up among the projects.
+    fn some_project(&self) -> std::path::PathBuf {
         let folder = self.chats.draft.folder.clone().or_else(|| self.rooms().first().map(|(_, path)| path.clone()));
-        let folder = folder.or_else(std::env::home_dir).unwrap_or_else(|| "/".into());
+        folder.or_else(std::env::home_dir).unwrap_or_else(|| "/".into())
+    }
+
+    fn open_in_terminal(&mut self, login: &Login, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.some_project();
         let args = super::start::arguments(Some(login), &[]);
         let launch = super::Launch { program: self.program.clone(), args, folder, path: self.path.clone() };
         self.front = None;
         self.open_session(launch, login.provider.icon, window, cx);
     }
 
-    /// Adds Kinwire to an agent or takes it out again, which changes that agent’s own settings.
-    pub(super) fn connect_agent(&mut self, login: Login, on: bool, cx: &mut Context<Self>) {
+    /// Takes Kinwire out of an agent again, which changes that agent’s own settings.
+    fn disconnect_agent(&mut self, login: Login, cx: &mut Context<Self>) {
         let name = login.name();
-        self.say(true, format!("{} {name}…", if on { "Adding Kinwire to" } else { "Taking Kinwire out of" }));
-        let done = cx.background_spawn(async move { if on { connect::connect(&login) } else { connect::disconnect(&login) } });
+        self.say(true, format!("Taking Kinwire out of {name}…"));
+        let done = cx.background_spawn(async move { connect::disconnect(&login) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             super::reach(&this, cx, |this, _, cx| {
                 match done {
-                    Ok(()) if on => this.say(true, format!("Kinwire is part of {name} now. It counts for new sessions")),
                     Ok(()) => this.say(true, format!("Kinwire is no longer part of {name}")),
                     Err(error) => this.say(false, super::pages::sentence(&format!("{error:#}"))),
                 }
@@ -115,18 +115,47 @@ impl Shell {
         cx.notify();
     }
 
-    /// What is said before Kinwire changes the settings of an agent.
-    pub(super) fn connect_dialog(&self, login: &Login, cx: &mut Context<Self>) -> Div {
+    /// What will happen, before any of it does.
+    pub(super) fn setup_agent_dialog(&self, login: &Login, steps: &[String], cx: &mut Context<Self>) -> Div {
         let to = login.clone();
         let no = parts::text_button("no", "Not now").on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
-        let yes = parts::primary_button("connect-it", "Add it").icon(IconName::Plus);
-        let yes = yes.on_click(cx.listener(move |this, _, window, cx| {
-            this.front = None;
-            this.open_settings_at(super::settings::AGENTS, window, cx);
-            this.connect_agent(to.clone(), true, cx);
+        let yes = parts::primary_button("set-it-up", "Set up").on_click(cx.listener(move |this, _, window, cx| {
+            this.set_up(to.clone(), window, cx);
         }));
-        let words = parts::muted(connect::means(login.provider));
-        div().flex().flex_col().child(words).child(div().flex().justify_end().gap_2().pt_6().child(no).child(yes))
+        let steps = steps.iter().enumerate().map(|(n, step)| {
+            let number = parts::muted(format!("{}", n + 1)).w(px(12.0)).flex_none();
+            div().flex().gap_2().child(number).child(div().flex_1().min_w_0().child(step.clone()))
+        });
+        let after = parts::muted("You see each step as it happens. Then a session with it opens.").pt_2();
+        let buttons = div().flex().justify_end().gap_2().pt_6().child(no).child(yes);
+        div().flex().flex_col().gap_2().children(steps.collect::<Vec<_>>()).child(after).child(buttons)
+    }
+
+    /// Runs in a terminal of the window, as the installer and the sign-in may ask something.
+    fn set_up(&mut self, login: Login, window: &mut Window, cx: &mut Context<Self>) {
+        let key = if login.key().is_empty() { login.provider.id.to_string() } else { login.key() };
+        let args = ["connect", key.as_str(), "--yes"].map(Into::into).into();
+        let folder = self.some_project();
+        let launch = super::Launch { program: self.program.clone(), args, folder, path: self.path.clone() };
+        self.front = None;
+        self.open_session(launch, login.provider.icon, window, cx);
+        if let Some(session) = self.sessions.last_mut() {
+            session.title = format!("Set up {}", login.name());
+            session.sets_up = Some(login);
+        }
+    }
+
+    /// It went well, so the first session with it is next, unless the person went on to something else.
+    pub(super) fn is_set_up(&mut self, id: u64, login: Login, window: &mut Window, cx: &mut Context<Self>) {
+        let waits = self.place == Place::Terminal(id) && self.front.is_none();
+        self.look_at_agents(cx);
+        self.look_for_logins(cx);
+        self.say(true, format!("{} is ready", login.name()));
+        if waits {
+            self.end_session(id, window, cx);
+            self.begin_with(login, window, cx);
+        }
+        cx.notify();
     }
 
     /// A line for each agent, with what there is to do next, and the words it is found by.
@@ -140,12 +169,14 @@ impl Shell {
             let key = if login.key().is_empty() { "claude".to_string() } else { login.key() };
             let id = |what: &str| SharedString::from(format!("{what}-{key}"));
             let (sign, word, about) = match stands {
-                Standing::Missing => (Mark::Empty, "Not installed".to_string(), "Install it, and it can work here as well"),
-                Standing::OnlyApp => (Mark::Waits, "Command missing".into(), ""),
-                Standing::Alone if provider.hooked() => {
+                Standing::Missing => (Mark::Empty, "Not set up".to_string(), "Kinwire can get it for you"),
+                Standing::OnlyApp => {
+                    (Mark::Waits, "Not set up".into(), "Its app is here. Kinwire also needs its command, and can get it")
+                }
+                Standing::Alone => {
                     (Mark::Waits, "Not connected".into(), "Its sessions run here, but without messages, locks and tasks")
                 }
-                Standing::Alone => (Mark::Waits, "Without the plugin".into(), "Run in it: /plugin install kinwire@kinwire"),
+
                 Standing::Connected => (Mark::Good, "Connected".into(), "Takes part in messages, locks and tasks"),
                 Standing::Models(0) => (Mark::Empty, "No models yet".into(), "Get a model there first"),
                 Standing::Models(n) => {
@@ -156,7 +187,6 @@ impl Shell {
             };
             let about = match stands {
                 Standing::Asleep(start) => format!("{about}. Start it with: {start}"),
-                Standing::OnlyApp => format!("The app is here. Kinwire also needs its command, {}", provider.program),
                 _ => about.to_string(),
             };
             let words = div().flex().flex_col().flex_1().min_w_0().child(login.name());
@@ -168,14 +198,14 @@ impl Shell {
             };
             let mut does: Vec<AnyElement> = Vec::new();
             match stands {
-                Standing::Missing | Standing::OnlyApp | Standing::Asleep(_) => does.push(get()),
-                Standing::Alone if provider.hooked() => {
+                Standing::Asleep(_) => does.push(get()),
+                Standing::Missing | Standing::OnlyApp | Standing::Alone => {
                     let to = login.clone();
-                    let button = parts::text_button(id("connect"), "Connect…").icon(IconName::Plus);
+                    let button = parts::text_button(id("set-up"), "Set up…").icon(IconName::Plus);
                     does.push(
                         button
                             .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
-                                this.front = Some(Front::Connect(to.clone()));
+                                this.front = Some(Front::SetUp(to.clone(), setup::steps(&to)));
                                 window.focus(&this.focus, cx);
                                 cx.notify();
                             }))
@@ -187,7 +217,7 @@ impl Shell {
                     let button = parts::text_button(id("disconnect"), "Disconnect");
                     does.push(
                         button
-                            .on_click(cx.listener(move |this, _, _, cx| this.connect_agent(to.clone(), false, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.disconnect_agent(to.clone(), cx)))
                             .into_any_element(),
                     );
                 }

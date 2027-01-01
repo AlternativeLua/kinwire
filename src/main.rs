@@ -137,12 +137,15 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
     },
-    /// Show the agents Kinwire works with, or add it to one: `kinwire connect codex/work`
+    /// Show the agents Kinwire works with, or set one up: gets its command, adds Kinwire and signs you in
     Connect {
         agent: Option<String>,
         /// Take Kinwire out of it again
         #[arg(long, requires = "agent")]
         remove: bool,
+        /// Do not ask first
+        #[arg(long, short, requires = "agent", conflicts_with = "remove")]
+        yes: bool,
     },
     /// Open Claude Code with the account chosen for this project
     Claude {
@@ -470,7 +473,7 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Open { with, args } => commands::open(&home, with, args).await,
         Cmd::Claude { args } => commands::open_claude(&home, args).await,
         Cmd::Connect { agent: None, .. } => commands::agents(),
-        Cmd::Connect { agent: Some(agent), remove } => commands::connect(&agent, remove),
+        Cmd::Connect { agent: Some(agent), remove, yes } => commands::connect(&agent, remove, yes),
         Cmd::Room(command) => commands::room(&home, command).await,
         Cmd::Invite { mine, room, minutes, long } => commands::invite(&home, mine, room, minutes, long).await,
         Cmd::Join { code } => commands::join(&home, code.join(" ")).await,

@@ -40,6 +40,8 @@ enum Does {
     Effort(String),
     Provider(Option<Login>),
     Open(Side),
+    /// The settings, where the others can be set up.
+    Agents,
     Nothing,
 }
 
@@ -161,7 +163,10 @@ impl Shell {
                 if self.chats.logins.is_none() {
                     rows.push(row("no-provider", "Looking for others…", Does::Nothing));
                 }
-                (rows, vec![1])
+                let more = Row { icon: Some(IconName::Plus), ..row("more-agents", "Set up another…", Does::Agents) };
+                let lines = if rows.len() > 1 { vec![1, rows.len()] } else { vec![1] };
+                rows.push(more);
+                (rows, lines)
             }
         }
     }
@@ -191,6 +196,10 @@ impl Shell {
     fn take_row(&mut self, does: Does, window: &mut Window, cx: &mut Context<Self>) {
         match does {
             Does::Nothing => return,
+            Does::Agents => {
+                self.chats.picker = None;
+                return self.open_settings_at(super::settings::AGENTS, window, cx);
+            }
             Does::Open(side) => {
                 if let Some(picker) = &mut self.chats.picker {
                     (picker.side, picker.within, picker.at) = (Some(side), true, 0);

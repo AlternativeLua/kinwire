@@ -425,9 +425,9 @@ fn computers_show_what_they_are_and_how_busy() {
 
 fn other_agents_are_connected_and_work_here() {
     let mut window = window();
-    go(&mut window, &["press:cmd-,", "click:kind-Agents", "click:connect-grok"]);
+    go(&mut window, &["press:cmd-,", "click:kind-Agents", "click:set-up-grok"]);
     // It changes the settings of another program, so it is said first.
-    has(&mut window, "front: connect grok?");
+    has(&mut window, "front: set up grok?");
     go(&mut window, &["click:no", "press:cmd-,", "click:kind-Agents", "click:begin-grok"]);
     has(&mut window, "place: new");
     go(&mut window, &["click:model"]);
@@ -435,7 +435,17 @@ fn other_agents_are_connected_and_work_here() {
     go(&mut window, &["press:escape", "click:mode"]);
     assert!(window.step("click:Plan first: makes a plan and changes nothing").is_err());
     go(&mut window, &["press:escape", "press:cmd-,", "type:antigravity", "wait:front: settings"]);
-    assert!(window.ids().unwrap().iter().any(|id| id.starts_with("get-antigravity")));
+    // One that fails stays, with what it said last.
+    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-Agents", "click:set-up-grok", "click:set-it-up"]);
+    go(&mut window, &["wait:It stopped with an error"]);
+    has(&mut window, "place: terminal");
+    // One that goes well leads to the first session with it.
+    go(&mut window, &["press:cmd-,", "click:kind-Agents", "click:set-up-antigravity", "click:set-it-up"]);
+    go(&mut window, &["wait:None", "press:enter", "wait:Antigravity is ready"]);
+    has(&mut window, "place: new");
+    // The others are found from the menu of a session as well.
+    go(&mut window, &["click:model", "click:provider", "click:more-agents"]);
+    has(&mut window, "front: settings: Agents");
 }
 
 fn an_environment_has_a_page_of_settings() {

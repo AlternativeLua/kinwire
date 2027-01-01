@@ -250,6 +250,8 @@ struct Open {
     calls: bool,
     /// Why it is over, once it is.
     over: Option<String>,
+    /// The agent that is made ready in it, where it is for that.
+    sets_up: Option<crate::providers::Login>,
     launch: Launch,
     view: Entity<Terminal>,
     _told: Subscription,
@@ -264,8 +266,8 @@ enum Front {
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
     Team(team::Setup),
-    /// Whether Kinwire may be added to this agent.
-    Connect(crate::providers::Login),
+    /// Whether this agent may be set up, and what that means.
+    SetUp(crate::providers::Login, Vec<String>),
     /// One of the computers, by its name.
     Computer(String),
     /// What there is to say about a task, by its name.
@@ -957,7 +959,7 @@ impl Shell {
             Some(Front::Name(..)) => "name?".into(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
-            Some(Front::Connect(login)) => format!("connect {}?", login.key()),
+            Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),
             Some(Front::Computer(name)) => format!("computer {name}"),
             Some(Front::Search(palette)) => palette.state(),
             Some(Front::Commit(c)) => c.state(),
