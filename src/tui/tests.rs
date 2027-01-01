@@ -120,6 +120,7 @@ fn full() -> Overview {
             show_rooms: vec![],
             account_switch: "off".into(),
             account_spares: String::new(),
+            account_models: String::new(),
             help: "off".into(),
             help_after: 10,
             contact: String::new(),
@@ -1362,6 +1363,7 @@ fn used() -> Vec<(String, Usage)> {
         five_hour,
         seven_day,
         seen_at: now() - age * 60_000,
+        ..Plan::default()
     };
     vec![
         (
@@ -1469,7 +1471,13 @@ fn settings_can_reach_account_switch() {
     let mut app = app(full());
     app.go(Tab::Settings);
     let text = screen(&app, 130, 50);
-    assert!(text.contains("Account switch") && text.contains("Off") && text.contains("Spare accounts"), "{text}");
+    assert!(
+        text.contains("Account switch")
+            && text.contains("Off")
+            && text.contains("Spare accounts")
+            && text.contains("Models to switch to"),
+        "{text}"
+    );
     select(&mut app, Row::Set(Set::AccountSwitch));
     press(&mut app, &[Enter]);
     let menu = screen(&app, 130, 50);
@@ -1482,6 +1490,11 @@ fn settings_can_reach_account_switch() {
         matches!(&act[..], [Act::Call(Request::Configure { key, value }, _)] if key == "account-switch" && value == "hit"),
         "{act:?}"
     );
+    select(&mut app, Row::Set(Set::AccountSpares));
+    press(&mut app, &[Enter]);
+    let ticks = screen(&app, 130, 50);
+    assert!(ticks.contains("Spare accounts") && ticks.contains("Tick the accounts"), "{ticks}");
+    press(&mut app, &[Esc]);
     select(&mut app, Row::Set(Set::Room("game".into())));
     press(&mut app, &[Enter]);
     assert!(screen(&app, 130, 50).contains("Account switch: as in the other rooms"));

@@ -124,6 +124,12 @@ pub fn switched(open: &Opening, why: &str) -> String {
     }
 }
 
+/// What to say when only the model changed.
+pub fn switched_model(from: &str, to: &str) -> String {
+    let from = if from.is_empty() { "The usual model" } else { from };
+    format!("{from} has reached its own limit, so this session uses {to}.")
+}
+
 pub fn stuck(open: &Opening) -> String {
     format!(
         "{} has reached the amount for switching, and no other account can be used. Opening it anyway.",

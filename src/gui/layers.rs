@@ -186,7 +186,9 @@ impl Shell {
     /// Chooses the nth thing in the menu on top.
     fn choose(&mut self, n: usize, code: KeyCode, window: &mut Window, cx: &mut Context<Self>) {
         self.keys = false;
-        if let Some(Layer::Menu { at, .. } | Layer::Agent { at, .. } | Layer::Rooms { at, .. }) = self.brain.layers.last_mut() {
+        if let Some(Layer::Menu { at, .. } | Layer::Agent { at, .. } | Layer::Rooms { at, .. } | Layer::Spares { at, .. }) =
+            self.brain.layers.last_mut()
+        {
             *at = n;
         }
         self.press(code, window, cx);
@@ -301,6 +303,32 @@ impl Shell {
                 let title = peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}"));
                 let list = div().flex().flex_col().pt_3().children(rows).into_any_element();
                 Card { title, body: vec![quiet(text.into()), list, foot.into_any_element()], wide: 480.0 }
+            }
+            Layer::Spares { items, at } => {
+                let text = "Tick the accounts that may take the work. Leave them all on to use every other account here.";
+                let rows = items.iter().enumerate().map(|(n, (key, on))| {
+                    let press = cx.listener(move |this, _, window: &mut Window, cx| {
+                        this.choose(n, KeyCode::Char(' '), window, cx);
+                    });
+                    parts::row(("spare", n), self.keys && n == *at)
+                        .child(parts::mark(if *on { Mark::Good } else { Mark::Empty }))
+                        .child(providers::label(key))
+                        .on_click(press)
+                        .test_support()
+                });
+                let go = parts::primary_button("done", "Continue")
+                    .on_click(cx.listener(|this, _, window, cx| this.choose(0, KeyCode::Enter, window, cx)));
+                let foot = div().flex().justify_end().pt_6().child(go);
+                let list = if items.is_empty() {
+                    quiet("No account is signed in here.".into())
+                } else {
+                    div().flex().flex_col().pt_3().children(rows).into_any_element()
+                };
+                Card {
+                    title: "Spare accounts".into(),
+                    body: vec![quiet(text.into()), list, foot.into_any_element()],
+                    wide: 480.0,
+                }
             }
             Layer::Code { .. } => self.code(layer, cx),
             Layer::Ask { title, hint, fields, problem, .. } => {

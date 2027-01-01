@@ -195,6 +195,7 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
             | "keep-days"
             | "account-switch"
             | "account-spares"
+            | "account-models"
     ) {
         bail!("there is no setting called {name}; see: kinwire set");
     }
@@ -226,22 +227,41 @@ fn remote_control(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The model named on the command line, if any.
+fn named_model(args: &[OsString]) -> String {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(text) = arg.to_str() else { continue };
+        if text == "--model" {
+            return args.next().and_then(|m| m.to_str()).unwrap_or_default().into();
+        }
+        if let Some(model) = text.strip_prefix("--model=") {
+            return model.into();
+        }
+    }
+    String::new()
+}
+
 /// The agent and account of this project. Switching happens only when the person turned it on.
-async fn chosen(home: &Home) -> Result<Opening> {
+async fn chosen(home: &Home, model: &str) -> Result<Opening> {
     ensure!(
         ipc::running(home).await || !home.stopped().exists(),
         "kinwire is stopped, so it cannot tell which account this project uses. Start it with: kinwire start"
     );
     ipc::ensure_running(home).await?;
     let folder = std::env::current_dir()?;
-    let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await?;
+    let open: Opening = ipc::call(home, &Request::AccountFor { folder, model: model.into() }).await?;
     if open.named
         && let Some(room) = &open.room
     {
         println!("#{room} uses {}.", providers::said(&open.preferred));
     }
     if let Some(why) = &open.why {
-        println!("{}", launch::switched(&open, why));
+        if open.login != open.preferred {
+            println!("{}", launch::switched(&open, why));
+        } else if !open.model.is_empty() {
+            println!("{}", launch::switched_model(model, &open.model));
+        }
     } else if open.blocked {
         println!("{}", launch::stuck(&open));
     }
@@ -249,17 +269,64 @@ async fn chosen(home: &Home) -> Result<Opening> {
 }
 
 pub async fn open(home: &Home, with: Option<String>, args: Vec<OsString>) -> Result<()> {
-    let login = match with {
-        Some(with) => providers::parse(&with)?,
-        None => providers::parse(&chosen(home).await?.login)?,
+    let (login, model) = match with {
+        Some(with) => (providers::parse(&with)?, String::new()),
+        None => {
+            let open = chosen(home, &named_model(&args)).await?;
+            let args = if open.clear_model { without_model(args) } else { args };
+            return start(home, &providers::parse(&open.login)?, with_model(args, &open.model));
+        }
     };
-    start(home, &login, args)
+    start(home, &login, with_model(args, &model))
 }
 
 pub async fn open_claude(home: &Home, args: Vec<OsString>) -> Result<()> {
-    let login = providers::parse(&chosen(home).await?.login)?;
+    let open = chosen(home, &named_model(&args)).await?;
+    let login = providers::parse(&open.login)?;
     ensure!(!login.provider.hooked(), "this project does not use Claude Code. Open it with: kinwire open");
-    start(home, &login, args)
+    let args = if open.clear_model { without_model(args) } else { args };
+    start(home, &login, with_model(args, &open.model))
+}
+
+/// Drops a Claude model when the session moves to another agent.
+fn without_model(args: Vec<OsString>) -> Vec<OsString> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for arg in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if arg == "--model" {
+            skip = true;
+            continue;
+        }
+        if arg.to_str().is_some_and(|a| a.starts_with("--model=")) {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// Puts the switched model in place of the one that was named, or in front when none was.
+fn with_model(mut args: Vec<OsString>, model: &str) -> Vec<OsString> {
+    if model.is_empty() {
+        return args;
+    }
+    if let Some(at) = args.iter().position(|a| a == "--model")
+        && let Some(named) = args.get_mut(at + 1)
+    {
+        *named = model.into();
+        return args;
+    }
+    if let Some(at) = args.iter().position(|a| a.to_str().is_some_and(|a| a.starts_with("--model="))) {
+        args[at] = format!("--model={model}").into();
+        return args;
+    }
+    let mut out = vec!["--model".into(), model.into()];
+    out.extend(args);
+    out
 }
 
 /// Becomes the agent, so that the terminal is all its own.
@@ -433,10 +500,16 @@ pub async fn settings(home: &Home) -> Result<()> {
     println!("plan-limits     {limits:10} on or off: show on the Usage page how much of your plan is used");
     let switch = if s.account_switch.is_empty() { "off" } else { &s.account_switch };
     println!("account-switch  {switch:10} off, hit, near, or 1 to 100: open another account when a limit is reached");
-    let spares = if s.account_spares.is_empty() { "every other" } else { &s.account_spares };
+    let spares = match s.account_spares.as_str() {
+        "" => "every other",
+        "none" => "none",
+        names => names,
+    };
     println!(
-        "account-spares  {spares:10} accounts that may be used instead, such as usual work codex. Empty means every other Claude account"
+        "account-spares  {spares:10} accounts that may be used instead, such as usual work codex. Empty means every other login here. none means no spare"
     );
+    let models = if s.account_models.is_empty() { kinwire::switch::MODELS } else { &s.account_models };
+    println!("account-models  {models:10} models to try, in order, when the current one has reached its own limit");
     let all: Overview = ipc::call(home, &Request::Overview).await?;
     for (room, key, value) in all.room_settings {
         println!("in #{room}: {key} {value}");

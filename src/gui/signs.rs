@@ -73,6 +73,7 @@ pub fn of_setting(set: &Set) -> IconName {
         Set::Limits => IconName::Gauge,
         Set::AccountSwitch => IconName::Repeat,
         Set::AccountSpares => IconName::Users,
+        Set::AccountModels => IconName::SortAscending,
         Set::Room(_) => IconName::Folder,
         Set::AddRoom => IconName::FolderPlus,
         Set::Help => IconName::HandHelping,
@@ -125,7 +126,7 @@ pub fn of_choice(choice: &Choice) -> Option<IconName> {
         Choice::Write(_) => IconName::PenLine,
         Choice::Do(act) => return of_act(act),
         Choice::Open(layer) => match &**layer {
-            Layer::Rooms { .. } => IconName::Users,
+            Layer::Rooms { .. } | Layer::Spares { .. } => IconName::Users,
             Layer::Ask { form: Form::Join, .. } => IconName::KeyRound,
             Layer::Ask { form: Form::Rename(_), .. } => IconName::Pencil,
             Layer::Ask { form: Form::Failed { .. }, .. } => IconName::X,

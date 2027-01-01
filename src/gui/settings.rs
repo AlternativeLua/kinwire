@@ -1,12 +1,17 @@
 //! The settings, in a window in front of everything: kinds of settings at the left, with a search above them.
 
+use super::agents::Standing;
 use super::layers::small_icon;
 use super::menu::{DropdownMenu as _, PopupMenuItem};
 use super::parts;
 use super::{Front, Shell, motion, signs, theme};
+use crate::ipc::Request;
 use crate::node::Overview;
+use crate::providers::{self, Login};
+use crate::switch;
 use crate::tui::view::{self, Setting};
-use crate::tui::{Row, Set, Tab};
+use crate::tui::{Act, Row, Set, Tab};
+use crate::wire::now;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -49,7 +54,7 @@ const NOTIFICATIONS: &str = "Notifications";
 fn kind_of(set: &Set) -> (&'static str, IconName) {
     match set {
         Set::Device | Set::Person | Set::Network => ("This computer", IconName::Laptop),
-        Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares => ("Accounts", IconName::Gauge),
+        Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares | Set::AccountModels => ("Accounts", IconName::Gauge),
         Set::Room(_) | Set::AddRoom => (ENVIRONMENTS, IconName::Folder),
         Set::Help | Set::HelpAfter => (COMPUTERS, IconName::Network),
         Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => (AGENTS, IconName::Bot),
@@ -101,6 +106,9 @@ impl Shell {
         .detach();
         search.update(cx, |search, cx| search.focus(window, cx));
         self.look_at_agents(cx);
+        if self.brain.usage.is_none() {
+            self.act(|_| vec![Act::Usage], window, cx);
+        }
         self.brain.layers.clear();
         self.front = Some(Front::Settings(Sheet { search, kind: WINDOW, room: None, scroll: ScrollHandle::new() }));
         cx.notify();
@@ -278,22 +286,130 @@ impl Shell {
         Some(Line { words, element: element.test_support().into_any_element() })
     }
 
+    /// Accounts that can take work here, from the same look as the Agents page.
+    fn spare_keys(&self, spares: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        if let Some(all) = &self.chats.agents {
+            for (login, stands) in all {
+                match stands {
+                    Standing::Connected | Standing::Alone => keys.push(login.key()),
+                    Standing::Models(n) if *n > 0 => {
+                        keys.extend(login.provider.logins().into_iter().filter(Login::ready).map(|l| l.key()));
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            keys = switch::logins_here();
+        }
+        if spares.trim() != "none" {
+            for name in spares.split_whitespace() {
+                let key = if name == "usual" { String::new() } else { name.into() };
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
+    }
+
+    fn plan_used(&self, key: &str) -> Option<f64> {
+        let device = self.brain.data.as_ref()?.device.as_str();
+        let usage = self.brain.usage.as_ref()?;
+        let plans = &usage.iter().find(|(computer, _)| computer == device)?.1.plans;
+        let plan = plans.iter().find(|plan| plan.login == key)?;
+        switch::plan_used(plan, now())
+    }
+
+    fn spare_lines(&self, spares: &str, cx: &mut Context<Self>) -> Vec<Line> {
+        let mut lines = Vec::new();
+        let about = view::about_setting(&Set::AccountSpares);
+        let head = parts::heading("May take over").pt_2().into_any_element();
+        lines.push(Line { words: format!("spare accounts may take over {about}"), element: head });
+        if self.chats.agents.is_none() {
+            let line = parts::muted("Looking for accounts…").py_2().into_any_element();
+            lines.push(Line { words: "looking for accounts".into(), element: line });
+            return lines;
+        }
+        let keys = self.spare_keys(spares);
+        if keys.is_empty() {
+            let line = parts::muted("No account is signed in here.").py_2().into_any_element();
+            lines.push(Line { words: "no account signed in".into(), element: line });
+            return lines;
+        }
+        for key in keys {
+            let login = providers::parse(&key).ok();
+            let name = login.as_ref().map(Login::name).unwrap_or_else(|| key.clone());
+            let used = self.plan_used(&key).map(|used| format!("{used:.0}%"));
+            let on = switch::spare_on(spares, &key);
+            let id = if key.is_empty() { "claude".to_string() } else { key.clone() };
+            let to = key.clone();
+            let press = cx.listener(move |this, _: &bool, window, cx| this.toggle_spare(to.clone(), window, cx));
+            let switch = Switch::new(SharedString::from(format!("spare-{id}")))
+                .small()
+                .checked(on)
+                .accessibility_label(name.clone())
+                .on_click(press);
+            let mut row = parts::row(SharedString::from(format!("spare-row-{id}")), false).py_2();
+            if let Some(login) = &login {
+                row = row.child(parts::agent_icon(login.provider.icon));
+            }
+            row = row.child(div().flex_1().min_w_0().truncate().child(name.clone()));
+            if let Some(used) = &used {
+                row = row.child(parts::muted(used.clone()).flex_none());
+            }
+            row = row.child(div().flex_none().pl_4().child(switch));
+            let words = format!("{name} {key} spare account take over {}", used.unwrap_or_default());
+            lines.push(Line { words, element: row.test_support().into_any_element() });
+        }
+        lines
+    }
+
+    fn toggle_spare(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(spares) = self.brain.data.as_ref().map(|d| d.settings.account_spares.clone()) else { return };
+        let all = self.spare_keys(&spares);
+        let mut on: Vec<String> = all.iter().filter(|here| switch::spare_on(&spares, here)).cloned().collect();
+        match on.iter().position(|here| here == &key) {
+            Some(at) => {
+                on.remove(at);
+            }
+            None => on.push(key),
+        }
+        let value = switch::store_spares(on.iter().map(String::as_str), &all);
+        let done = match value.as_str() {
+            "" => "Every other account here may be used when switching".into(),
+            "none" => "No other account may be used when switching".into(),
+            names => format!("Spares: {names}"),
+        };
+        self.act(
+            |_| vec![Act::Call(Request::Configure { key: "account-spares".into(), value: value.clone() }, done.clone())],
+            window,
+            cx,
+        );
+    }
+
     fn kinds(&self, cx: &mut Context<Self>) -> Vec<Kind> {
         let mut kinds: Vec<Kind> = vec![(WINDOW, IconName::LayoutDashboard, self.window_lines(cx))];
-        let Some(d) = &self.brain.data else { return kinds };
+        let Some(data) = self.brain.data.clone() else { return kinds };
+        let d = &data;
+        let spares = d.settings.account_spares.clone();
         for row in self.brain.rows_of(Tab::Settings) {
             let Row::Set(set) = row else { continue };
             let (name, icon) = kind_of(&set);
-            let line = match &set {
-                Set::Room(room) => {
-                    self.room_line(room, cx).map(|element| Line { words: format!("{room} environment room folder"), element })
-                }
-                _ => self.set_line(d, &set, cx),
+            let extra = match &set {
+                Set::Room(room) => self
+                    .room_line(room, cx)
+                    .map(|element| Line { words: format!("{room} environment room folder"), element })
+                    .into_iter()
+                    .collect(),
+                Set::AccountSpares => self.spare_lines(&spares, cx),
+                _ => self.set_line(d, &set, cx).into_iter().collect(),
             };
-            let Some(line) = line else { continue };
-            match kinds.iter_mut().find(|(known, ..)| *known == name) {
-                Some((.., lines)) => lines.push(line),
-                None => kinds.push((name, icon, vec![line])),
+            for line in extra {
+                match kinds.iter_mut().find(|(known, ..)| *known == name) {
+                    Some((.., lines)) => lines.push(line),
+                    None => kinds.push((name, icon, vec![line])),
+                }
             }
         }
         // What is set for all of them stands below them.

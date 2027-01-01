@@ -147,7 +147,8 @@ async fn answer(home: &Home, event: &str, provider: &'static Provider, said: Sai
         "start" => {
             up_to_date(home).await?;
             let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
-            let open: Opening = ipc::call(home, &Request::AccountFor { folder: said.cwd }).await.unwrap_or_default();
+            let open: Opening =
+                ipc::call(home, &Request::AccountFor { folder: said.cwd, model: String::new() }).await.unwrap_or_default();
             let new = !matches!(said.source.as_str(), "clear" | "compact");
             let warning = new.then(|| account_warning(&open, &providers::login_here(provider))).flatten();
             let mut text = welcome(&me);

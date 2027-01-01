@@ -264,7 +264,7 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     };
     let folder = caller.cwd.clone();
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
-    let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await.unwrap_or_default();
+    let open: Opening = ipc::call(home, &Request::AccountFor { folder, model: String::new() }).await.unwrap_or_default();
     let new = !matches!(input.source.as_str(), "clear" | "compact");
     let warning = new.then(|| account_warning(&open, &here)).flatten();
     let text = welcome(&me);

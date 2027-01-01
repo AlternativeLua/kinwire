@@ -144,8 +144,13 @@ impl Shell {
                 if !plan.login.is_empty() || plans.len() > 1 {
                     lines.push(note(providers::label(&plan.login)));
                 }
-                let windows =
-                    [("5 hours", IconName::Clock, &plan.five_hour), ("7 days", IconName::CalendarDays, &plan.seven_day)];
+                let windows = [
+                    ("5 hours", IconName::Clock, &plan.five_hour),
+                    ("7 days", IconName::CalendarDays, &plan.seven_day),
+                    ("Opus", IconName::Sparkles, &plan.seven_day_opus),
+                    ("Sonnet", IconName::Sparkles, &plan.seven_day_sonnet),
+                    ("Fable", IconName::Sparkles, &plan.seven_day_fable),
+                ];
                 for (name, icon, window) in windows {
                     let Some(window) = window else { continue };
                     let (used, end) = view::limit_words(window, plan.seen_at);

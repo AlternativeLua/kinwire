@@ -223,7 +223,11 @@ impl Talks for Claude {
             "system" => match line["subtype"].as_str().unwrap_or_default() {
                 "init" => {
                     let id = line["session_id"].as_str().unwrap_or_default().to_string();
-                    vec![News::Session(id), News::Began]
+                    let mut news = vec![News::Session(id), News::Began];
+                    if let Some(model) = line["model"].as_str().filter(|m| !m.is_empty()) {
+                        news.push(News::Using(model.into()));
+                    }
+                    news
                 }
                 "bridge_state" if matches!(line["state"].as_str(), Some("failed" | "disconnected")) => vec![News::Remote(None)],
                 "compact_boundary" => vec![News::Note { text: "What came before was summarised".into(), bad: false }],
@@ -269,11 +273,23 @@ impl Talks for Claude {
                 return (Vec::new(), vec![json!({ "type": "control_response", "response": error })]);
             }
             "control_cancel_request" => vec![News::Gone(line["request_id"].clone())],
-            "rate_limit_event" if line["rate_limit_info"]["status"] == "rejected" => {
-                let at = line["rate_limit_info"]["resetsAt"].as_i64().unwrap_or_default() * 1000 - crate::wire::now();
-                let minutes = (at.max(0) / 60_000) as u64;
-                let text = format!("The limit of the plan is reached. It starts anew in {}", crate::tui::view::soon(minutes));
-                vec![News::Note { text, bad: true }]
+            "rate_limit_event" => {
+                let info = &line["rate_limit_info"];
+                let mut news = Vec::new();
+                if let Some(limits) = crate::usage::Limits::from_event(info) {
+                    news.push(News::Limit(crate::usage::Line {
+                        session_id: line["session_id"].as_str().unwrap_or_default().into(),
+                        rate_limits: Some(limits),
+                        ..crate::usage::Line::default()
+                    }));
+                }
+                if info["status"] == "rejected" {
+                    let at = info["resetsAt"].as_i64().unwrap_or_default() * 1000 - crate::wire::now();
+                    let minutes = (at.max(0) / 60_000) as u64;
+                    let text = format!("The limit of the plan is reached. It starts anew in {}", crate::tui::view::soon(minutes));
+                    news.push(News::Note { text, bad: true });
+                }
+                news
             }
             "result" => {
                 let failed = line["is_error"].as_bool().unwrap_or_default() || line["subtype"] != "success";
@@ -439,5 +455,25 @@ mod tests {
             "{args}"
         );
         assert!(!arguments(&Options::default(), None).join(" ").contains("--model"));
+    }
+
+    #[test]
+    fn a_limit_of_the_plan_is_kept() {
+        let mut claude = Claude::new("/work".into());
+        let line = json!({
+            "type": "rate_limit_event",
+            "session_id": "s-1",
+            "rate_limit_info": {
+                "status": "allowed",
+                "unifiedWindows": { "seven_day_opus": { "utilization": 1.0, "resetsAt": 10 } }
+            }
+        });
+        let (news, _) = claude.heard(&line);
+        let News::Limit(limit) = &news[0] else { panic!("{news:?}") };
+        assert_eq!(limit.session_id, "s-1");
+        assert_eq!(limit.rate_limits.as_ref().unwrap().seven_day_opus.unwrap().used_percentage, 100.0);
+        let (news, _) =
+            claude.heard(&json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-opus-5-5" }));
+        assert_eq!(news[2], News::Using("claude-opus-5-5".into()));
     }
 }

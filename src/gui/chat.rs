@@ -411,6 +411,12 @@ impl Shell {
             self.chats.models.insert(login, models);
             return cx.notify();
         }
+        if let News::Limit(line) = &news {
+            self.told_limit(id, run, line, cx);
+        }
+        if let News::Switch(open) = news {
+            return self.took_switch(id, run, open, cx);
+        }
         if let News::Commands(commands) = news {
             // A real session has those of the person as well, so what it says counts more.
             let talk = self.chats.talk(id).map(|t| t.thread.login.clone());
@@ -963,7 +969,15 @@ impl Shell {
             (options.model, options.effort) = Default::default();
         }
         let (id, team) = (wire::new_id("t"), draft.team.clone());
-        let thread = Thread { id, folder: folder.clone(), login: login.key(), options, team, ..Thread::default() };
+        let thread = Thread {
+            id,
+            folder: folder.clone(),
+            login: login.key(),
+            options,
+            team,
+            fixed: draft.login.is_some(),
+            ..Thread::default()
+        };
         // The project's own account can be another one by now, for example when a limit was reached.
         let ask = draft.login.is_none();
         if !draft.worktree {
@@ -1031,9 +1045,84 @@ impl Shell {
         cx.notify();
     }
 
+    /// The model a session is using, including the usual one when that is known.
+    fn using_model(&self, login: &str, chosen: &str, known: &str) -> String {
+        if !chosen.is_empty() {
+            return chosen.into();
+        }
+        if !known.is_empty() {
+            return known.into();
+        }
+        self.chats
+            .models
+            .get(login)
+            .into_iter()
+            .flatten()
+            .find(|m| m.id.is_empty())
+            .map(|m| if m.real.is_empty() { m.name.clone() } else { m.real.clone() })
+            .unwrap_or_default()
+    }
+
+    /// Keeps what Claude Code said of the plan, and asks whether this session should switch.
+    fn told_limit(&mut self, id: &str, run: u64, line: &crate::usage::Line, cx: &mut Context<Self>) {
+        let Some(talk) = self.chats.talk(id).filter(|t| t.run == run) else { return };
+        let model = self.using_model(&talk.thread.login, &talk.thread.options.model, &talk.using);
+        let (login, folder, fixed) = (talk.thread.login.clone(), talk.thread.folder.clone(), talk.thread.fixed);
+        let Some(home) = self.chats.engine.home.clone() else { return };
+        let engine = self.chats.engine.clone();
+        let (id, line) = (id.to_string(), line.clone());
+        engine.clone().spawn(async move {
+            let session = if line.session_id.is_empty() { id.clone() } else { line.session_id.clone() };
+            let caller = crate::node::Caller { session, cwd: folder.clone(), ..crate::node::Caller::default() };
+            let request = Request::StatusLine { caller, login, line: Box::new(line) };
+            let _ = ipc::call::<()>(&home, &request).await;
+            if fixed {
+                return;
+            }
+            let request = Request::AccountFor { folder, model };
+            if let Ok(open) = ipc::call::<Opening>(&home, &request).await {
+                drop(engine.news.send((id, run, News::Switch(open))));
+            }
+        });
+        cx.notify();
+    }
+
+    /// Moves a conversation that may switch, when a limit was reached.
+    fn took_switch(&mut self, id: &str, run: u64, open: Opening, cx: &mut Context<Self>) {
+        let Some(talk) = self.chats.talk_mut(id).filter(|t| t.run == run && !t.thread.fixed) else { return };
+        let login_changed = open.login != talk.thread.login && providers::parse(&open.login).is_ok_and(|l| converses(&l));
+        let model_changed = !open.model.is_empty() && open.model != talk.thread.options.model;
+        if !login_changed && !model_changed {
+            if open.blocked {
+                talk.heard(News::Note { text: launch::stuck(&open), bad: false });
+                cx.notify();
+            }
+            return;
+        }
+        if login_changed {
+            if let Some(why) = &open.why {
+                talk.heard(News::Note { text: launch::switched(&open, why), bad: false });
+            }
+            talk.heard(News::Login(open.login.clone()));
+            if open.clear_model {
+                talk.heard(News::Model(String::new()));
+            }
+        }
+        if model_changed && !open.clear_model {
+            let from = talk.thread.options.model.clone();
+            talk.heard(News::Note { text: launch::switched_model(&from, &open.model), bad: false });
+            talk.heard(News::Model(open.model));
+        }
+        self.save(id);
+        self.start(id, false);
+        cx.notify();
+    }
+
     /// Starts the program behind a conversation. One that runs already ends first.
     fn start(&mut self, id: &str, ask: bool) {
         let (engine, path) = (self.chats.engine.clone(), self.path.clone());
+        let Some(talk) = self.chats.talk(id) else { return };
+        let model = self.using_model(&talk.thread.login, &talk.thread.options.model, &talk.using);
         let Some(talk) = self.chats.talk_mut(id) else { return };
         talk.run += 1;
         let (orders, received) = process::orders();
@@ -1047,16 +1136,30 @@ impl Shell {
             let (news, id) = (engine.news.clone(), thread.id.clone());
             let tell = move |heard: News| drop(news.send((id.clone(), run, heard)));
             let mut key = thread.login.clone();
+            let mut thread = thread;
             if ask && let Some(home) = &engine.home {
-                let request = Request::AccountFor { folder: thread.folder.clone() };
+                let request = Request::AccountFor { folder: thread.folder.clone(), model };
                 if let Ok(open) = ipc::call::<Opening>(home, &request).await
                     && providers::parse(&open.login).is_ok_and(|l| converses(&l))
                 {
-                    let words = open.why.as_ref().map(|why| launch::switched(&open, why));
-                    let words = words.or_else(|| open.blocked.then(|| launch::stuck(&open)));
-                    words.into_iter().for_each(|text| tell(News::Note { text, bad: false }));
-                    key = open.login;
-                    tell(News::Login(key.clone()));
+                    if open.login != thread.login {
+                        let words = open.why.as_ref().map(|why| launch::switched(&open, why));
+                        let words = words.or_else(|| open.blocked.then(|| launch::stuck(&open)));
+                        words.into_iter().for_each(|text| tell(News::Note { text, bad: false }));
+                        key = open.login;
+                        tell(News::Login(key.clone()));
+                        if open.clear_model {
+                            thread.options.model.clear();
+                            tell(News::Model(String::new()));
+                        }
+                    } else if open.blocked {
+                        tell(News::Note { text: launch::stuck(&open), bad: false });
+                    }
+                    if !open.clear_model && !open.model.is_empty() && open.model != thread.options.model {
+                        tell(News::Note { text: launch::switched_model(&thread.options.model, &open.model), bad: false });
+                        thread.options.model = open.model.clone();
+                        tell(News::Model(open.model));
+                    }
                 }
             }
             let first = thread.session.is_none();

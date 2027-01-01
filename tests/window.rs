@@ -258,6 +258,11 @@ fn settings_change_where_they_stand() {
     }
     go(&mut window, &["press:cmd-,"]);
     has(&mut window, "front: None");
+    // Switching can also move to another model, in the order the settings keep.
+    go(&mut window, &["press:cmd-,", "click:kind-Accounts", "click:set-AccountModels"]);
+    has(&mut window, "Models to switch to");
+    // Each account that may take over has a switch of its own.
+    go(&mut window, &["press:escape", "click:kind-Accounts", "click:spare-claude", "click:spare-codex"]);
 }
 
 fn everything_can_be_done_with_the_keyboard() {

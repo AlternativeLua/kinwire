@@ -835,6 +835,7 @@ impl Shell {
             return self.job_now(&job.id, "failed", "Its folder is not linked there any more", None);
         };
         let chosen = Some(&job.with).filter(|w| !w.is_empty()).and_then(|with| providers::parse(with).ok());
+        let fixed = chosen.is_some();
         let (ask, login) = (chosen.is_none(), chosen.unwrap_or_else(|| self.login_of(Some(&folder))));
         let (id, modes) = (new_id("t"), Mode::of(login.provider));
         // Nobody looks at it, so it is never without any limit.
@@ -842,7 +843,8 @@ impl Shell {
         let mode = if modes.contains(&mode) { mode } else { modes[0] };
         let (title, options) = (title_of(&job.text), Options { mode, ..Options::default() });
         let (job_id, login) = (Some(job.id.clone()), login.key());
-        let thread = Thread { id: id.clone(), folder, worktree, login, options, job: job_id, helps: true, ..Thread::default() };
+        let thread =
+            Thread { id: id.clone(), folder, worktree, login, options, job: job_id, helps: true, fixed, ..Thread::default() };
         self.chats.talks.push(Talk { thread, ..Talk::default() });
         self.deliver_first(&id, &Words::from(asked_for(&job).as_str()), ask, cx);
         if let Some(talk) = self.chats.talk_mut(&id) {

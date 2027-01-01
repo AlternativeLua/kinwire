@@ -507,7 +507,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             Layer::Menu { .. } | Layer::Agent { .. } => vec![("↑↓", "Move"), ("enter", "Choose"), ("esc", "Back")],
             Layer::Ask { fields, .. } if fields.len() > 1 => vec![("tab", "Next field"), ("enter", "Continue"), ("esc", "Back")],
             Layer::Ask { .. } => vec![("enter", "Continue"), ("esc", "Back")],
-            Layer::Rooms { .. } => vec![("space", "Tick"), ("enter", "Continue"), ("esc", "Back")],
+            Layer::Rooms { .. } | Layer::Spares { .. } => vec![("space", "Tick"), ("enter", "Continue"), ("esc", "Back")],
             Layer::Code { code, long, .. } => {
                 let mut hints = vec![("c", "Copy")];
                 hints.extend(code.short.is_some().then_some(("l", if *long { "Short code" } else { "Long code" })));
@@ -1104,7 +1104,13 @@ fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
                     right: None,
                 });
             }
-            for (name, window) in [("5 hours", &plan.five_hour), ("7 days", &plan.seven_day)] {
+            for (name, window) in [
+                ("5 hours", &plan.five_hour),
+                ("7 days", &plan.seven_day),
+                ("Opus", &plan.seven_day_opus),
+                ("Sonnet", &plan.seven_day_sonnet),
+                ("Fable", &plan.seven_day_fable),
+            ] {
                 items.extend(window.as_ref().map(|w| limit(name, w, plan.seen_at, look, width)));
             }
         }
@@ -1179,8 +1185,16 @@ pub(crate) fn setting(app: &App, d: &Overview, set: &Set, width: usize) -> Optio
         }
         Set::AccountSwitch => (None, "Account switch".into(), crate::switch::mode_name(&s.account_switch), false),
         Set::AccountSpares => {
-            let value = if s.account_spares.is_empty() { "Every other Claude account".into() } else { s.account_spares.clone() };
+            let value = match s.account_spares.as_str() {
+                "" => "Every other account here".into(),
+                "none" => "None".into(),
+                names => names.into(),
+            };
             (None, "Spare accounts".into(), value, false)
+        }
+        Set::AccountModels => {
+            let value = if s.account_models.is_empty() { crate::switch::MODELS.into() } else { s.account_models.clone() };
+            (None, "Models to switch to".into(), value, false)
         }
         Set::Room(name) => {
             let path = d.rooms.iter().find(|(n, _)| n == name).map(|(_, p)| p.display().to_string()).unwrap_or_default();
@@ -1245,10 +1259,11 @@ pub(crate) fn about_setting(set: &Set) -> &'static str {
         }
         Set::Limits => "How much of your Claude plan is used. Kinwire gets it as the status line of Claude Code.",
         Set::AccountSwitch => {
-            "Off until you turn it on. Then kinwire open can use another account when a limit is hit, near, or at a custom amount."
+            "Off until you turn it on. Then a session can use another account here, including another agent, or another model, when a limit is hit, near, or at a custom amount."
         }
-        Set::AccountSpares => {
-            "Accounts that may be used instead, also of other agents. Empty means every other Claude account here."
+        Set::AccountSpares => "Accounts that may take the work, including other agents. Empty means every other account here.",
+        Set::AccountModels => {
+            "When a model has reached its own limit, the next of these is used. Empty means fable, then opus, sonnet and haiku."
         }
         Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
         Set::AddRoom => "A room is one project folder that you can share with other people.",
@@ -1489,6 +1504,18 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
                     .push(Said { hit: Some(Hit::Item(items.len())), ..option("Link another folder", *at == items.len(), false) });
             }
             (peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}")), lines, 0)
+        }
+        Layer::Spares { items, at } => {
+            let mut lines = text("Tick the accounts that may take the work. Leave them all on to use every other account here.");
+            lines.push(blank());
+            if items.is_empty() {
+                lines.extend(text("No account is signed in here."));
+            }
+            lines.extend(items.iter().enumerate().map(|(n, (key, on))| {
+                let label = format!("[{}] {}", if *on { "x" } else { " " }, providers::label(key));
+                Said { hit: Some(Hit::Item(n)), ..option(&label, n == *at, false) }
+            }));
+            ("Spare accounts".into(), lines, 0)
         }
         Layer::Code { code, long, mine, rooms, expires, copied, .. } => {
             let short = code.short.as_ref().filter(|_| !long);

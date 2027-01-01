@@ -119,6 +119,9 @@ pub enum Request {
     },
     AccountFor {
         folder: PathBuf,
+        /// The model the session would use, so a model limit can choose another.
+        #[serde(default)]
+        model: String,
     },
     Session {
         address: String,
@@ -284,7 +287,7 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         }
         Request::WrittenIn { caller, path } => json(node.written_in(&caller, path)?),
         Request::StatusLine { caller, login, line } => json(node.status_line(&caller, &login, &line)?),
-        Request::AccountFor { folder } => json(node.account_for(&folder)?),
+        Request::AccountFor { folder, model } => json(node.account_for_model(&folder, &model)?),
         Request::Usage => json(node.usage().await?),
         Request::Machines => json(node.machines().await?),
         Request::HandWork { caller, to, with, text, room } => json(node.hand_work(caller.as_ref(), &to, &with, &text, room)?),

@@ -294,6 +294,14 @@ pub enum News {
     Session(String),
     /// The account that was chosen for it.
     Login(String),
+    /// The model that was chosen for it.
+    Model(String),
+    /// The model it is running, when the person left the usual one.
+    Using(String),
+    /// What Claude Code said of the limits of the plan.
+    Limit(crate::usage::Line),
+    /// What switching chose after those limits.
+    Switch(crate::node::Opening),
     /// Where it can be followed from elsewhere, or that it no longer can.
     Remote(Option<String>),
     Began,
@@ -383,8 +391,10 @@ pub struct Thread {
     /// The project.
     pub folder: std::path::PathBuf,
     pub worktree: Option<Worktree>,
-    /// As `providers` writes it. It stays the same, as only this account knows the conversation.
+    /// As `providers` writes it. Switching can change it when a limit is reached, and then a new conversation begins.
     pub login: String,
+    /// The person chose this login, so switching leaves it.
+    pub fixed: bool,
     pub options: Options,
     pub session: Option<String>,
     pub used: i64,
@@ -470,6 +480,8 @@ pub struct Talk {
     pub orders: Option<tokio::sync::mpsc::UnboundedSender<Order>>,
     /// What the program was started with.
     pub runs_with: Options,
+    /// The model it is running, when that is known and the person left the usual one.
+    pub using: String,
     /// Which program it is, as news of an earlier one can still come.
     pub run: u64,
     /// Held by the program that runs, so that the next one waits for its end.
@@ -600,13 +612,24 @@ impl Talk {
         // Whatever else comes ends a thought.
         self.thinks &= matches!(news, News::Thinks(_) | News::Thought(_) | News::Context { .. });
         match news {
-            News::Models(_) | News::Commands(_) | News::Began => {}
+            News::Models(_) | News::Commands(_) | News::Began | News::Limit(_) | News::Switch(_) => {}
+            News::Using(model) => self.using = model,
+            News::Model(model) => {
+                self.using = model.clone();
+                self.thread.options.model = model.clone();
+                self.runs_with.model = model;
+            }
             News::Context { used, size } => {
                 let known = self.thread.context.map(|(_, size)| size);
                 self.thread.context = size.or(known).filter(|size| *size > 0).map(|size| (used, size));
             }
             News::Session(id) => self.thread.session = Some(id),
-            News::Login(login) => self.thread.login = login,
+            News::Login(login) => {
+                if self.thread.login != login {
+                    self.thread.session = None;
+                }
+                self.thread.login = login;
+            }
             News::Remote(link) => self.remote = link,
             News::Text(more) => match items.last_mut().filter(|_| self.writes) {
                 Some(Item::Said { text }) => text.push_str(&more),

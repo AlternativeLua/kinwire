@@ -188,6 +188,13 @@ pub struct Plan {
     pub login: String,
     pub five_hour: Option<Window>,
     pub seven_day: Option<Window>,
+    /// Weekly windows that count for one model family only, when the plan has them.
+    #[serde(default)]
+    pub seven_day_opus: Option<Window>,
+    #[serde(default)]
+    pub seven_day_sonnet: Option<Window>,
+    #[serde(default)]
+    pub seven_day_fable: Option<Window>,
     pub seen_at: i64,
 }
 

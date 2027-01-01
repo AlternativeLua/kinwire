@@ -16,7 +16,7 @@ use std::time::Duration;
 const MOST: usize = 100;
 
 /// What Claude Code tells a status line, as far as it matters here.
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
 pub struct Line {
     #[serde(default)]
     pub session_id: String,
@@ -26,7 +26,7 @@ pub struct Line {
     pub rate_limits: Option<Limits>,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
 pub struct Context {
     #[serde(default)]
     pub context_window_size: Option<u64>,
@@ -34,12 +34,56 @@ pub struct Context {
     pub used_percentage: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
 pub struct Limits {
     #[serde(default)]
     pub five_hour: Option<Window>,
     #[serde(default)]
     pub seven_day: Option<Window>,
+    #[serde(default)]
+    pub seven_day_opus: Option<Window>,
+    #[serde(default)]
+    pub seven_day_sonnet: Option<Window>,
+    /// Claude Code names the Fable weekly window `seven_day_overage_included`.
+    #[serde(default, alias = "seven_day_overage_included")]
+    pub seven_day_fable: Option<Window>,
+}
+
+impl Limits {
+    /// What a Claude Code `rate_limit_event` says, as far as a window can be filled from it.
+    pub fn from_event(info: &serde_json::Value) -> Option<Self> {
+        let mut limits = Self::default();
+        let windows = &info["unifiedWindows"];
+        limits.five_hour = window_of(&windows["five_hour"]).or_else(|| window_named(info, "five_hour"));
+        limits.seven_day = window_of(&windows["seven_day"]).or_else(|| window_named(info, "seven_day"));
+        limits.seven_day_opus = window_of(&windows["seven_day_opus"]).or_else(|| window_named(info, "seven_day_opus"));
+        limits.seven_day_sonnet = window_of(&windows["seven_day_sonnet"]).or_else(|| window_named(info, "seven_day_sonnet"));
+        limits.seven_day_fable = window_of(&windows["seven_day_overage_included"])
+            .or_else(|| window_of(&windows["seven_day_fable"]))
+            .or_else(|| window_named(info, "seven_day_overage_included"))
+            .or_else(|| window_named(info, "seven_day_fable"));
+        let known = [limits.five_hour, limits.seven_day, limits.seven_day_opus, limits.seven_day_sonnet, limits.seven_day_fable];
+        known.into_iter().any(|w| w.is_some()).then_some(limits)
+    }
+}
+
+fn window_of(value: &serde_json::Value) -> Option<Window> {
+    let used = value["utilization"].as_f64().or_else(|| value["used_percentage"].as_f64().map(|n| n / 100.0))?;
+    let resets_at = value["resetsAt"].as_i64().or_else(|| value["resets_at"].as_i64()).unwrap_or_default();
+    Some(Window { used_percentage: (used * 100.0).clamp(0.0, 100.0), resets_at })
+}
+
+fn window_named(info: &serde_json::Value, name: &str) -> Option<Window> {
+    if info["rateLimitType"].as_str() != Some(name) {
+        return None;
+    }
+    let resets_at = info["resetsAt"].as_i64().unwrap_or_default();
+    let used = match (info["status"].as_str(), info["utilization"].as_f64()) {
+        (_, Some(used)) => used * 100.0,
+        (Some("rejected"), _) => 100.0,
+        _ => return None,
+    };
+    Some(Window { used_percentage: used.clamp(0.0, 100.0), resets_at })
 }
 
 impl Line {
@@ -52,7 +96,16 @@ impl Line {
             part("7 days", limits.seven_day.map(|w| w.used_percentage)),
             part("context", self.context_window.as_ref().and_then(|c| c.used_percentage)),
         ];
-        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        let parts = parts.into_iter().flatten().chain(
+            [
+                part("Opus", limits.seven_day_opus.map(|w| w.used_percentage)),
+                part("Sonnet", limits.seven_day_sonnet.map(|w| w.used_percentage)),
+                part("Fable", limits.seven_day_fable.map(|w| w.used_percentage)),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        parts.collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -186,10 +239,15 @@ impl Node {
             if spending.plans.len() >= 20 && !spending.plans.contains_key(&login) {
                 return Ok(());
             }
+            let before = spending.plans.get(&login);
+            let keep = |now: Option<Window>, before: Option<Window>| proper(now).or(before);
             let plan = Plan {
                 login: login.clone(),
-                five_hour: proper(limits.five_hour),
-                seven_day: proper(limits.seven_day),
+                five_hour: keep(limits.five_hour, before.and_then(|p| p.five_hour)),
+                seven_day: keep(limits.seven_day, before.and_then(|p| p.seven_day)),
+                seven_day_opus: keep(limits.seven_day_opus, before.and_then(|p| p.seven_day_opus)),
+                seven_day_sonnet: keep(limits.seven_day_sonnet, before.and_then(|p| p.seven_day_sonnet)),
+                seven_day_fable: keep(limits.seven_day_fable, before.and_then(|p| p.seven_day_fable)),
                 seen_at: now(),
             };
             spending.plans.insert(login, plan);
@@ -322,5 +380,14 @@ mod tests {
             ),
             "5 hours 24% · context 8%"
         );
+        let event = serde_json::json!({
+            "status": "rejected",
+            "resetsAt": 10,
+            "rateLimitType": "seven_day_opus",
+            "unifiedWindows": { "five_hour": { "utilization": 0.2, "resetsAt": 11 } }
+        });
+        let limits = Limits::from_event(&event).unwrap();
+        assert_eq!(limits.five_hour.unwrap().used_percentage, 20.0);
+        assert_eq!(limits.seven_day_opus.unwrap().used_percentage, 100.0);
     }
 }

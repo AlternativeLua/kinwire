@@ -296,9 +296,12 @@ pub struct Settings {
     /// `off`, `hit`, `near`, or a percentage. Older sessions leave this empty, which is off.
     #[serde(default)]
     pub account_switch: String,
-    /// Space-separated spare accounts. Empty means every other local account.
+    /// Space-separated spare accounts. Empty means every other login here. `none` means no spare.
     #[serde(default)]
     pub account_spares: String,
+    /// Models to try, in order, when the current one has reached its own limit. Empty means the usual order.
+    #[serde(default)]
+    pub account_models: String,
     /// Whether other computers of this person can begin sessions here, as `jobs::HELPS` names it.
     #[serde(default)]
     pub help: String,
@@ -333,6 +336,12 @@ pub struct Opening {
     /// Switching is on and the preferred account is known to be at or over the threshold.
     #[serde(default)]
     pub over: bool,
+    /// The model to use, when switching chose another one. Empty means keep the one that was chosen.
+    #[serde(default)]
+    pub model: String,
+    /// The other agent does not take the model of this one.
+    #[serde(default)]
+    pub clear_model: bool,
 }
 
 /// Everything one screen needs to show what is going on.
@@ -1973,6 +1982,11 @@ impl Node {
                 lock(&self.0.store).set(key, &names)?;
                 return Ok(());
             }
+            "account-models" => {
+                let names = crate::switch::parse_models(value)?;
+                lock(&self.0.store).set(key, &names)?;
+                return Ok(());
+            }
             _ => bail!("there is no setting called {key}"),
         }
         lock(&self.0.store).set(key, value)?;
@@ -2029,6 +2043,11 @@ impl Node {
 
     /// The account `kinwire open` opens for this folder. Switching never rewrites the room's preferred account.
     pub fn account_for(&self, folder: &Path) -> Result<Opening> {
+        self.account_for_model(folder, "")
+    }
+
+    /// The same, for a session that already has a model.
+    pub fn account_for_model(&self, folder: &Path, model: &str) -> Result<Opening> {
         let room = self.room_for(folder)?;
         let store = lock(&self.0.store);
         let named = match &room {
@@ -2042,8 +2061,17 @@ impl Node {
         }
         .unwrap_or_else(|| "off".into());
         let spares = store.setting("account-spares")?.unwrap_or_default();
+        let models = store.setting("account-models")?.unwrap_or_default();
         drop(store);
-        let pick = crate::switch::pick_here(&preferred, &mode, &spares, &self.plans_here());
+        let pick = crate::switch::pick_here_with(&preferred, model, &mode, &spares, &models, &self.plans_here());
+        let clear_model = pick.login != preferred && crate::switch::other_provider(&preferred, &pick.login);
+        let model = if clear_model {
+            String::new()
+        } else if pick.model != model {
+            pick.model
+        } else {
+            String::new()
+        };
         Ok(Opening {
             room,
             preferred,
@@ -2052,6 +2080,8 @@ impl Node {
             why: pick.why,
             blocked: pick.blocked,
             over: pick.over,
+            model,
+            clear_model,
         })
     }
 
@@ -2073,6 +2103,7 @@ impl Node {
             show_rooms: text("show-rooms", "")?.split_whitespace().map(String::from).collect(),
             account_switch: text("account-switch", "off")?,
             account_spares: text("account-spares", "")?,
+            account_models: text("account-models", "")?,
             help: text("help", "off")?,
             help_after: text("help-after", "10")?.parse().unwrap_or(10),
             contact: text("contact", "")?,

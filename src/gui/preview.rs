@@ -235,7 +235,8 @@ fn usage() -> Vec<(String, Usage)> {
         output,
     };
     let window = |used: f64, hours: i64| Some(Window { used_percentage: used, resets_at: now() / 1000 + hours * 3600 });
-    let plan = Plan { login: String::new(), five_hour: window(64.0, 2), seven_day: window(23.0, 90), seen_at: now() };
+    let plan =
+        Plan { login: String::new(), five_hour: window(64.0, 2), seven_day: window(23.0, 90), seen_at: now(), ..Plan::default() };
     vec![(
         "studio".into(),
         Usage { sessions: vec![spent("api", "game", 84_000, 61_300), spent("docs", "site", 31_500, 9_800)], plans: vec![plan] },

@@ -282,7 +282,9 @@ async fn switching_opens_a_spare_and_the_hook_does_not_false_warn() {
     };
     assert!(start(None).starts_with("Kinwire: this session is"));
     let folder = project.join("src");
-    let opening = || async { ipc::call::<Opening>(&home, &ipc::Request::AccountFor { folder: folder.clone() }).await.unwrap() };
+    let opening = || async {
+        ipc::call::<Opening>(&home, &ipc::Request::AccountFor { folder: folder.clone(), model: String::new() }).await.unwrap()
+    };
     ipc::call::<()>(
         &home,
         &ipc::Request::ConfigureRoom { room: "game".into(), key: "account".into(), value: Some("work".into()) },
@@ -296,6 +298,7 @@ async fn switching_opens_a_spare_and_the_hook_does_not_false_warn() {
             rate_limits: Some(Limits {
                 five_hour: Some(kinwire::wire::Window { used_percentage: used, resets_at }),
                 seven_day: None,
+                ..Limits::default()
             }),
             ..Line::default()
         };

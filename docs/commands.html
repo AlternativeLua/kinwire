@@ -86,8 +86,9 @@
 <tr><td><code>help-after</code></td><td>1 to 720. Minutes without work until this computer counts as idle. Usually 10</td></tr>
 <tr><td><code>keep-days</code></td><td>1 to 365. Usually 30</td></tr>
 <tr><td><code>account</code></td><td>The agent and account of one room, such as <code>work</code>, <code>codex</code>, <code>grok/work</code> or <code>ollama/qwen3:8b</code>. See <a href="./#agents">all of them</a>. Only with <code>--room</code>. Then open the project with <code>kinwire open</code></td></tr>
-<tr><td><code>account-switch</code></td><td><code>off</code>, <code>hit</code>, <code>near</code>, or 1 to 100. Off until you turn it on. Then <code>kinwire open</code> can use another account when a Claude limit is reached. Also with <code>--room</code>. Needs <code>plan-limits</code> on</td></tr>
-<tr><td><code>account-spares</code></td><td>Account names separated by spaces, such as <code>usual work codex</code>. Empty means every other Claude account on this computer</td></tr>
+<tr><td><code>account-switch</code></td><td><code>off</code>, <code>hit</code>, <code>near</code>, or 1 to 100. Off until you turn it on. Then <code>kinwire open</code> and the window can use another account, or another model, when a Claude limit is reached. Also with <code>--room</code>. Needs <code>plan-limits</code> on</td></tr>
+<tr><td><code>account-spares</code></td><td>Account names separated by spaces, such as <code>usual work codex</code>. Empty means every other login here, including other agents. <code>none</code> means no spare</td></tr>
+<tr><td><code>account-models</code></td><td>Model names separated by spaces, first first, such as <code>fable opus sonnet haiku</code>. Empty means that order. Used when the current model has reached its own limit</td></tr>
 <tr><td><code>plan-limits</code></td><td><code>on</code> or <code>off</code>. Whether the Usage page shows how much of your Claude plan is used. Turn it off before you remove Kinwire</td></tr>
 <tr><td><code>remote-control</code></td><td><code>on</code> or <code>off</code>. Whether new Claude Code sessions connect to Remote Control</td></tr>
 <tr><td><code>coauthor</code></td><td><code>off</code>, <code>helped</code> or <code>everyone</code></td></tr>

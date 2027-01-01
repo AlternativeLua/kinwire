@@ -122,6 +122,7 @@ pub enum Set {
     Limits,
     AccountSwitch,
     AccountSpares,
+    AccountModels,
     Room(String),
     AddRoom,
     Help,
@@ -324,7 +325,7 @@ pub enum Form {
     },
     /// Custom percentage, for the whole computer or one room.
     SwitchAmount(Option<String>),
-    Spares,
+    Models,
     Github,
     Relay,
     NewRun,
@@ -384,6 +385,11 @@ pub enum Layer {
         items: Vec<(String, bool)>,
         at: usize,
         peer: Option<String>,
+    },
+    /// Which accounts may take the work when switching is on.
+    Spares {
+        items: Vec<(String, bool)>,
+        at: usize,
     },
     Code {
         code: ipc::Code,
@@ -651,6 +657,7 @@ impl App {
                     Set::Limits,
                     Set::AccountSwitch,
                     Set::AccountSpares,
+                    Set::AccountModels,
                 ];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
                 rows.extend([Set::AddRoom, Set::Help]);
@@ -811,6 +818,10 @@ impl App {
                     *at = n;
                     let code = if n < items.len() { KeyCode::Char(' ') } else { KeyCode::Enter };
                     press(self, code)
+                }
+                Some(Layer::Spares { at, .. }) => {
+                    *at = n;
+                    press(self, KeyCode::Char(' '))
                 }
                 Some(Layer::Menu { at, .. } | Layer::Agent { at, .. }) => {
                     *at = n;
@@ -1608,11 +1619,12 @@ impl App {
                 limits_menu()
             }
             Set::AccountSwitch => switch_menu(&s.account_switch, None),
-            Set::AccountSpares => ask(
-                Form::Spares,
-                "Spare accounts",
-                "Names separated by spaces, such as usual work codex. Leave empty to use every other Claude account on this computer.",
-                vec![Field::new("Accounts", &s.account_spares)],
+            Set::AccountSpares => spare_ticks(&s.account_spares),
+            Set::AccountModels => ask(
+                Form::Models,
+                "Models to switch to",
+                "Names separated by spaces, first first, such as fable opus sonnet haiku. Leave empty for that order.",
+                vec![Field::new("Models", &s.account_models)],
             ),
             Set::Remote => {
                 if self.remote == Ok(Some(true)) {
@@ -1802,6 +1814,21 @@ impl App {
                 }
                 _ => {}
             },
+            Layer::Spares { items, at } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(items.len().saturating_sub(1)),
+                KeyCode::Char('q') => drop(self.layers.pop()),
+                KeyCode::Char(' ') if *at < items.len() => items[*at].1 = !items[*at].1,
+                KeyCode::Enter => {
+                    let all: Vec<String> = items.iter().map(|(key, _)| key.clone()).collect();
+                    let on = items.iter().filter(|(_, on)| *on).map(|(key, _)| key.as_str());
+                    let value = crate::switch::store_spares(on, &all);
+                    let Ok(act) = spare_list(&value) else { return Vec::new() };
+                    self.layers.clear();
+                    return vec![act];
+                }
+                _ => {}
+            },
             Layer::Write { to, reply, text, urgent, on_tick, problem, sent, .. } => match key.code {
                 // Nothing changes in it while it is being sent.
                 _ if sent.is_some() => {}
@@ -1842,7 +1869,7 @@ impl App {
         let Some(Layer::Ask { form, fields, problem, sent, .. }) = self.layers.last_mut() else { return Vec::new() };
         let values: Vec<String> = fields.iter().map(Field::value).collect();
         let form = form.clone();
-        if values.iter().any(String::is_empty) && !matches!(form, Form::Spares) {
+        if values.iter().any(String::is_empty) && !matches!(form, Form::Models) {
             *problem = "This cannot be empty".into();
             return Vec::new();
         }
@@ -1872,7 +1899,7 @@ impl App {
                 Ok(use_account(&room, &login))
             }),
             Form::SwitchAmount(room) => switch_amount(room, &values[0]),
-            Form::Spares => spare_list(&values[0]),
+            Form::Models => model_list(&values[0]),
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
             Form::Relay => Ok(Act::Network(values[0].clone())),
             Form::NewRun => Ok(Act::StartRun { room: values[0].trim_start_matches('#').into(), file: values[1].clone() }),
@@ -2188,14 +2215,38 @@ fn switch_amount(room: Option<String>, text: &str) -> Result<Act, String> {
     })
 }
 
+fn spare_ticks(spares: &str) -> Layer {
+    let mut keys = crate::switch::logins_here();
+    if spares.trim() != "none" {
+        for name in spares.split_whitespace() {
+            let key = if name == "usual" { String::new() } else { name.into() };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    let items = keys.into_iter().map(|key| (key.clone(), crate::switch::spare_on(spares, &key))).collect();
+    Layer::Spares { items, at: 0 }
+}
+
 fn spare_list(text: &str) -> Result<Act, String> {
     let names = crate::switch::parse_spares(text).map_err(|e| format!("{e:#}"))?;
-    let done = if names.is_empty() {
-        "Every other Claude account may be used when switching".into()
-    } else {
-        format!("Spares: {names}")
+    let done = match names.as_str() {
+        "" => "Every other account here may be used when switching".into(),
+        "none" => "No other account may be used when switching".into(),
+        names => format!("Spares: {names}"),
     };
     Ok(Act::Call(Request::Configure { key: "account-spares".into(), value: names }, done))
+}
+
+fn model_list(text: &str) -> Result<Act, String> {
+    let names = crate::switch::parse_models(text).map_err(|e| format!("{e:#}"))?;
+    let done = if names.is_empty() {
+        format!("Models switch in the usual order: {}", crate::switch::MODELS)
+    } else {
+        format!("Models: {names}")
+    };
+    Ok(Act::Call(Request::Configure { key: "account-models".into(), value: names }, done))
 }
 
 fn set_switch(room: Option<&str>, value: Option<String>, shown: &str) -> Act {
