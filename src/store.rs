@@ -1,3 +1,4 @@
+use crate::jobs::JobView;
 use crate::locks::Held;
 use crate::runs::Kept;
 use crate::wire::{Credit, Envelope, Level, ReadMark, now};
@@ -130,6 +131,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS credits(
                  peer TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, allowed INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS reports(
                  seq INTEGER PRIMARY KEY AUTOINCREMENT, peer TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS mail_open ON mail(state, incoming);",
@@ -194,6 +196,29 @@ impl Store {
 
     pub fn remove_run(&self, id: &str) -> Result<()> {
         self.0.execute("DELETE FROM runs WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn jobs(&self) -> Result<Vec<JobView>> {
+        let mut query = self.0.prepare_cached("SELECT body FROM jobs")?;
+        let rows = query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.iter().filter_map(|body| serde_json::from_str(body).ok()).collect())
+    }
+
+    pub fn save_job(&self, job: &JobView) -> Result<()> {
+        let body = serde_json::to_string(job)?;
+        self.0.execute("INSERT OR REPLACE INTO jobs VALUES (?1, ?2, ?3)", params![job.id, body, now()])?;
+        Ok(())
+    }
+
+    pub fn remove_job(&self, id: &str) -> Result<()> {
+        self.0.execute("DELETE FROM jobs WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Forgets those nothing was heard of since then.
+    pub fn prune_jobs(&self, before: i64) -> Result<()> {
+        self.0.execute("DELETE FROM jobs WHERE at < ?1", [before])?;
         Ok(())
     }
 
@@ -714,6 +739,13 @@ impl Store {
     pub fn note_local_sender(&self, wire_id: &str, session: &str) -> Result<()> {
         self.0.execute("UPDATE mail SET note = ?2 WHERE wire_id = ?1 AND peer = 'local'", [wire_id, session])?;
         Ok(())
+    }
+
+    /// What waits for one session goes to another one.
+    pub fn redirect(&self, from: &str, to: &str) -> Result<usize> {
+        Ok(self
+            .0
+            .execute("UPDATE mail SET session = ?2 WHERE session = ?1 AND incoming = 1 AND state = 'waiting'", [from, to])?)
     }
 
     pub fn sent_locally(&self, wire_id: &str) -> Result<Option<String>> {

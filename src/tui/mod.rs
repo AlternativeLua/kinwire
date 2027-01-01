@@ -1,7 +1,6 @@
-mod view;
+pub(crate) mod view;
 
 use crate::claude;
-use crate::connect;
 use crate::credit;
 use crate::guard;
 use crate::home::Home;
@@ -32,15 +31,21 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 const ASK_GITHUB: Duration = Duration::from_secs(60);
-const REFRESH: Duration = Duration::from_millis(500);
+pub(crate) const REFRESH: Duration = Duration::from_millis(500);
 /// While someone looks at how much was used.
 const COUNT_AGAIN: Duration = Duration::from_secs(4);
-const TOAST: Duration = Duration::from_secs(6);
+pub(crate) const TOAST: Duration = Duration::from_secs(6);
 const LOCK_MINUTES: [u64; 7] = [5, 10, 20, 30, 60, 120, 240];
 const CREDIT_HOURS: [u64; 6] = [1, 2, 4, 8, 24, 72];
 const INVITE_MINUTES: i64 = 15;
 const QUIET_MINUTES: [u64; 7] = [0, 30, 60, 120, 240, 480, 1440];
 const KEEP_DAYS: [u64; 7] = [1, 3, 7, 14, 30, 90, 365];
+const HELPS: [&str; 3] = crate::jobs::HELPS;
+const HELP_AFTER: [u64; 6] = [2, 5, 10, 30, 60, 180];
+const LEVELS: [&str; 3] = ["helper", "member", "lead"];
+const LOCK_MODES: [&str; 3] = ["auto", "manual", "off"];
+const LOCK_SCOPES: [&str; 2] = ["project", "branch"];
+const COAUTHORS: [&str; 3] = ["off", "helped", "everyone"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -55,7 +60,7 @@ pub enum Tab {
 impl Tab {
     const ALL: [Tab; 6] = [Tab::Overview, Tab::Issues, Tab::Tests, Tab::Messages, Tab::Usage, Tab::Settings];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
             Tab::Issues => "Issues",
@@ -82,6 +87,20 @@ pub enum Row {
     Set(Set),
 }
 
+#[cfg(feature = "gui")]
+impl Row {
+    /// The page it is on in the terminal, which also says what opening it does.
+    pub(crate) fn tab(&self) -> Tab {
+        match self {
+            Row::Here | Row::Computer(_) | Row::Agent(_) | Row::Lock(_) => Tab::Overview,
+            Row::Issue(..) => Tab::Issues,
+            Row::Run(_) | Row::Check(..) => Tab::Tests,
+            Row::Letter(_) => Tab::Messages,
+            Row::Set(_) => Tab::Settings,
+        }
+    }
+}
+
 /// An issue as the overview shows it.
 pub struct IssueLine {
     pub room: String,
@@ -103,8 +122,11 @@ pub enum Set {
     Limits,
     AccountSwitch,
     AccountSpares,
+    AccountModels,
     Room(String),
     AddRoom,
+    Help,
+    HelpAfter,
     Level,
     Locks,
     LockMinutes,
@@ -181,6 +203,25 @@ pub enum Act {
         note: Option<String>,
     },
     Start,
+    Restart,
+}
+
+impl Act {
+    /// Whether quitting has to wait for it.
+    pub(crate) fn must_finish(&self) -> bool {
+        !matches!(
+            self,
+            Act::Join(_)
+                | Act::OpenCode(_)
+                | Act::FindGithub(_)
+                | Act::Invite { .. }
+                | Act::Read(_)
+                | Act::Issues(_)
+                | Act::Usage
+                | Act::Browse(_)
+                | Act::Session { .. }
+        )
+    }
 }
 
 pub enum Event {
@@ -224,7 +265,7 @@ pub struct Field {
 }
 
 impl Field {
-    fn new(label: &'static str, text: &str) -> Self {
+    pub(crate) fn new(label: &'static str, text: &str) -> Self {
         let text: Vec<char> = text.chars().collect();
         Self { label, at: text.len(), text }
     }
@@ -284,7 +325,7 @@ pub enum Form {
     },
     /// Custom percentage, for the whole computer or one room.
     SwitchAmount(Option<String>),
-    Spares,
+    Models,
     Github,
     Relay,
     NewRun,
@@ -295,6 +336,7 @@ pub enum Form {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Choice {
     Close,
@@ -343,6 +385,11 @@ pub enum Layer {
         items: Vec<(String, bool)>,
         at: usize,
         peer: Option<String>,
+    },
+    /// Which accounts may take the work when switching is on.
+    Spares {
+        items: Vec<(String, bool)>,
+        at: usize,
     },
     Code {
         code: ipc::Code,
@@ -445,6 +492,14 @@ impl Reader {
     fn scroll(&self, by: isize) {
         let most = self.total.get().saturating_sub(self.height.get());
         self.up.set(self.up.get().saturating_add_signed(by).min(most));
+    }
+
+    /// For a view that scrolls by itself, and only knows whether the beginning of what is here is in sight.
+    #[cfg(feature = "gui")]
+    pub(crate) fn at_top(&self, top: bool) {
+        self.total.set(1);
+        self.height.set(0);
+        self.up.set(usize::from(top));
     }
 
     /// What to ask for next: more from before when the top is in sight, and else what is new.
@@ -556,8 +611,12 @@ impl App {
     }
 
     pub fn rows(&self) -> Vec<Row> {
+        self.rows_of(self.tab)
+    }
+
+    pub(crate) fn rows_of(&self, tab: Tab) -> Vec<Row> {
         let Some(d) = &self.data else { return Vec::new() };
-        match self.tab {
+        match tab {
             Tab::Overview => {
                 let agents = |at: &str| {
                     let end = format!("@{at}");
@@ -598,9 +657,12 @@ impl App {
                     Set::Limits,
                     Set::AccountSwitch,
                     Set::AccountSpares,
+                    Set::AccountModels,
                 ];
                 rows.extend(d.rooms.iter().map(|(name, _)| Set::Room(name.clone())));
-                rows.extend([Set::AddRoom, Set::Level, Set::Locks]);
+                rows.extend([Set::AddRoom, Set::Help]);
+                rows.extend((d.settings.help == "idle").then_some(Set::HelpAfter));
+                rows.extend([Set::Level, Set::Locks]);
                 rows.extend((d.settings.locks == "auto").then_some(Set::LockMinutes));
                 rows.extend(
                     (d.settings.locks != "off"
@@ -673,7 +735,7 @@ impl App {
         self.settle();
     }
 
-    fn filter_menu(&self, at: usize) -> Layer {
+    pub(crate) fn filter_menu(&self, at: usize) -> Layer {
         let rooms = self.every_room();
         if rooms.is_empty() {
             return Layer::Note {
@@ -691,7 +753,7 @@ impl App {
         Layer::Menu { title: "Show rooms".into(), text: String::new(), at: at.min(items.len() - 1), items, chosen }
     }
 
-    fn view_session(&mut self, address: String) -> Vec<Act> {
+    pub(crate) fn view_session(&mut self, address: String) -> Vec<Act> {
         self.layers.clear();
         self.layers.push(Layer::Session);
         self.session = Some(Reader::new(address.clone()));
@@ -757,6 +819,10 @@ impl App {
                     let code = if n < items.len() { KeyCode::Char(' ') } else { KeyCode::Enter };
                     press(self, code)
                 }
+                Some(Layer::Spares { at, .. }) => {
+                    *at = n;
+                    press(self, KeyCode::Char(' '))
+                }
                 Some(Layer::Menu { at, .. } | Layer::Agent { at, .. }) => {
                     *at = n;
                     press(self, KeyCode::Enter)
@@ -803,7 +869,7 @@ impl App {
     }
 
     /// Follows the chosen row when the list changes; when it is gone, stays at the same height.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         let rows = self.rows();
         let tab = self.tab as usize;
         if self.row[tab].is_some() && self.row[tab].as_ref() == rows.get(self.place[tab]) {
@@ -833,7 +899,7 @@ impl App {
         self.all.iter().flat_map(|d| &d.letters).any(|l| l.to_human && l.read_at == 0)
     }
 
-    fn write_to(&mut self, to: &str, shown: &str, reply: Option<String>) {
+    pub(crate) fn write_to(&mut self, to: &str, shown: &str, reply: Option<String>) {
         let draft = self.drafts.iter().position(|d| d.to == to).map(|at| self.drafts.remove(at));
         let (text, before, sent) = draft.map(|d| (d.text, d.reply, d.sent)).unwrap_or_default();
         // One that is on its way is shown as that, or it could be sent twice.
@@ -844,7 +910,7 @@ impl App {
     }
 
     /// Answers what was written to the person, and else writes to whoever is at the other end.
-    fn answer(&mut self, seq: i64) {
+    pub(crate) fn answer(&mut self, seq: i64) {
         let Some(d) = &self.data else { return };
         let Some(l) = d.letters.iter().find(|l| l.seq == seq) else { return };
         if l.answer_to.is_empty() {
@@ -857,7 +923,7 @@ impl App {
     }
 
     /// Everyone the person here can write to.
-    fn write_menu(&self) -> Option<Layer> {
+    pub(crate) fn write_menu(&self) -> Option<Layer> {
         let d = self.data.as_ref()?;
         let mut whom: Vec<(String, String)> =
             d.rooms.iter().map(|(room, _)| (format!("#{room}"), format!("Everyone in #{room}"))).collect();
@@ -895,7 +961,14 @@ impl App {
 
     /// At most one of the acts is one to wait for.
     pub fn on(&mut self, event: Event) -> Vec<Act> {
-        let mut acts = self.handle(event);
+        self.with(|app| app.handle(event))
+    }
+
+    /// The same for what a person did in another way than with a key.
+    pub(crate) fn with(&mut self, what: impl FnOnce(&mut Self) -> Vec<Act>) -> Vec<Act> {
+        let before = self.layers.len();
+        let mut acts = what(self);
+        self.go_on_typing(before);
         // Only while someone reads it.
         if matches!(self.layers.last(), Some(Layer::Session)) {
             acts.extend(self.session.as_mut().and_then(Reader::next));
@@ -1083,9 +1156,12 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) -> Vec<Act> {
-        let before = self.layers.len();
-        self.leaving &= matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) && before == 0;
-        let acts = self.press(key);
+        self.leaving &= matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) && self.layers.is_empty();
+        self.press(key)
+    }
+
+    /// A form that was left with escape opens with what was typed in it.
+    fn go_on_typing(&mut self, before: usize) {
         if self.layers.len() > before
             && let Some(Layer::Ask { form, fields, first, .. }) = self.layers.last_mut()
             && let Some(at) = self.begun.iter().position(|(known, ..)| known == form)
@@ -1096,7 +1172,6 @@ impl App {
                 *fields = typed;
             }
         }
-        acts
     }
 
     fn press(&mut self, key: KeyEvent) -> Vec<Act> {
@@ -1162,7 +1237,7 @@ impl App {
     }
 
     /// Quits, but not over a message that was typed and not sent, unless asked twice.
-    fn leave(&mut self) {
+    pub(crate) fn leave(&mut self) {
         let unsent = self.drafts.iter().find(|d| d.sent.is_none()).map(|d| d.to.clone());
         match unsent.filter(|_| !std::mem::replace(&mut self.leaving, true)) {
             Some(to) => {
@@ -1174,13 +1249,13 @@ impl App {
         }
     }
 
-    fn go(&mut self, tab: Tab) {
+    pub(crate) fn go(&mut self, tab: Tab) {
         self.tab = tab;
         self.filter();
         self.settle();
     }
 
-    fn add_computer(&self) -> Layer {
+    pub(crate) fn add_computer(&self) -> Layer {
         let rooms = self.data.as_ref().map(|d| d.rooms.clone()).unwrap_or_default();
         let share = match rooms.is_empty() {
             true => room_form(Some(Vec::new())),
@@ -1207,7 +1282,7 @@ impl App {
         }
     }
 
-    fn open(&mut self) -> Vec<Act> {
+    pub(crate) fn open(&mut self) -> Vec<Act> {
         let Some(d) = &self.data else { return Vec::new() };
         let layer = match self.selected() {
             Some(Row::Letter(seq)) => return vec![Act::Read(*seq)],
@@ -1371,7 +1446,7 @@ impl App {
         Some(if items.is_empty() { Layer::Note { title, text } } else { Layer::Menu { title, text, items, at: 0, chosen: None } })
     }
 
-    fn new_run(&self) -> Option<Layer> {
+    pub(crate) fn new_run(&self) -> Option<Layer> {
         let d = self.data.as_ref()?;
         let Some((room, folder)) = d.rooms.first() else {
             return Some(Layer::Note {
@@ -1387,8 +1462,36 @@ impl App {
         ))
     }
 
+    /// What `change` steps through, and where it stands: stepping by the difference goes right to one of them.
+    #[cfg(feature = "gui")]
+    pub(crate) fn values(&self, set: &Set) -> Option<(Vec<String>, usize)> {
+        let s = &self.data.as_ref()?.settings;
+        let words = |list: &[&str], now: &str, name: fn(&str) -> String| {
+            (list.iter().map(|v| name(v)).collect(), list.iter().position(|v| *v == now).unwrap_or(0))
+        };
+        let numbers = |list: &[u64], now: u64, name: fn(u64) -> String| {
+            (list.iter().map(|v| name(*v)).collect(), list.iter().position(|v| *v >= now).unwrap_or(list.len() - 1))
+        };
+        Some(match set {
+            Set::Help => words(&HELPS, if s.help.is_empty() { "off" } else { &s.help }, |v| view::help_name(v).into()),
+            Set::HelpAfter => numbers(&HELP_AFTER, s.help_after, view::span),
+            Set::Level => words(&LEVELS, s.level.name(), |v| sentence(v.into())),
+            Set::Locks => words(&LOCK_MODES, &s.locks, |v| view::locks_name(v).into()),
+            Set::LockScope => words(&LOCK_SCOPES, &s.lock_scope, |v| view::scope_name(v).into()),
+            Set::Coauthor => words(&COAUTHORS, &s.coauthor, |v| view::coauthor_name(v).into()),
+            Set::LockMinutes => numbers(&LOCK_MINUTES, s.lock_minutes, view::span),
+            Set::CoauthorHours => numbers(&CREDIT_HOURS, s.coauthor_hours, |h| format!("{h} h")),
+            Set::KeepDays => numbers(&KEEP_DAYS, s.keep_days, |d| view::days(&d.to_string())),
+            Set::Quiet => numbers(&QUIET_MINUTES, view::minutes_left(s.quiet_until), |m| match m {
+                0 => "Off".into(),
+                m => format!("For {}", view::span(m)),
+            }),
+            _ => return None,
+        })
+    }
+
     /// Settings change in place: arrows step through the values, and what needs typing opens a form.
-    fn change(&mut self, by: isize) -> Vec<Act> {
+    pub(crate) fn change(&mut self, by: isize) -> Vec<Act> {
         let (Some(d), Some(Row::Set(set))) = (&self.data, self.selected().cloned()) else { return Vec::new() };
         let s = &d.settings;
         let next = |list: &[&str], current: &str| {
@@ -1402,12 +1505,24 @@ impl App {
         let set_to =
             |key: &str, value: String, shown: String| vec![Act::Call(Request::Configure { key: key.into(), value }, shown)];
         let layer = match set {
+            Set::Help => {
+                let value = next(&HELPS, &s.help);
+                return set_to(
+                    "help",
+                    value.clone(),
+                    format!("Work from your other computers: {}", view::help_name(&value).to_lowercase()),
+                );
+            }
+            Set::HelpAfter => {
+                let value = number(&HELP_AFTER, s.help_after);
+                return set_to("help-after", value.clone(), format!("This computer is idle after {value} minutes without work"));
+            }
             Set::Level => {
-                let value = next(&["helper", "member", "lead"], s.level.name());
+                let value = next(&LEVELS, s.level.name());
                 return set_to("level", value.clone(), format!("New sessions here start as {value}"));
             }
             Set::Locks => {
-                let value = next(&["auto", "manual", "off"], &s.locks);
+                let value = next(&LOCK_MODES, &s.locks);
                 return set_to("locks", value.clone(), format!("File locks: {}", view::locks_name(&value).to_lowercase()));
             }
             Set::LockMinutes => {
@@ -1419,7 +1534,7 @@ impl App {
                 return set_to("coauthor-hours", value.clone(), format!("Help in the last {value} hours counts"));
             }
             Set::LockScope => {
-                let value = next(&["project", "branch"], &s.lock_scope);
+                let value = next(&LOCK_SCOPES, &s.lock_scope);
                 return set_to("lock-scope", value.clone(), format!("Locks count {}", view::scope_name(&value).to_lowercase()));
             }
             Set::Quiet => {
@@ -1457,7 +1572,7 @@ impl App {
                 }
             }
             Set::Forget => forget_menu(d),
-            Set::Coauthor => return vec![Act::Coauthor(next(&["off", "helped", "everyone"], &s.coauthor))],
+            Set::Coauthor => return vec![Act::Coauthor(next(&COAUTHORS, &s.coauthor))],
             Set::Credit(computer) => {
                 let Some(c) = d.credits.iter().find(|c| c.computer == computer) else { return Vec::new() };
                 let done = if c.allowed {
@@ -1504,11 +1619,12 @@ impl App {
                 limits_menu()
             }
             Set::AccountSwitch => switch_menu(&s.account_switch, None),
-            Set::AccountSpares => ask(
-                Form::Spares,
-                "Spare accounts",
-                "Names separated by spaces, such as usual work codex. Leave empty to use every other Claude account on this computer.",
-                vec![Field::new("Accounts", &s.account_spares)],
+            Set::AccountSpares => spare_ticks(&s.account_spares),
+            Set::AccountModels => ask(
+                Form::Models,
+                "Models to switch to",
+                "Names separated by spaces, first first, such as fable opus sonnet haiku. Leave empty for that order.",
+                vec![Field::new("Models", &s.account_models)],
             ),
             Set::Remote => {
                 if self.remote == Ok(Some(true)) {
@@ -1698,6 +1814,21 @@ impl App {
                 }
                 _ => {}
             },
+            Layer::Spares { items, at } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(items.len().saturating_sub(1)),
+                KeyCode::Char('q') => drop(self.layers.pop()),
+                KeyCode::Char(' ') if *at < items.len() => items[*at].1 = !items[*at].1,
+                KeyCode::Enter => {
+                    let all: Vec<String> = items.iter().map(|(key, _)| key.clone()).collect();
+                    let on = items.iter().filter(|(_, on)| *on).map(|(key, _)| key.as_str());
+                    let value = crate::switch::store_spares(on, &all);
+                    let Ok(act) = spare_list(&value) else { return Vec::new() };
+                    self.layers.clear();
+                    return vec![act];
+                }
+                _ => {}
+            },
             Layer::Write { to, reply, text, urgent, on_tick, problem, sent, .. } => match key.code {
                 // Nothing changes in it while it is being sent.
                 _ if sent.is_some() => {}
@@ -1734,11 +1865,11 @@ impl App {
         Vec::new()
     }
 
-    fn submit(&mut self) -> Vec<Act> {
+    pub(crate) fn submit(&mut self) -> Vec<Act> {
         let Some(Layer::Ask { form, fields, problem, sent, .. }) = self.layers.last_mut() else { return Vec::new() };
         let values: Vec<String> = fields.iter().map(Field::value).collect();
         let form = form.clone();
-        if values.iter().any(String::is_empty) && !matches!(form, Form::Spares) {
+        if values.iter().any(String::is_empty) && !matches!(form, Form::Models) {
             *problem = "This cannot be empty".into();
             return Vec::new();
         }
@@ -1768,7 +1899,7 @@ impl App {
                 Ok(use_account(&room, &login))
             }),
             Form::SwitchAmount(room) => switch_amount(room, &values[0]),
-            Form::Spares => spare_list(&values[0]),
+            Form::Models => model_list(&values[0]),
             Form::Github => Ok(Act::FindGithub(values[0].clone())),
             Form::Relay => Ok(Act::Network(values[0].clone())),
             Form::NewRun => Ok(Act::StartRun { room: values[0].trim_start_matches('#').into(), file: values[1].clone() }),
@@ -1824,7 +1955,7 @@ fn waiting_for(act: &Act) -> Option<&'static str> {
         Act::OpenCode(_) => Some("Looking for the other computer"),
         Act::Join(_) => Some("Connecting to the other computer"),
         Act::FindGithub(_) => Some("Asking GitHub"),
-        Act::Network(_) => Some("Restarting"),
+        Act::Network(_) | Act::Restart => Some("Restarting"),
         Act::LinkRoom { .. } => Some("Linking the folder"),
         Act::Read(_) => Some("Opening"),
         Act::Say { .. } => Some("Sending"),
@@ -1850,8 +1981,10 @@ fn welcome() -> Layer {
     )
 }
 
+/// Where the person is. Opened from the desktop, that is nowhere, and their own folder is nearer than the root.
 fn here() -> PathBuf {
-    std::env::current_dir().unwrap_or_default()
+    let here = std::env::current_dir().ok().filter(|folder| folder.parent().is_some());
+    here.or_else(std::env::home_dir).unwrap_or_default()
 }
 
 fn room_form(invite: Option<Vec<String>>) -> Layer {
@@ -2020,9 +2153,15 @@ fn account_menu(d: &Overview, room: &str) -> Layer {
                 Kind::Local { start, .. } => {
                     format!("{} does not answer, or has no models. Start it, for example with: {start}", provider.name)
                 }
-                _ => connect::missing(provider),
+                _ => provider.missing(),
             };
-            let state = if provider.is_local() { "not running" } else { "not installed" };
+            let state = if provider.is_local() {
+                "not running"
+            } else if provider.only_app() {
+                "only its app"
+            } else {
+                "not installed"
+            };
             let note = Layer::Note { title: provider.name.into(), text };
             missing.push((format!("{} {} ({state})", provider.icon, provider.name), Choice::Open(Box::new(note))));
         }
@@ -2076,14 +2215,38 @@ fn switch_amount(room: Option<String>, text: &str) -> Result<Act, String> {
     })
 }
 
+fn spare_ticks(spares: &str) -> Layer {
+    let mut keys = crate::switch::logins_here();
+    if spares.trim() != "none" {
+        for name in spares.split_whitespace() {
+            let key = if name == "usual" { String::new() } else { name.into() };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    let items = keys.into_iter().map(|key| (key.clone(), crate::switch::spare_on(spares, &key))).collect();
+    Layer::Spares { items, at: 0 }
+}
+
 fn spare_list(text: &str) -> Result<Act, String> {
     let names = crate::switch::parse_spares(text).map_err(|e| format!("{e:#}"))?;
-    let done = if names.is_empty() {
-        "Every other Claude account may be used when switching".into()
-    } else {
-        format!("Spares: {names}")
+    let done = match names.as_str() {
+        "" => "Every other account here may be used when switching".into(),
+        "none" => "No other account may be used when switching".into(),
+        names => format!("Spares: {names}"),
     };
     Ok(Act::Call(Request::Configure { key: "account-spares".into(), value: names }, done))
+}
+
+fn model_list(text: &str) -> Result<Act, String> {
+    let names = crate::switch::parse_models(text).map_err(|e| format!("{e:#}"))?;
+    let done = if names.is_empty() {
+        format!("Models switch in the usual order: {}", crate::switch::MODELS)
+    } else {
+        format!("Models: {names}")
+    };
+    Ok(Act::Call(Request::Configure { key: "account-models".into(), value: names }, done))
 }
 
 fn set_switch(room: Option<&str>, value: Option<String>, shown: &str) -> Act {
@@ -2143,7 +2306,7 @@ fn switch_in_room(d: &Overview, room: &str) -> (String, Choice) {
 }
 
 /// What counts in this room, where it differs from everywhere else.
-fn room_menu(d: &Overview, room: &str) -> Layer {
+pub(crate) fn room_menu(d: &Overview, room: &str) -> Layer {
     let own = |key: &str| d.room_settings.iter().find(|(r, k, _)| r == room && k == key).map(|(.., v)| v.clone());
     let choose = |title: &str, key: &str, options: Vec<(String, String)>| {
         let own = own(key);
@@ -2260,7 +2423,7 @@ fn copy(text: &str) {
     let _ = std::io::stdout().flush();
 }
 
-fn folder(text: &str) -> PathBuf {
+pub(crate) fn folder(text: &str) -> PathBuf {
     let path = match (text.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(text),
@@ -2273,7 +2436,7 @@ async fn hooks(home: &Home, on: bool) -> Result<Vec<String>> {
     Ok(tokio::task::spawn_blocking(move || credit::sync_hooks(&rooms, on)).await?)
 }
 
-async fn perform(home: &Home, act: Act) -> Result<Event> {
+pub(crate) async fn perform(home: &Home, act: Act) -> Result<Event> {
     let done = |text: String| Ok(Event::Done(Ok(text)));
     let configure =
         async |key: &str, value: &str| ipc::call::<()>(home, &Request::Configure { key: key.into(), value: value.into() }).await;
@@ -2336,7 +2499,7 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
         Act::Name { device, person } => {
             configure("device", &device).await?;
             configure("person", &person).await?;
-            done(format!("This computer is now called {device}. Press a to add another one"))
+            done(format!("This computer is now called {device}"))
         }
         Act::Say { to, reply, text, urgent } => {
             let receipts: ipc::Receipts = ipc::call(home, &Request::Say { to, text, reply_to: reply, urgent }).await?;
@@ -2428,10 +2591,15 @@ async fn perform(home: &Home, act: Act) -> Result<Event> {
             ipc::ensure_running(home).await?;
             done("Kinwire is running".into())
         }
+        Act::Restart => {
+            ipc::stop(home).await?;
+            ipc::ensure_running(home).await?;
+            done("Kinwire is running again".into())
+        }
     }
 }
 
-fn limits_menu() -> Layer {
+pub(crate) fn limits_menu() -> Layer {
     Layer::Menu {
         title: "Show how much of your plan is used?".into(),
         text: claude::LIMITS_MEAN.into(),
@@ -2441,7 +2609,7 @@ fn limits_menu() -> Layer {
     }
 }
 
-fn fetch(home: &Home, tx: &UnboundedSender<Event>) {
+pub(crate) fn fetch(home: &Home, tx: &UnboundedSender<Event>) {
     let (home, tx) = (home.clone(), tx.clone());
     tokio::spawn(async move {
         let data = tokio::time::timeout(Duration::from_secs(5), ipc::call::<Box<Overview>>(&home, &Request::Overview)).await;
@@ -2504,18 +2672,7 @@ pub async fn open(home: Home) -> Result<()> {
         fetching &= !matches!(event, Event::Data(_));
         for act in app.on(event) {
             let (home, tx, ticket) = (home.clone(), tx.clone(), app.ticket(&act));
-            let must_finish = !matches!(
-                act,
-                Act::Join(_)
-                    | Act::OpenCode(_)
-                    | Act::FindGithub(_)
-                    | Act::Invite { .. }
-                    | Act::Read(_)
-                    | Act::Issues(_)
-                    | Act::Usage
-                    | Act::Browse(_)
-                    | Act::Session { .. }
-            );
+            let must_finish = act.must_finish();
             let work = async move {
                 let event = perform(&home, act).await.unwrap_or_else(|error| Event::Done(Err(error)));
                 let _ = tx.send(Event::Answer(ticket, Box::new(event)));

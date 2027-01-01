@@ -46,7 +46,11 @@ fn events(provider: &Provider) -> &'static [(&'static str, &'static str, Option<
 }
 
 fn program() -> Result<String> {
-    let path = std::env::current_exe().context("cannot tell where kinwire is")?;
+    let own = std::env::current_exe().context("cannot tell where kinwire is")?;
+    // One that was only built to try it is gone after a while, and the one that is installed stays.
+    let built = own.parent().is_some_and(|f| f.ends_with("target/debug") || f.ends_with("target/release"));
+    let installed = std::env::home_dir().map(|home| home.join(".cargo/bin/kinwire")).filter(|p| built && p.is_file());
+    let path = installed.unwrap_or(own);
     Ok(path.to_str().context("the path of kinwire has unusual characters")?.to_string())
 }
 
@@ -109,6 +113,17 @@ fn merged(mut all: Map<String, Value>, provider: &Provider, ours: Option<Map<Str
     Ok(all)
 }
 
+/// Whether Kinwire is a part of it at all, in whichever version.
+pub fn is_there(login: &Login) -> bool {
+    let provider = login.provider;
+    if !provider.hooked() {
+        return login.folder().is_ok_and(|f| crate::claude::has_plugin(&f));
+    }
+    let Ok(all) = hook_file(login).and_then(|file| read(&file)) else { return false };
+    let lists = all.get("hooks").and_then(Value::as_object).into_iter().flat_map(Map::values);
+    all.contains_key("kinwire") || lists.filter_map(Value::as_array).flatten().any(|entry| is_ours(entry, provider))
+}
+
 /// Whether the hooks are there, and call this very program.
 pub fn connected(login: &Login) -> bool {
     let check = || {
@@ -120,7 +135,7 @@ pub fn connected(login: &Login) -> bool {
 }
 
 fn tools(login: &Login, args: &[&str]) -> Result<std::process::Output> {
-    let path = login.provider.path().with_context(|| missing(login.provider))?;
+    let path = login.provider.path().with_context(|| login.provider.missing())?;
     let mut command = Command::new(path);
     if let Kind::Folder { var, .. } = login.provider.kind {
         command.env(var, login.folder()?);
@@ -138,10 +153,6 @@ fn antigravity_tools(folder: &Path, program: Option<&str>) -> Result<()> {
         None => {}
     }
     write(&file, &all)
-}
-
-pub fn missing(provider: &Provider) -> String {
-    format!("{} is not installed on this computer. Get it at {}", provider.name, provider.site)
 }
 
 pub fn connect(login: &Login) -> Result<()> {

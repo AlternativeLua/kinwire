@@ -103,6 +103,20 @@ pub(crate) struct Runs {
 pub(crate) struct About {
     pub system: Option<String>,
     pub rooms: Vec<String>,
+    /// Whether it takes work, as `jobs::HELPS` names it, whether it could begin now, and whether it is idle.
+    #[serde(default)]
+    pub helps: String,
+    #[serde(default)]
+    pub open: bool,
+    #[serde(default)]
+    pub idle: bool,
+    #[serde(default)]
+    pub specs: String,
+    /// Likewise, the coding agents that can be chosen there.
+    #[serde(default)]
+    pub has: Vec<String>,
+    #[serde(default)]
+    pub contact: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

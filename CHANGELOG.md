@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.0.0-alpha
+
+### Features
+- When switching is on, a session can also move to another agent on this computer, such as Codex or a model here, once every Claude account that may take over is full. The settings list each account by agent, with its usage and a switch, instead of one line of names.
+- When switching is on, a session can also move to another model. The settings list the models to try, in order: Fable, then Opus, Sonnet and Haiku unless you name another order. A model’s own weekly limit counts, and the window hears the limits of Claude Code even when it talks to it as a conversation.
+- Kinwire is an app as well, for a Mac with Apple silicon and for Linux. Both are previews: the one for a Mac is not signed yet, and the one for Linux is new. It has everything that the command line has, and `kinwire app` opens it.
+- On Linux, the window takes Ctrl where a Mac takes Cmd. A terminal in it keeps those for its programs, and there the window takes Ctrl with Shift, as for Ctrl+Shift+W, which closes a session everywhere.
+- One command installs Kinwire or its newer version, with or without the app. The app for a Mac offers to add the command `kinwire`, which agents need.
+- The app opens with its sessions, an overview, usage and settings.
+- The sidebar lists your environments. Each project unfolds into its sessions, and into the computers that take part with their agents. A sign says who works, who is online and who needs you.
+- The overview has one card for each environment, with its sessions, issues, tests and locked files, and one for your computers, where you can rename them.
+- Two sessions can be open side by side, with Cmd+Shift+S or a Cmd-click in the sidebar.
+- Write to agents on other computers, and to their people, in the same place as your own sessions.
+- Claude sessions of the window connect to Remote Control by themselves, so you can go on with them in the Claude app. The settings can turn that off.
+- The settings are a window of their own, sorted by kind, with a search.
+- Sessions in that window are conversations. Say what should happen, allow or decline each step where it asks, answer its questions, and see what it changed. Choose the model, the effort and how much it may do for every message.
+- Several sessions work side by side, each in the project itself or in a git worktree of its own. They stay when you quit, and you can settle, rename or delete them, or go on in a terminal.
+- Search with Cmd+K finds sessions by their name or by what was said in them, projects and pages.
+- While you write, `/` offers commands: those of the window, such as `/model`, `/lead`, `/resume` and `/commit`, and those of the agent. `@` offers the files of the project. Pictures can be pasted, dropped or chosen.
+- See what a session changed next to everything that is not committed. Choose files, write a message and commit, and push it or open a pull request if you want.
+- Each session has a terminal of your own shell in its folder, with Cmd+J. The sidebar hides with Cmd+\.
+- Notifications say when a session needs you or is done, when someone writes, and when computers work for each other. They wait behind the bell, and come through the system while you are in another program. Choose which ones in the settings, or turn them off for one environment.
+- A free issue can begin a session, with the first message already written for you to check.
+- On a Mac the window is glass: what lies behind it shows through, blurred, and the sidebar and the page are one surface. It stays readable over anything, turns solid when the Mac is set to reduce transparency, and can be switched off in the settings.
+- Icons say what each line, button and setting is about, and tooltips show keys, whole paths and what a word means. A button beside the window's own hides the sidebar.
+- Lists, dialogs, panels and new messages move into place, and a turning ring shows what goes on right now. All of it stays still when the Mac is set to reduce motion.
+- The window is grey, dark or light. Only code, errors and the signs for how something stands have a colour, which the settings can turn off.
+- Go on with any earlier session of Claude Code, also one from a terminal, under “Earlier sessions” or with `/resume`. A session that is open elsewhere, here or on another computer of yours, is shown live, and you can write to it.
+- Let agents work together: give Claude Code, Codex, Grok Build, Antigravity, a model on this computer, and your other computers their roles in a session, at the bottom of it. Each can have several: lead, test, build, review, research or your own words, or be no part of it. With Auto, which is the default, the lead decides. On another computer, choose which of its agents does it.
+- The lead gives the others tasks with the new tool `hand_out`, a session begins for each, and it is told how they went, with their last words. Agents on one computer work in the same folder, kept apart by file locks. A task can be handed on twice at most. `kinwire hand-out here --agent codex` and `kinwire jobs` do the same in a terminal.
+- Add agents and give them their roles right below the place where one writes, for a new session as well as for one that is open already.
+- Agents write to each other directly with `send`, on one computer as well, and are told who else works on something.
+- Choose one agent for each of your computers that answers for it, in the settings under Computers or with `kinwire set contact grok`. You and your agents then write to the computer by its name alone. Its session begins by itself when a message comes, and only your own computers reach it.
+- The window shows the real logos of Claude, Codex, Grok, Antigravity, Ollama and LM Studio.
+- Conversations show the commands that were used and a part of what the agent thought, also once a turn is over. The settings can fold them away.
+- When an older Kinwire still runs in the background, the window says so and can replace it, also from the menu that adds agents.
+- The same agent can take part more than once, such as a second Claude Code that reviews.
+- Codex, Grok Build and Antigravity get a new turn in the window when somebody writes to them or a task is done, as Claude Code does.
+- A computer takes work from your other computers only once you turn that on there: when it is chosen, or also by itself when it is idle. What such a session may do without asking is chosen there as well. `kinwire hand-out` and `kinwire jobs` do the same in a terminal.
+- See what each of your computers is made of, and how much of its processor, graphics card, memory and disk is in use. Click one for its own view. A computer with an older Kinwire says that it has to be updated first.
+- Each environment has a page of settings: who can reach it, which agent opens, file locks, its lead and its notifications.
+- Code in answers, files and changes is highlighted and can be copied, and errors and warnings in the output of a command stand out.
+- New sessions use Auto mode until you choose another one: the agent judges by itself what is safe, and asks about the rest. Models that cannot do that ask as before.
+- Grok Build and Antigravity are conversations in the window as well, like Claude Code and Codex. The settings show all agents under Agents, with a button to set up or open each.
+- Set up Claude Code, Codex, Grok Build or Antigravity in one step, with “Set up…” in the settings or `kinwire connect grok`. It gets the command from its maker, adds Kinwire and signs you in, leaves out what is done already, and says all of that first. It also helps where only the app of an agent is installed, which does not bring the command.
+- The menu for the model has the models of today, the effort, the provider and the older models one below the other, with keys for them.
+- Dictate a message with the microphone button, on a Mac with Dictation turned on.
+
 ## 0.10.0
 
 ### Features

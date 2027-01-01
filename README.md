@@ -8,11 +8,24 @@ other's files, and you watch and join in from one screen. Encrypted from compute
 
 ## Install
 
-On each computer, macOS on Apple silicon or Linux:
+On each computer, macOS on Apple silicon or Linux. The app, which has the command line as well:
 
 ```bash
-cargo install --locked --git https://github.com/AlternativeLua/kinwire
+curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh -s -- --app
 ```
+
+Or only the command line, for example on a server:
+
+```bash
+curl -fsSL https://alternativelua.github.io/kinwire/install.sh | sh
+```
+
+That takes the last stable version. With `sh -s -- --pre` at the end it takes the same one as the app, which all your
+computers should have.
+
+The app is a preview. The one for a Mac is not signed yet, so macOS blocks it when it comes from a browser, but not when it comes from this command.
+
+Then connect Claude Code with it:
 
 ```bash
 claude plugin marketplace add AlternativeLua/kinwire
@@ -22,12 +35,29 @@ claude plugin marketplace add AlternativeLua/kinwire
 claude plugin install kinwire@kinwire
 ```
 
-Without Rust, take the program from [Releases](https://github.com/AlternativeLua/kinwire/releases) and put it on your `PATH`.
+All files are in [Releases](https://github.com/AlternativeLua/kinwire/releases). To build the command line yourself: `cargo install --locked --git https://github.com/AlternativeLua/kinwire`. With `--features gui`, Rust 1.100 or later builds the app.
 
 ## Start
 
 Run `kinwire` in your project's folder and press `a` to pair with another computer. Then open new Claude Code sessions on
 both and ask one of them: *"Who is on kinwire?"*
+
+## As a window
+
+`kinwire app` opens a window with sessions in it as conversations, sorted by project: say what should happen in which
+project, allow or decline each step, see what was changed, and go on tomorrow. Each can work in a git worktree of its own.
+Claude Code, Codex, Grok Build, Antigravity and models on your computer all talk this way. The settings show them under Agents, where “Set up…” gets one that is missing, connects it and signs you in. Antigravity cannot ask you anything there: what its own settings do not allow is refused.
+Type `/` for commands and `@` for a file, paste or drop pictures, and press Cmd+K (Ctrl+K on Linux) to find a session by its name or by what was said. What a session changed can be committed, pushed and opened as a pull request from there, and each session has a terminal of its own.
+Two sessions fit side by side (Cmd+Shift+S). Claude sessions also show up in the Claude app through Remote Control, unless you turn that off in the settings of the window.
+“Earlier sessions” goes on with what you began in a terminal. Sessions that are open elsewhere, here or on your other computers, are shown live, and you can write to them.
+At the bottom of a session you choose who works on it: the other agents on this computer, such as Codex or Grok Build beside Claude Code, and your other computers. Each can have several roles, and one of them leads and gives the others their tasks. They can also write to each other, and each computer can have one agent that answers for it when you or your agents write to it by its name. Each other computer allows that itself, in its settings under Computers; it is off until you turn it on, and its window has to be open.
+Conversations are kept in `~/.kinwire/threads` until you delete them. The window is grey, dark or light, with colours only in code and signs, and on a Mac it is glass with your desktop blurred behind it, which the settings can turn off. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
+
+```bash
+cargo install --locked --features gui --git https://github.com/AlternativeLua/kinwire
+```
+
+For the Dock, `packaging/mac/app.sh` makes a `Kinwire.app` from a copy of this repository.
 
 ## What it does
 

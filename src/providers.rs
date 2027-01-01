@@ -134,6 +134,31 @@ impl Provider {
         std::env::split_paths(&path).chain(own).chain(usual).map(|f| f.join(self.program)).find(|p| p.is_file())
     }
 
+    /// Whether only its app is here. The app of an agent does not bring the command, which is what Kinwire works with.
+    pub fn only_app(&self) -> bool {
+        let app = match self.id {
+            "codex" => "Codex.app",
+            "grok" => "Grok Build.app",
+            "antigravity" => "Antigravity.app",
+            _ => return false,
+        };
+        let home = std::env::home_dir().unwrap_or_default();
+        let folders = ["/Applications".into(), home.join("Applications")];
+        self.path().is_none() && folders.iter().any(|f: &PathBuf| f.join(app).is_dir())
+    }
+
+    /// What to say when its program is not here.
+    pub fn missing(&self) -> String {
+        let what = match self.only_app() {
+            true => format!("The {} app is here, but not its command {}, which Kinwire works with.", self.name, self.program),
+            false => format!("{} is not installed on this computer.", self.name),
+        };
+        match crate::setup::installer(self) {
+            Some(_) => format!("{what} Kinwire sets it up with: kinwire connect {}", self.id),
+            None => format!("{what} Get it at {}", self.site),
+        }
+    }
+
     /// The accounts there are folders for, without the usual one.
     fn named(&self) -> Vec<String> {
         let Kind::Folder { folder, .. } = self.kind else {
@@ -276,6 +301,12 @@ impl Login {
         }
     }
 
+    /// To name it, also where the usual Claude account is meant.
+    pub fn handle(&self) -> String {
+        let key = self.key();
+        if key.is_empty() { self.provider.id.into() } else { key }
+    }
+
     /// For a list, with the icon in front.
     pub fn label(&self) -> String {
         format!("{} {}", self.provider.icon, self.name())
@@ -389,6 +420,14 @@ pub fn started_by() -> Option<(&'static Provider, i32)> {
         if let Some(provider) = agent_named(&name) {
             let out = Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).stdin(Stdio::null()).output().ok()?;
             let serves = String::from_utf8_lossy(&out.stdout).split_whitespace().any(|a| a == "app-server");
+            // One that the window of Kinwire runs has only a single session. A script can be in between.
+            let mut above = Some(parent);
+            let ours = (0..3).any(|_| {
+                let next = above.and_then(process);
+                above = next.as_ref().map(|(parent, _)| *parent);
+                next.is_some_and(|(_, name)| name.rsplit('/').next() == Some("kinwire"))
+            });
+            let serves = serves && !ours;
             return (!serves).then_some((provider, pid));
         }
         pid = parent;

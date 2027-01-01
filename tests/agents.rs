@@ -175,3 +175,65 @@ async fn a_hook_from_nowhere_does_nothing() {
     assert_eq!(child.wait_with_output().unwrap().stdout, b"{}\n");
     assert!(!ipc::running(&home).await);
 }
+
+/// What the next test runs by itself, as it needs a home of its own.
+#[test]
+#[ignore = "the next one runs it"]
+fn sets_up_grok() {
+    let login = kinwire::providers::parse("grok").unwrap();
+    kinwire::setup::steps(&login).iter().for_each(|step| println!("step: {step}"));
+    if let Err(error) = kinwire::setup::run(&login) {
+        println!("failed: {error:#}");
+    }
+}
+
+/// Sets it up for someone with an empty home, and with a `curl` that brings this installer and nothing from outside.
+fn set_up(dir: &Path, script: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(dir.join("installer"), script).unwrap();
+    std::fs::write(bin.join("curl"), "#!/bin/sh\necho \"$@\" >> \"$HOME/asked\"\ncat \"$HOME/installer\"\n").unwrap();
+    std::fs::set_permissions(bin.join("curl"), PermissionsExt::from_mode(0o755)).unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "sets_up_grok", "--ignored", "--nocapture"]).env("HOME", dir);
+    command.env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env_remove("GROK_HOME").env_remove("XAI_API_KEY");
+    String::from_utf8_lossy(&command.stdin(Stdio::null()).output().unwrap().stdout).into_owned()
+}
+
+#[test]
+fn an_agent_is_set_up_in_one_go() {
+    // Whoever has the real one installed for everybody would have that found here.
+    if ["/opt/homebrew/bin/grok", "/usr/local/bin/grok"].iter().any(|p| Path::new(p).exists()) {
+        return;
+    }
+    let (dir, ..) = place();
+    let dir = dir.path();
+    // It writes down what it is called with, and signing in leaves what the real one leaves.
+    let good = r#"#!/bin/bash
+mkdir -p "$HOME/.grok/bin"
+cat > "$HOME/.grok/bin/grok" <<'X'
+#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$1" = login ]; then echo '{"kept":1}' > "$HOME/.grok/auth.json"; fi
+X
+chmod +x "$HOME/.grok/bin/grok"
+"#;
+    let calls = || std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+
+    // A page that says something else is never run.
+    let said = set_up(dir, "<html>Sorry</html>");
+    assert!(said.contains("failed: the installer could not be loaded") && !dir.join(".grok").exists(), "{said}");
+
+    let said = set_up(dir, good);
+    assert!(said.contains("step: Get the command grok") && said.contains("Grok Build is ready"), "{said}");
+    assert!(calls().contains("mcp add kinwire") && calls().trim_end().ends_with("login"), "{}", calls());
+    assert!(std::fs::read_to_string(dir.join("asked")).unwrap().contains("=https https://x.ai/cli/install.sh"));
+
+    // Once more, and there is nothing left to do.
+    std::fs::remove_file(dir.join("calls")).unwrap();
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    let said = set_up(dir, good);
+    assert!(said.contains("ready") && !said.contains("step: Get") && !said.contains("step: Add"), "{said}");
+    assert!(calls().is_empty() && !dir.join("asked").exists(), "{}", calls());
+}

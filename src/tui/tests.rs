@@ -35,7 +35,7 @@ fn agent(address: &str, room: &str, level: Level, says: &str) -> Seen {
         status: Default::default(),
         program: "claude".into(),
     };
-    Seen { steps: vec![], address: address.into(), person: None, agent }
+    Seen { steps: vec![], address: address.into(), person: None, agent, session: None }
 }
 
 fn letter(seq: i64, from: &str, to: &str, text: &str, state: &str) -> Letter {
@@ -93,6 +93,12 @@ fn full() -> Overview {
         ],
         claims: vec![],
         runs: vec![],
+        jobs: vec![],
+        helpers: vec![],
+        has: vec![],
+        waiting: vec![],
+        speaks: 8,
+        contact_waits: false,
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),
@@ -114,6 +120,10 @@ fn full() -> Overview {
             show_rooms: vec![],
             account_switch: "off".into(),
             account_spares: String::new(),
+            account_models: String::new(),
+            help: "off".into(),
+            help_after: 10,
+            contact: String::new(),
         },
         room_settings: vec![],
         last_paired: None,
@@ -420,13 +430,13 @@ fn everything_stands_on_the_same_lines() {
         };
         assert!(["24 ms", "free in", "12 min"].windows(2).all(|w| end(w[0]) == end(w[1])), "{text}");
     }
-    let before = |app: &App| starts(&screen(app, 100, 40), &["mac", "Automatic", "Off", "Not shared"]);
+    let before = |app: &App| starts(&screen(app, 100, 42), &["mac", "Automatic", "Off", "Not shared"]);
     app.go(Tab::Settings);
     let still = before(&app);
     assert_eq!(still[1..], [Some(28); 3]);
     app.row[Tab::Settings as usize] = Some(Row::Set(Set::Locks));
     app.settle();
-    let text = screen(&app, 100, 40);
+    let text = screen(&app, 100, 42);
     assert!(text.contains("‹ Automatic ›") && before(&app) == still, "a value moved:\n{text}");
 }
 
@@ -1353,6 +1363,7 @@ fn used() -> Vec<(String, Usage)> {
         five_hour,
         seven_day,
         seen_at: now() - age * 60_000,
+        ..Plan::default()
     };
     vec![
         (
@@ -1460,7 +1471,13 @@ fn settings_can_reach_account_switch() {
     let mut app = app(full());
     app.go(Tab::Settings);
     let text = screen(&app, 130, 50);
-    assert!(text.contains("Account switch") && text.contains("Off") && text.contains("Spare accounts"), "{text}");
+    assert!(
+        text.contains("Account switch")
+            && text.contains("Off")
+            && text.contains("Spare accounts")
+            && text.contains("Models to switch to"),
+        "{text}"
+    );
     select(&mut app, Row::Set(Set::AccountSwitch));
     press(&mut app, &[Enter]);
     let menu = screen(&app, 130, 50);
@@ -1473,6 +1490,11 @@ fn settings_can_reach_account_switch() {
         matches!(&act[..], [Act::Call(Request::Configure { key, value }, _)] if key == "account-switch" && value == "hit"),
         "{act:?}"
     );
+    select(&mut app, Row::Set(Set::AccountSpares));
+    press(&mut app, &[Enter]);
+    let ticks = screen(&app, 130, 50);
+    assert!(ticks.contains("Spare accounts") && ticks.contains("Tick the accounts"), "{ticks}");
+    press(&mut app, &[Esc]);
     select(&mut app, Row::Set(Set::Room("game".into())));
     press(&mut app, &[Enter]);
     assert!(screen(&app, 130, 50).contains("Account switch: as in the other rooms"));

@@ -6,12 +6,14 @@ use kinwire::credit::{self, CreditView};
 use kinwire::home::Home;
 use kinwire::ipc::{self, Request};
 use kinwire::issues;
+use kinwire::launch;
 use kinwire::locks::{LockView, issue_key, issue_name};
 use kinwire::mcp;
 use kinwire::net::PeerChange;
 use kinwire::node::{Opening, Overview, Settings, more_say};
 use kinwire::providers::{self, Kind, Login};
 use kinwire::runs::{self, Plan, Planned, Report, RunView};
+use kinwire::setup;
 use kinwire::short;
 use kinwire::store::Forget;
 use kinwire::wire::{Credit, Invite, Level, now};
@@ -187,9 +189,13 @@ pub async fn set(home: &Home, name: String, value: String) -> Result<()> {
             | "coauthor"
             | "coauthor-hours"
             | "receipts"
+            | "help"
+            | "help-after"
+            | "contact"
             | "keep-days"
             | "account-switch"
             | "account-spares"
+            | "account-models"
     ) {
         bail!("there is no setting called {name}; see: kinwire set");
     }
@@ -221,49 +227,119 @@ fn remote_control(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The model named on the command line, if any.
+fn named_model(args: &[OsString]) -> String {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(text) = arg.to_str() else { continue };
+        if text == "--model" {
+            return args.next().and_then(|m| m.to_str()).unwrap_or_default().into();
+        }
+        if let Some(model) = text.strip_prefix("--model=") {
+            return model.into();
+        }
+    }
+    String::new()
+}
+
 /// The agent and account of this project. Switching happens only when the person turned it on.
-async fn chosen(home: &Home) -> Result<Opening> {
+async fn chosen(home: &Home, model: &str) -> Result<Opening> {
     ensure!(
         ipc::running(home).await || !home.stopped().exists(),
         "kinwire is stopped, so it cannot tell which account this project uses. Start it with: kinwire start"
     );
     ipc::ensure_running(home).await?;
     let folder = std::env::current_dir()?;
-    let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await?;
+    let open: Opening = ipc::call(home, &Request::AccountFor { folder, model: model.into() }).await?;
     if open.named
         && let Some(room) = &open.room
     {
         println!("#{room} uses {}.", providers::said(&open.preferred));
     }
     if let Some(why) = &open.why {
-        println!("{}", switched(&open, why));
+        if open.login != open.preferred {
+            println!("{}", launch::switched(&open, why));
+        } else if !open.model.is_empty() {
+            println!("{}", launch::switched_model(model, &open.model));
+        }
     } else if open.blocked {
-        println!("{}", stuck(&open));
+        println!("{}", launch::stuck(&open));
     }
     Ok(open)
 }
 
 pub async fn open(home: &Home, with: Option<String>, args: Vec<OsString>) -> Result<()> {
-    let login = match with {
-        Some(with) => providers::parse(&with)?,
-        None => providers::parse(&chosen(home).await?.login)?,
+    let (login, model) = match with {
+        Some(with) => (providers::parse(&with)?, String::new()),
+        None => {
+            let open = chosen(home, &named_model(&args)).await?;
+            let args = if open.clear_model { without_model(args) } else { args };
+            return start(home, &providers::parse(&open.login)?, with_model(args, &open.model));
+        }
     };
-    start(home, &login, args)
+    start(home, &login, with_model(args, &model))
 }
 
 pub async fn open_claude(home: &Home, args: Vec<OsString>) -> Result<()> {
-    let login = providers::parse(&chosen(home).await?.login)?;
+    let open = chosen(home, &named_model(&args)).await?;
+    let login = providers::parse(&open.login)?;
     ensure!(!login.provider.hooked(), "this project does not use Claude Code. Open it with: kinwire open");
-    start(home, &login, args)
+    let args = if open.clear_model { without_model(args) } else { args };
+    start(home, &login, with_model(args, &open.model))
+}
+
+/// Drops a Claude model when the session moves to another agent.
+fn without_model(args: Vec<OsString>) -> Vec<OsString> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for arg in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if arg == "--model" {
+            skip = true;
+            continue;
+        }
+        if arg.to_str().is_some_and(|a| a.starts_with("--model=")) {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// Puts the switched model in place of the one that was named, or in front when none was.
+fn with_model(mut args: Vec<OsString>, model: &str) -> Vec<OsString> {
+    if model.is_empty() {
+        return args;
+    }
+    if let Some(at) = args.iter().position(|a| a == "--model")
+        && let Some(named) = args.get_mut(at + 1)
+    {
+        *named = model.into();
+        return args;
+    }
+    if let Some(at) = args.iter().position(|a| a.to_str().is_some_and(|a| a.starts_with("--model="))) {
+        args[at] = format!("--model={model}").into();
+        return args;
+    }
+    let mut out = vec!["--model".into(), model.into()];
+    out.extend(args);
+    out
 }
 
 /// Becomes the agent, so that the terminal is all its own.
 fn start(home: &Home, login: &Login, args: Vec<OsString>) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let provider = login.provider;
+    if provider.path().is_none() && setup::installer(provider).is_some() {
+        super::person_only()?;
+        connect(&login.key(), false, false)?;
+    }
     let path = provider.path().with_context(|| match provider.is_local() {
         true => format!("{} needs Claude Code as well. Get it at {}", provider.name, providers::ALL[0].site),
-        false => connect::missing(provider),
+        false => provider.missing(),
     })?;
     let mut agent = std::process::Command::new(path);
     match provider.kind {
@@ -303,14 +379,7 @@ fn claude_account(home: &Home, login: &Login, claude: &mut std::process::Command
     if !claude::has_plugin(&folder)
         && confirm("Each account has settings and plugins of its own, and this one does not have Kinwire yet. Install it there?")?
     {
-        for args in [["marketplace", "add", "AlternativeLua/kinwire"], ["install", "kinwire@kinwire", "--scope=user"]] {
-            let done = std::process::Command::new(claude.get_program())
-                .arg("plugin")
-                .args(args)
-                .env("CLAUDE_CONFIG_DIR", &folder)
-                .status();
-            ensure!(done.context("cannot start claude")?.success(), "the plugin was not installed");
-        }
+        setup::plugin(login)?;
     }
     // Whoever shows the limits of the plan does so for every account.
     if claude::limits(&claude::settings_file()?).unwrap_or(false) {
@@ -320,57 +389,17 @@ fn claude_account(home: &Home, login: &Login, claude: &mut std::process::Command
     Ok(())
 }
 
-/// How many tokens Ollama recommends for agents that write code.
-const ENOUGH: u64 = 64_000;
-
 /// Claude Code with a model on this computer. It has the usual settings and plugins, and none of the login.
 fn local_model(login: &Login, start: &str, claude: &mut std::process::Command) -> Result<()> {
-    let provider = login.provider;
-    let address = provider.address().context("it has no address")?;
-    let models = provider.models().map_err(|error| anyhow::anyhow!("{error:#}. Start it, for example with: {start}"))?;
-    let model = match (login.account.as_str(), &models[..]) {
-        (_, []) => bail!("{} has no models yet; get one there first", provider.name),
-        ("", [only]) => only.clone(),
-        ("", _) => bail!("say which model: kinwire open --with {}/{}\nThere are: {}", provider.id, models[0], models.join(", ")),
-        // Ollama also takes a name without its tag, which is then the latest.
-        (name, _) if models.iter().any(|m| m == name || m.strip_suffix(":latest") == Some(name)) => name.to_string(),
-        (name, _) => bail!("{} has no model {name}. There are: {}", provider.name, models.join(", ")),
-    };
-    println!("Claude Code uses {model} on {}, and not your Claude account. Loading it…", provider.name);
-    if let Some(size) = provider.context(&model) {
-        if size < ENOUGH {
-            println!(
-                "Note: Ollama gives this model {size} tokens, and Claude Code needs {ENOUGH} or more. What does not fit is forgotten \
-                 without a word. Set a larger context length in Ollama’s settings, or start it with: \
-                 OLLAMA_CONTEXT_LENGTH={ENOUGH} ollama serve"
-            );
-            ensure!(size >= ENOUGH / 2 || confirm("Open it anyway?")?, "it was not opened");
-        }
-        // Claude Code cannot know this about a model that is not from Anthropic, and takes it for far more.
-        claude.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", size.to_string());
+    const ENOUGH: u64 = launch::ENOUGH;
+    let model = launch::model_of(login, start)?;
+    println!("Claude Code uses {model} on {}, and not your Claude account. Loading it…", login.provider.name);
+    let size = login.provider.context(&model);
+    if let Some(size) = size.filter(|size| *size < ENOUGH) {
+        println!("Note: {}", launch::too_small(size));
+        ensure!(size >= ENOUGH / 2 || confirm("Open it anyway?")?, "it was not opened");
     }
-    // Whatever would lead to Anthropic or another service is taken out, so that nothing goes there by accident.
-    let others = [
-        "ANTHROPIC_API_KEY",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "ANTHROPIC_CUSTOM_HEADERS",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ];
-    for key in others {
-        claude.env_remove(key);
-    }
-    let token = std::env::var("LLAMA_API_KEY").ok().filter(|_| provider.id == "llamacpp").unwrap_or_else(|| provider.id.into());
-    claude
-        .env("ANTHROPIC_BASE_URL", address)
-        .env("ANTHROPIC_AUTH_TOKEN", token)
-        .env("CLAUDE_CODE_ATTRIBUTION_HEADER", "0")
-        .env(providers::LOGIN, Login { provider, account: model.clone() }.key());
-    // Small tasks and helpers ask for models by these names, which only Anthropic has.
-    for size in ["OPUS", "SONNET", "HAIKU"] {
-        claude.env(format!("ANTHROPIC_DEFAULT_{size}_MODEL"), &model);
-    }
+    launch::use_local(login.provider, &model, size, claude)?;
     claude.args(["--model", &model]);
     Ok(())
 }
@@ -383,7 +412,10 @@ pub fn agents() -> Result<()> {
                 Ok(models) => format!("{} models", models.len()),
                 Err(_) => format!("not running; start it with: {start}"),
             },
-            _ if provider.path().is_none() => format!("not installed; see {}", provider.site),
+            _ if provider.only_app() => {
+                format!("only its app is here; set it up with: kinwire connect {}", provider.id)
+            }
+            _ if provider.path().is_none() => format!("not installed; set it up with: kinwire connect {}", provider.id),
             _ => "installed".into(),
         };
         println!("{} {:12} {state}", provider.icon, provider.name);
@@ -402,52 +434,23 @@ pub fn agents() -> Result<()> {
     Ok(())
 }
 
-pub fn connect(agent: &str, remove: bool) -> Result<()> {
+/// Gets an agent ready, or takes Kinwire out of it.
+pub fn connect(agent: &str, remove: bool, yes: bool) -> Result<()> {
     let login = providers::parse(agent)?;
-    ensure!(
-        login.provider.hooked(),
-        "Claude Code has a plugin for this, also with models on this computer: claude plugin install kinwire@kinwire"
-    );
+    ensure!(!login.provider.is_local(), "Claude Code works with the models on this computer: kinwire connect claude");
     if remove {
         connect::disconnect(&login)?;
         println!("Kinwire is no longer part of {}.", login.said());
         return Ok(());
     }
-    if connect::connected(&login) {
-        println!("Kinwire is part of {} already.", login.said());
-        return Ok(());
-    }
-    println!("{}", connect::means(login.provider));
-    if !confirm("Add them?")? {
+    let steps = setup::steps(&login);
+    println!("To set up {}, Kinwire will:", login.said());
+    steps.iter().enumerate().for_each(|(n, step)| println!("  {}. {step}", n + 1));
+    if !yes && !confirm("Go on?")? {
         println!("Nothing was changed.");
         return Ok(());
     }
-    connect::connect(&login)?;
-    println!("Kinwire is now part of {}. It counts for new sessions.", login.said());
-    Ok(())
-}
-
-fn capital(text: &str) -> String {
-    let mut rest = text.chars();
-    rest.next().map(|c| c.to_uppercase().chain(rest).collect()).unwrap_or_default()
-}
-
-fn switched(open: &Opening, why: &str) -> String {
-    let preferred = capital(&providers::said(&open.preferred));
-    let used = providers::said(&open.login);
-    match why {
-        "hit" => format!("{preferred} is at its limit, so this session uses {used}."),
-        "near" => format!("{preferred} is near its limit, so this session uses {used}."),
-        "missing" => format!("The folder of {preferred} is missing, so this session uses {used}."),
-        amount => format!("{preferred} is at {amount}% or more, so this session uses {used}."),
-    }
-}
-
-fn stuck(open: &Opening) -> String {
-    format!(
-        "{} has reached the amount for switching, and no other account can be used. Opening it anyway.",
-        capital(&providers::said(&open.preferred))
-    )
+    setup::run(&login)
 }
 
 fn plan_limits(home: &Home, value: &str) -> Result<()> {
@@ -474,6 +477,10 @@ pub async fn settings(home: &Home) -> Result<()> {
     println!("locks           {:10} auto (editing locks a file), manual (only what agents lock by name) or off", s.locks);
     println!("lock-minutes    {:<10} how long a file stays locked after an edit", s.lock_minutes);
     println!("lock-scope      {:10} project (locks count everywhere) or branch (only on the same git branch)", s.lock_scope);
+    println!("help            {:10} off, asked or idle: your other computers can begin sessions here", s.help);
+    println!("help-after      {:10} minutes without work until this computer is idle", s.help_after);
+    let contact = if s.contact.is_empty() { "off" } else { &s.contact };
+    println!("contact         {contact:10} off, or the agent that answers what your computers write to this one, such as codex");
     println!("receipts        {:10} on or off: tell senders when their message was read", if s.receipts { "on" } else { "off" });
     println!("keep-days       {:<10} how long messages are kept here", s.keep_days);
     println!("level           {:10} lead, member or helper: what new sessions here start as", s.level.name());
@@ -493,10 +500,16 @@ pub async fn settings(home: &Home) -> Result<()> {
     println!("plan-limits     {limits:10} on or off: show on the Usage page how much of your plan is used");
     let switch = if s.account_switch.is_empty() { "off" } else { &s.account_switch };
     println!("account-switch  {switch:10} off, hit, near, or 1 to 100: open another account when a limit is reached");
-    let spares = if s.account_spares.is_empty() { "every other" } else { &s.account_spares };
+    let spares = match s.account_spares.as_str() {
+        "" => "every other",
+        "none" => "none",
+        names => names,
+    };
     println!(
-        "account-spares  {spares:10} accounts that may be used instead, such as usual work codex. Empty means every other Claude account"
+        "account-spares  {spares:10} accounts that may be used instead, such as usual work codex. Empty means every other login here. none means no spare"
     );
+    let models = if s.account_models.is_empty() { kinwire::switch::MODELS } else { &s.account_models };
+    println!("account-models  {models:10} models to try, in order, when the current one has reached its own limit");
     let all: Overview = ipc::call(home, &Request::Overview).await?;
     for (room, key, value) in all.room_settings {
         println!("in #{room}: {key} {value}");
@@ -919,5 +932,36 @@ pub async fn network(home: &Home, mode: String) -> Result<()> {
     ipc::ensure_running(home).await?;
     println!("Network is now {mode}.");
 
+    Ok(())
+}
+
+pub async fn hand_out(home: &Home, to: String, with: Option<String>, text: String) -> Result<()> {
+    let folder = std::env::current_dir()?;
+    let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
+    let here = rooms.into_iter().filter(|(_, path)| folder.starts_with(path)).max_by_key(|(_, path)| path.components().count());
+    let room = here.map(|(name, _)| name);
+    let job: kinwire::jobs::JobView =
+        ipc::call(home, &Request::HandWork { caller: None, to, with: with.unwrap_or_default(), text, room }).await?;
+    match job.to.is_empty() {
+        true => println!("No computer is idle right now. The first one that is gets the task."),
+        false if job.stays() => println!("{} gets the task. Its session begins in the Kinwire window here.", job.with),
+        false => println!("{} gets the task.", job.to),
+    }
+    Ok(())
+}
+
+pub async fn jobs(home: &Home) -> Result<()> {
+    let d: kinwire::node::Overview = ipc::call(home, &Request::Overview).await?;
+    if d.jobs.is_empty() {
+        println!("No tasks are handed out. Begin one with: kinwire hand-out <computer> <task>");
+    }
+    for j in &d.jobs {
+        let to = if j.to.is_empty() { "any computer" } else { &j.to };
+        let what: String = j.text.lines().next().unwrap_or_default().chars().take(70).collect();
+        println!("{} from {} to {to}, {}: {what}", j.id, j.by, j.state);
+        if !j.note.is_empty() {
+            println!("    {}", j.note);
+        }
+    }
     Ok(())
 }

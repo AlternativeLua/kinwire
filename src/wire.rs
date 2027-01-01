@@ -10,10 +10,12 @@ pub const PAIR: &[u8] = b"kinwire/pair/1";
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
 /// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs, 5 shows
-/// sessions to other computers of the same person.
-pub const SPEAKS: u32 = 6;
+/// sessions to other computers of the same person, 6 what they used, and 7 tells how busy a computer is and takes work.
+pub const SPEAKS: u32 = 8;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
+/// The agent that answers for a computer, if its person chose one: `contact@desk`, or only `desk`.
+pub const CONTACT: &str = "contact";
 const CODE_PREFIX: &str = "kinwire-";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +36,21 @@ pub enum Frame {
         /// The rooms the other computer may use and that have a folder here.
         #[serde(default)]
         rooms: Vec<String>,
+        /// Only told to other computers of the same person, as are the next three.
+        #[serde(default)]
+        helps: String,
+        #[serde(default)]
+        open: bool,
+        #[serde(default)]
+        idle: bool,
+        #[serde(default)]
+        specs: String,
+        /// Likewise, the coding agents that can be chosen there.
+        #[serde(default)]
+        has: Vec<String>,
+        /// Likewise, which of them answers for that computer.
+        #[serde(default)]
+        contact: String,
     },
     Message(Envelope),
     /// These messages were read. Only for computers that speak 3 or more.
@@ -65,6 +82,17 @@ pub enum Frame {
     },
     /// Tokens and plan limits. Likewise, from 6 on.
     Usage,
+    /// What the computer is made of and how busy it is. This and the next two are likewise, and from 7 on.
+    Machine,
+    /// Asks it to begin a session for this.
+    Job(Job),
+    /// How that goes.
+    JobNow {
+        id: String,
+        state: String,
+        note: String,
+        agent: String,
+    },
     Ping,
 }
 
@@ -91,6 +119,47 @@ pub enum Answer {
     },
     Page(Page),
     Usage(Usage),
+    Machine(Machine),
+}
+
+/// Work for another computer of the same person.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Job {
+    pub id: String,
+    pub room: String,
+    /// The agent that hands it out, or `human`.
+    pub from: String,
+    pub text: String,
+    /// Which coding agent is to do it, or nothing for the usual one there. Only for computers that speak 8 or more.
+    #[serde(default)]
+    pub with: String,
+}
+
+/// Sizes are in bytes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Machine {
+    pub system: String,
+    pub chip: String,
+    pub cores: u32,
+    pub memory: u64,
+    pub disk: u64,
+    /// How much of all cores is in use, in percent.
+    pub busy: f32,
+    pub memory_used: u64,
+    pub disk_free: u64,
+    pub up_seconds: u64,
+    pub cards: Vec<Card>,
+}
+
+/// A graphics card. One without memory of its own uses that of the computer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Card {
+    pub name: String,
+    pub memory: u64,
+    pub memory_used: u64,
+    pub busy: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -119,6 +188,13 @@ pub struct Plan {
     pub login: String,
     pub five_hour: Option<Window>,
     pub seven_day: Option<Window>,
+    /// Weekly windows that count for one model family only, when the plan has them.
+    #[serde(default)]
+    pub seven_day_opus: Option<Window>,
+    #[serde(default)]
+    pub seven_day_sonnet: Option<Window>,
+    #[serde(default)]
+    pub seven_day_fable: Option<Window>,
     pub seen_at: i64,
 }
 

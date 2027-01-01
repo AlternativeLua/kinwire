@@ -32,7 +32,7 @@
 <tbody>
 <tr><td><code>kinwire</code></td><td>Opens the overview</td></tr>
 <tr><td><code>kinwire open</code></td><td>Opens the agent and account of this project. Another one just once: <code>--with codex/work</code></td></tr>
-<tr><td><code>kinwire connect</code></td><td>Lists the agents on this computer. With a name such as <code>grok</code>, adds Kinwire to it, and with <code>--remove</code> takes it out</td></tr>
+<tr><td><code>kinwire connect</code></td><td>Lists the agents on this computer. With a name such as <code>grok</code>, sets it up: gets its command from its maker if it is missing, adds Kinwire and signs you in. It says what it will do and asks first. With <code>--remove</code>, takes Kinwire out of it</td></tr>
 <tr><td><code>kinwire say</code></td><td>Writes to an agent, a room or a person</td></tr>
 <tr><td><code>kinwire issues</code></td><td>Lists open issues and who is on which</td></tr>
 <tr><td><code>kinwire issues free 42</code></td><td>Takes an issue back from an agent</td></tr>
@@ -55,6 +55,8 @@
 <tr><td><code>kinwire join</code></td><td>Uses a code</td></tr>
 <tr><td><code>kinwire room add</code></td><td>Links a project folder</td></tr>
 <tr><td><code>kinwire stop</code></td><td>Turns Kinwire off until you run <code>kinwire start</code>. Locks do not hold meanwhile</td></tr>
+<tr><td><code>kinwire hand-out</code></td><td>Begins a session with a task on another computer of yours: <code>kinwire hand-out desk Run the tests</code>. With <code>--agent codex</code> that agent does it, and with <code>here</code> in the place of the computer, one on this computer</td></tr>
+<tr><td><code>kinwire jobs</code></td><td>Shows the tasks that were handed out, and how they went</td></tr>
 <tr><td><code>kinwire ping</code></td><td>Measures the connection to a computer</td></tr>
 <tr><td><code>kinwire peer pause</code></td><td>Stops contact until you resume it</td></tr>
 <tr><td><code>kinwire peer remove</code></td><td>Unpairs a computer</td></tr>
@@ -77,12 +79,16 @@
 <tr><td><code>locks</code></td><td><code>auto</code>, <code>manual</code> or <code>off</code></td></tr>
 <tr><td><code>lock-minutes</code></td><td>1 to 480. How long a file stays locked after an edit. Usually 10</td></tr>
 <tr><td><code>lock-scope</code></td><td><code>project</code> or <code>branch</code></td></tr>
+<tr><td><code>contact</code></td><td>The agent that answers for this computer, such as <code>codex</code>, or <code>off</code>. You and your agents, also those on your other computers, write to it by the computer’s name: <code>kinwire say desk Is the server up?</code> It needs Kinwire’s window open here</td></tr>
 <tr><td><code>level</code></td><td><code>lead</code>, <code>member</code> or <code>helper</code>. What new sessions start as</td></tr>
 <tr><td><code>receipts</code></td><td><code>on</code> or <code>off</code>. Whether others see that you read something</td></tr>
+<tr><td><code>help</code></td><td><code>off</code>, <code>asked</code> or <code>idle</code>. Whether your other computers can begin sessions here: never, when this one is chosen, or also by itself when it is idle. Off until you turn it on. Kinwire’s window has to be open here</td></tr>
+<tr><td><code>help-after</code></td><td>1 to 720. Minutes without work until this computer counts as idle. Usually 10</td></tr>
 <tr><td><code>keep-days</code></td><td>1 to 365. Usually 30</td></tr>
 <tr><td><code>account</code></td><td>The agent and account of one room, such as <code>work</code>, <code>codex</code>, <code>grok/work</code> or <code>ollama/qwen3:8b</code>. See <a href="./#agents">all of them</a>. Only with <code>--room</code>. Then open the project with <code>kinwire open</code></td></tr>
-<tr><td><code>account-switch</code></td><td><code>off</code>, <code>hit</code>, <code>near</code>, or 1 to 100. Off until you turn it on. Then <code>kinwire open</code> can use another account when a Claude limit is reached. Also with <code>--room</code>. Needs <code>plan-limits</code> on</td></tr>
-<tr><td><code>account-spares</code></td><td>Account names separated by spaces, such as <code>usual work codex</code>. Empty means every other Claude account on this computer</td></tr>
+<tr><td><code>account-switch</code></td><td><code>off</code>, <code>hit</code>, <code>near</code>, or 1 to 100. Off until you turn it on. Then <code>kinwire open</code> and the window can use another account, or another model, when a Claude limit is reached. Also with <code>--room</code>. Needs <code>plan-limits</code> on</td></tr>
+<tr><td><code>account-spares</code></td><td>Account names separated by spaces, such as <code>usual work codex</code>. Empty means every other login here, including other agents. <code>none</code> means no spare</td></tr>
+<tr><td><code>account-models</code></td><td>Model names separated by spaces, first first, such as <code>fable opus sonnet haiku</code>. Empty means that order. Used when the current model has reached its own limit</td></tr>
 <tr><td><code>plan-limits</code></td><td><code>on</code> or <code>off</code>. Whether the Usage page shows how much of your Claude plan is used. Turn it off before you remove Kinwire</td></tr>
 <tr><td><code>remote-control</code></td><td><code>on</code> or <code>off</code>. Whether new Claude Code sessions connect to Remote Control</td></tr>
 <tr><td><code>coauthor</code></td><td><code>off</code>, <code>helped</code> or <code>everyone</code></td></tr>

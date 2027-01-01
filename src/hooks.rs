@@ -4,7 +4,7 @@ use anyhow::Result;
 use kinwire::claude;
 use kinwire::credit;
 use kinwire::home::Home;
-use kinwire::ipc::{self, Request};
+use kinwire::ipc::{self, Request, up_to_date};
 use kinwire::locks::Taken;
 use kinwire::mcp;
 use kinwire::node::{Caller, Opening};
@@ -19,6 +19,15 @@ use std::time::Duration;
 
 /// A newer plugin may know hooks that this program does not, so an unknown one is no error.
 pub async fn run(home: &Home, event: &str, file: Option<PathBuf>) -> Result<()> {
+    // Some agents also run the plugins of Claude Code. Where Kinwire is a part of them itself, each event would count twice, and
+    // the session would be taken for one of Claude Code.
+    if event != "commit"
+        && let Some((provider, _)) = providers::started_by().filter(|(p, _)| p.hooked())
+    {
+        let here = providers::parse(&providers::login_here(provider)).ok();
+        let own = here.into_iter().chain(providers::parse(provider.id)).any(|l| kinwire::connect::is_there(&l));
+        return if own { Ok(()) } else { crate::others::run(home, event, provider.id).await };
+    }
     match (event, file) {
         ("commit", Some(file)) => {
             // A commit must never fail because of kinwire.
@@ -255,7 +264,7 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
     };
     let folder = caller.cwd.clone();
     let me: ipc::Registered = ipc::call(home, &Request::Register(caller)).await?;
-    let open: Opening = ipc::call(home, &Request::AccountFor { folder }).await.unwrap_or_default();
+    let open: Opening = ipc::call(home, &Request::AccountFor { folder, model: String::new() }).await.unwrap_or_default();
     let new = !matches!(input.source.as_str(), "clear" | "compact");
     let warning = new.then(|| account_warning(&open, &here)).flatten();
     let text = welcome(&me);
@@ -269,17 +278,6 @@ async fn hook(home: &Home, event: &str) -> Result<()> {
         None => {}
     }
     Ok(())
-}
-
-/// Starts the background program, or puts this version in the place of another one.
-pub async fn up_to_date(home: &Home) -> Result<()> {
-    if ipc::running(home).await {
-        let status: ipc::Status = ipc::call(home, &Request::Status).await?;
-        if status.version != env!("CARGO_PKG_VERSION") {
-            ipc::stop(home).await?;
-        }
-    }
-    ipc::ensure_running(home).await
 }
 
 /// What a session is told about itself when it starts. Nothing where it is in no room.

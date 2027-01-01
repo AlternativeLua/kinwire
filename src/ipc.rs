@@ -94,8 +94,34 @@ pub enum Request {
         line: Box<crate::usage::Line>,
     },
     Usage,
+    /// This computer and the others of the person: what they are made of and how busy they are.
+    Machines,
+    HandWork {
+        caller: Option<Caller>,
+        to: String,
+        /// The coding agent that is to do it.
+        #[serde(default)]
+        with: String,
+        text: String,
+        #[serde(default)]
+        room: Option<String>,
+    },
+    /// The window asks what it is to begin.
+    TakeJobs,
+    JobNow {
+        id: String,
+        state: String,
+        note: String,
+        session: Option<String>,
+    },
+    DropJob {
+        id: String,
+    },
     AccountFor {
         folder: PathBuf,
+        /// The model the session would use, so a model limit can choose another.
+        #[serde(default)]
+        model: String,
     },
     Session {
         address: String,
@@ -261,8 +287,13 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         }
         Request::WrittenIn { caller, path } => json(node.written_in(&caller, path)?),
         Request::StatusLine { caller, login, line } => json(node.status_line(&caller, &login, &line)?),
-        Request::AccountFor { folder } => json(node.account_for(&folder)?),
+        Request::AccountFor { folder, model } => json(node.account_for_model(&folder, &model)?),
         Request::Usage => json(node.usage().await?),
+        Request::Machines => json(node.machines().await?),
+        Request::HandWork { caller, to, with, text, room } => json(node.hand_work(caller.as_ref(), &to, &with, &text, room)?),
+        Request::TakeJobs => json(node.take_jobs()?),
+        Request::JobNow { id, state, note, session } => json(node.job_now(&id, &state, &note, session.as_deref())?),
+        Request::DropJob { id } => json(node.drop_job(&id)?),
         Request::Session { address, at, back } => json(node.session_page(&address, at, back).await?),
         Request::Turn { caller, turn } => json(node.turned(&caller, turn)?),
         Request::Status => json(Status {
@@ -424,6 +455,40 @@ pub async fn ensure_running(home: &Home) -> Result<()> {
     bail!("kinwire did not start; see {}", home.log().display())
 }
 
+/// Whether the first version comes after the other one. One that cannot be read counts as old, and `1.0.0-alpha` comes before
+/// `1.0.0`.
+pub fn is_newer(version: &str, than: &str) -> bool {
+    type Parts<'a> = (Vec<u32>, bool, Vec<(bool, u32, &'a str)>);
+    fn parts(version: &str) -> Option<Parts<'_>> {
+        let version = version.split('+').next().unwrap_or_default();
+        let (numbers, before) = version.split_once('-').map_or((version, None), |(numbers, before)| (numbers, Some(before)));
+        let numbers = numbers.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?;
+        // Numbers come before words, and both in their own order.
+        let named = before.into_iter().flat_map(|b| b.split('.')).map(|part| match part.parse() {
+            Ok(number) => (false, number, ""),
+            Err(_) => (true, 0, part),
+        });
+        Some((numbers, before.is_none(), named.collect()))
+    }
+    match (parts(version), parts(than)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Starts the background program, or puts this version in the place of an older one. Several can be installed, such as the one
+/// in the window and the one that a plugin uses, and they must not take turns.
+pub async fn up_to_date(home: &Home) -> Result<()> {
+    if running(home).await {
+        let status: Status = call(home, &Request::Status).await?;
+        if is_newer(env!("CARGO_PKG_VERSION"), &status.version) {
+            stop(home).await?;
+        }
+    }
+    ensure_running(home).await
+}
+
 pub async fn stop(home: &Home) -> Result<()> {
     if running(home).await {
         let _: Value = call(home, &Request::Stop).await?;
@@ -436,4 +501,24 @@ pub async fn stop(home: &Home) -> Result<()> {
         bail!("kinwire did not stop in time");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    #[test]
+    fn only_an_older_program_is_replaced() {
+        assert!(is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.10.0") && is_newer("0.10.1", "0.10.0"));
+        assert!(!is_newer("0.10.0", "0.10.0") && !is_newer("0.9.0", "0.10.0") && !is_newer("x", "0.1.0"));
+        assert!(is_newer("0.10.0", "what"));
+        // In the order in which they are made.
+        let all =
+            ["0.10.0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta", "1.0.0", "1.0.1-alpha"];
+        for (n, version) in all.iter().enumerate() {
+            for (m, than) in all.iter().enumerate() {
+                assert_eq!(is_newer(version, than), n > m, "{version} and {than}");
+            }
+        }
+    }
 }

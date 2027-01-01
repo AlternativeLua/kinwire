@@ -48,7 +48,7 @@
   <span class="q">Done.</span> <span class="q">All</span> <span class="q">12</span> <span class="q">tests</span> <span class="q">pass,</span> <span class="q">shall</span> <span class="q">I</span> <span class="q">merge?</span>
 
   enter <span class="q">Settings</span>    m <span class="q">Write</span>    a <span class="q">Add</span> <span class="q">computer</span>    tab <span class="q">Next</span> <span class="q">page</span>    ? <span class="q">Keys</span>    esc <span class="q">Quit</span></pre></div>
-<p><a class="start" href="setup.html">Set it up</a></p>
+<p><a class="start" href="setup.html">Get Kinwire</a> for Mac and Linux</p>
 
 <h2>What you can do</h2>
 <ul class="topics">
@@ -111,8 +111,9 @@
 <p>Claude Code is the agent, and asks the model on your computer instead of Anthropic. Everything in Kinwire works as usual. Start Ollama, LM Studio or llama.cpp first, choose a model that can use tools, and give it a context of 64,000 tokens or more. On many computers Ollama gives only 4,000, so Kinwire checks and tells you. It is in Ollama’s settings, or start Ollama with <code>OLLAMA_CONTEXT_LENGTH=64000 ollama serve</code>.</p>
 
 <h3>Switch when a limit is reached</h3>
-<p>A project keeps its account until you change it, unless you turn switching on. Then <code>kinwire open</code> uses another account when a Claude limit is reached: run <code>kinwire set account-switch hit</code>, or <code>near</code> for 90%, or a number from 1 to 100. One room can have its own value with <code>--room</code>. The next time, it tries the account you chose again.</p>
-<p>It takes your other Claude accounts. To allow another agent as well, name it, as in <code>kinwire set account-spares "usual codex"</code>. Plan limits need to be shown, with <code>plan-limits</code>, or Kinwire cannot see how much is used. A session that is already open keeps its account: close it and run <code>kinwire open</code>.</p>
+<p>A project keeps its account until you change it, unless you turn switching on. Then <code>kinwire open</code> and the window use another account when a Claude limit is reached: run <code>kinwire set account-switch hit</code>, or <code>near</code> for 90%, or a number from 1 to 100. One room can have its own value with <code>--room</code>. The next time, it tries the account you chose again.</p>
+<p>It takes every other account here that is ready, including Codex, Grok Build, Antigravity and a model on this computer. Claude accounts with room are tried first. To allow only some of them, name those, as in <code>kinwire set account-spares "usual codex"</code>, or tick them in the settings. <code>none</code> means no other account. Plan limits need to be shown, with <code>plan-limits</code>, or Kinwire cannot see how much is used. The window also hears those limits from Claude Code while a conversation runs, and can switch then.</p>
+<p>When only one model has reached its own weekly limit, Kinwire stays on the same account and uses the next model in <code>account-models</code>. That order is Fable, then Opus, Sonnet and Haiku, unless you set another: <code>kinwire set account-models "opus sonnet haiku"</code>.</p>
 
 <h2>Words you will meet</h2>
 <dl>

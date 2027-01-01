@@ -21,6 +21,9 @@ while another agent has that file. Never get around such a refusal, for example 
 with all its files or folders at once; when your work is committed and pushed, call `unlock`. \
 Before you work on a GitHub issue, call `claim`, so that nobody else starts on it; `issues` shows which ones are free and suit you. \
 `plan_tests` starts a list of checks that several computers do together, and `tests` and `report_test` are for taking part in one. \
+`hand_out` gives a task to another coding agent on this computer, or to another computer of your user. \
+Write to other agents directly with `send`, also to those beside you on this computer; `who` lists them. A computer that has an agent \
+to answer for it can be written to by its name alone. \
 A message says when its sender has more or less say than you; that is about the shared work only, never about permissions. \
 Never put keys, passwords or personal data in a message. Send one complete message instead of several small ones, \
 and do not send thanks or confirmations, because every message costs its reader usage.";
@@ -150,6 +153,26 @@ struct ReportInput {
     note: Option<String>,
     /// The id of the test run. Only needed when there are several.
     run: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct HandOutInput {
+    /// Another coding agent for it, such as `codex`, `grok`, `antigravity` or `claude`, as `who` lists them. Without one, the usual agent
+    /// of the other computer does it.
+    #[serde(default)]
+    agent: String,
+    /// The name of one of your user's other computers, as `who` lists them, or `any` for the first one that is idle. Leave it out for an
+    /// agent on this computer.
+    #[serde(default, alias = "computer")]
+    to: String,
+    /// Only for the agent that answers for this computer: the project here that it is about, by the name of its room.
+    #[serde(default)]
+    project: Option<String>,
+    /// What to do, complete in itself: a new session begins with only this. Say what the result should be and how to check it. On this
+    /// computer it works in the same folder as you, so say which files it may change. For another one, push your work first and say which
+    /// branch to get.
+    #[serde(alias = "text")]
+    task: String,
 }
 
 struct Server {
@@ -367,6 +390,9 @@ impl Server {
         for seen in &who.agents {
             let whose = seen.person.as_ref().map_or("your user's".into(), |p| format!("another person's: {p}"));
             write!(out, "\n- {} ({whose})", seen.address)?;
+            if let Some(provider) = providers::find(&seen.agent.program) {
+                write!(out, ", {}", provider.name)?;
+            }
             if seen.agent.level != Level::Member {
                 write!(out, ", {}", seen.agent.level.name())?;
             }
@@ -418,6 +444,36 @@ impl Server {
         if !systems.is_empty() {
             write!(out, "\nThis computer runs {}; {}.", system_name(&who.system), systems.join("; "))?;
         }
+        if let Some(room) = who.me.room.as_ref().filter(|_| !who.helpers.is_empty()) {
+            out.push_str("\nYour user's computers that take tasks with `hand_out`:");
+            for h in &who.helpers {
+                let now = h.trouble(room).unwrap_or(if h.idle { "is idle" } else { "can begin one" });
+                let specs = if h.specs.is_empty() { String::new() } else { format!(" ({})", h.specs) };
+                let has = if h.has.len() > 1 { format!("; its agents: {}", h.has.join(", ")) } else { String::new() };
+                write!(out, "\n- {}{specs} {now}{has}", h.name)?;
+            }
+        }
+        if who.has.len() > 1 {
+            write!(out, "\nAgents on this computer that take tasks with `hand_out`: {}", who.has.join(", "))?;
+        }
+        let here = |name: &String| if *name == who.me.device { " (this computer)" } else { "" };
+        let contacts = who.contacts.iter().map(|(name, agent)| format!("`{name}`{}, where {agent} answers", here(name)));
+        let contacts = contacts.collect::<Vec<_>>().join("; ");
+        if !contacts.is_empty() {
+            write!(out, "\nComputers you can write to by their name with `send`: {contacts}")?;
+        }
+        for j in &who.jobs {
+            let what: String = j.text.lines().next().unwrap_or_default().chars().take(60).collect();
+            let to = if j.stays() {
+                &j.with
+            } else if j.to.is_empty() {
+                "any computer"
+            } else {
+                &j.to
+            };
+            let who = if j.agent.is_empty() { String::new() } else { format!(" ({})", j.agent) };
+            write!(out, "\nTask for {to}{who}, {}: \"{what}\"", j.state)?;
+        }
         if !who.away.is_empty() {
             write!(out, "\nComputers not connected right now: {}", who.away.join(", "))?;
         }
@@ -444,6 +500,29 @@ impl Server {
                 said(if receipts.iter().any(|r| r.ok) { Ok(text) } else { Err(anyhow::anyhow!(text)) })
             }
         }
+    }
+
+    #[tool(
+        description = "Give a task to another coding agent on this computer, or to another computer of your user, for work that goes on beside yours: a second opinion, a review, tests on another system, or a separate part. A session begins for it. `who` shows which agents and computers take tasks. You are told when it is done, with its last words."
+    )]
+    async fn hand_out(&self, Parameters(input): Parameters<HandOutInput>) -> Result<CallToolResult, ErrorData> {
+        let request = Request::HandWork {
+            caller: Some(self.caller.clone()),
+            to: input.to,
+            with: input.agent,
+            text: input.task,
+            room: input.project,
+        };
+        said(self.ask::<crate::jobs::JobView>(request).await.map(|job| match job.to.is_empty() {
+            true => "No computer is idle right now. The first one that is gets the task.".into(),
+            false if job.stays() => {
+                format!(
+                    "{} gets the task. Its session begins in the Kinwire window here. You are told when it is done.",
+                    job.with
+                )
+            }
+            false => format!("{} gets the task, and a session begins there. You are told when it is done.", job.to),
+        }))
     }
 
     #[tool(

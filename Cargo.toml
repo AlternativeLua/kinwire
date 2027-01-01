@@ -1,6 +1,6 @@
 [package]
 name = "kinwire"
-version = "0.10.0"
+version = "1.0.0-alpha"
 edition = "2024"
 rust-version = "1.91"
 publish = false
@@ -27,10 +27,40 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ratatui = "0.30"
 unicode-width = "0.2"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+alacritty_terminal = { version = "0.26", optional = true }
+# Pins the matching GPUI version; upgrade both together on purpose.
+gpui-kit = { version = "=1.1.0", optional = true }
+gpui_platform = { version = "=0.3.0", features = ["bench-support", "runtime_shaders"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+portable-pty = { version = "0.9", optional = true }
+usvg = { version = "0.49", default-features = false, optional = true }
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"] }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"], optional = true }
+two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSImage", "NSResponder", "NSWorkspace"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"], optional = true }
+
+[features]
+# The window: `kinwire app`. Off by default, as it brings a lot that the command line does not need.
+gui = ["dep:alacritty_terminal", "dep:gpui-kit", "gpui-kit/syntect", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:portable-pty", "dep:syntect", "dep:two-face", "dep:usvg"]
+# Draws that window with made-up content into pictures, for tests and for looking at it.
+gui-preview = ["gui", "gpui-kit/test-support", "dep:gpui_platform", "dep:image"]
 
 [dev-dependencies]
 rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
+
+[[example]]
+name = "window"
+required-features = ["gui-preview"]
+
+[[test]]
+name = "window"
+harness = false
+required-features = ["gui-preview"]
 
 [profile.release]
 lto = "thin"

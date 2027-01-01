@@ -245,6 +245,12 @@ async fn a_hostile_guest_is_contained() {
             speaks: 3,
             system: None,
             rooms: vec![],
+            helps: String::new(),
+            open: false,
+            idle: false,
+            specs: String::new(),
+            has: vec![],
+            contact: String::new(),
         })
         .unwrap(),
     )
@@ -299,6 +305,12 @@ fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
         speaks: 3,
         system: None,
         rooms: vec![],
+        helps: String::new(),
+        open: false,
+        idle: false,
+        specs: String::new(),
+        has: vec![],
+        contact: String::new(),
     })
     .unwrap()
 }
