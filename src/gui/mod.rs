@@ -1286,7 +1286,8 @@ impl Render for Shell {
             .child(div().occlude().child(corner));
         // At the bottom, where nothing else of the window ever is.
         let trouble = self.trouble(cx).or_else(|| self.command_note(cx));
-        if cfg!(target_os = "linux") {
+        // Tests say themselves whether there is a frame.
+        if cfg!(target_os = "linux") && !cfg!(feature = "gui-preview") {
             parts::set_own_frame(matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }));
         }
         let front = self.front_layer(window, cx);

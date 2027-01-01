@@ -1,6 +1,7 @@
 name: Test
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -51,7 +52,7 @@ jobs:
       - run: "cargo test --locked --features gui-preview --lib gui::"
       - run: cargo test --locked --features gui-preview --test window
       - name: It opens on Linux, with and without a frame of the system
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: |
           cargo build --locked --features gui,gpui-kit/driver
           .github/opens.sh

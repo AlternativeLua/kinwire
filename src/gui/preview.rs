@@ -720,7 +720,9 @@ impl Preview {
                         anyhow::ensure!(shell.paste(&ClipboardItem::new_image(&picture), window, cx), "it was not taken");
                         anyhow::Ok(())
                     })?,
-                    "press" => window.press(&rest, cx),
+                    // Written as on a Mac. Elsewhere the same things are done with the other key.
+                    "press" if cfg!(target_os = "macos") => window.press(&rest, cx),
+                    "press" => window.press(&rest.replace("cmd-", "ctrl-"), cx),
                     // As if another computer of the person asked for something here.
                     "job" => shell.update(cx, |shell, cx| {
                         let (by, room, at) = ("ui@desk".into(), "game".into(), now());
