@@ -2,7 +2,7 @@
 
 use super::layers::small_icon;
 use super::parts::{self, Mark};
-use super::{Place, Shell, theme};
+use super::{Shell, theme};
 use crate::wire::Piece;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _,
@@ -124,10 +124,11 @@ impl Shell {
         page.test_support().into_any_element()
     }
 
-    /// Opens a session to read, from wherever its name is shown.
+    /// Opens a session to read from its beginning, as the preview does to look at that page.
+    #[cfg(feature = "gui-preview")]
     pub(super) fn read(&mut self, address: &str, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
-        self.turn_to(&Place::Page);
-        self.place = Place::Page;
+        self.turn_to(&super::Place::Page);
+        self.place = super::Place::Page;
         self.act(|brain| brain.view_session(address.into()), window, cx);
         self.focus_back(window, cx);
         cx.notify();

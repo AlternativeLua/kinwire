@@ -9,7 +9,7 @@ use crate::ipc::{self, Request};
 use crate::jobs::{Helper, JobView};
 use crate::node::Caller;
 use crate::tui::{Act, view};
-use crate::wire::{Level, new_id, now};
+use crate::wire::{Level, new_id};
 use anyhow::Result;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -392,7 +392,7 @@ impl Shell {
                 text,
                 to,
                 state: "waits".into(),
-                at: now(),
+                at: crate::wire::now(),
                 ..JobView::default()
             };
             if let Some(mut d) = self.brain.data.clone() {
