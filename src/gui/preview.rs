@@ -180,7 +180,10 @@ pub fn sample() -> Overview {
             idle: true,
             specs: "AMD Ryzen 9 7950X, 16 cores, 64 GB".into(),
             rooms: vec!["game".into(), "site".into()],
+            has: vec!["claude".into(), "codex".into()],
         }],
+        has: vec!["claude".into(), "codex".into(), "grok".into()],
+        waiting: vec![],
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),

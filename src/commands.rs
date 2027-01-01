@@ -859,14 +859,16 @@ pub async fn network(home: &Home, mode: String) -> Result<()> {
     Ok(())
 }
 
-pub async fn hand_out(home: &Home, to: String, text: String) -> Result<()> {
+pub async fn hand_out(home: &Home, to: String, with: Option<String>, text: String) -> Result<()> {
     let folder = std::env::current_dir()?;
     let rooms: ipc::Rooms = ipc::call(home, &Request::Rooms).await?;
     let here = rooms.into_iter().filter(|(_, path)| folder.starts_with(path)).max_by_key(|(_, path)| path.components().count());
     let room = here.map(|(name, _)| name);
-    let job: kinwire::jobs::JobView = ipc::call(home, &Request::HandWork { caller: None, to, text, room }).await?;
+    let job: kinwire::jobs::JobView =
+        ipc::call(home, &Request::HandWork { caller: None, to, with: with.unwrap_or_default(), text, room }).await?;
     match job.to.is_empty() {
         true => println!("No computer is idle right now. The first one that is gets the task."),
+        false if job.stays() => println!("{} gets the task. Its session begins in the Kinwire window here.", job.with),
         false => println!("{} gets the task.", job.to),
     }
     Ok(())

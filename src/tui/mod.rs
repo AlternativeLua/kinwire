@@ -335,6 +335,7 @@ pub enum Form {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Choice {
     Close,

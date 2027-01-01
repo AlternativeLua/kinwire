@@ -70,9 +70,12 @@ enum Cmd {
         #[command(subcommand)]
         command: Option<TestsCmd>,
     },
-    /// Begin a session with a task on another computer of yours, or on `any` that is idle: `kinwire hand-out desk Run the tests`
+    /// Begin a session with a task on another computer of yours, on `any` that is idle, or `here`: `kinwire hand-out desk Run the tests`
     HandOut {
         computer: String,
+        /// The coding agent that is to do it, such as codex or grok
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(required = true)]
         task: Vec<String>,
     },
@@ -445,7 +448,7 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Status => commands::status(&home, &status).await,
         Cmd::Locks => commands::locks(&home).await,
         Cmd::Unlock { file } => commands::unlock(&home, file).await,
-        Cmd::HandOut { computer, task } => commands::hand_out(&home, computer, task.join(" ")).await,
+        Cmd::HandOut { computer, agent, task } => commands::hand_out(&home, computer, agent, task.join(" ")).await,
         Cmd::Jobs => commands::jobs(&home).await,
         Cmd::Issues { command } => commands::issue_command(&home, command).await,
         Cmd::Tests { command } => commands::test_command(&home, command).await,

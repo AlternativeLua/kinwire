@@ -374,15 +374,15 @@ fn another_computer_leads_and_does_its_part() {
     go(&mut window, &["click:team-done", "type:Hide the lag", "press:enter", "wait:Needs you"]);
     // The person sees what they wrote and who does what, and only the agent is told the rest.
     has(&mut window, "You { text: \"Hide the lag\"");
-    has(&mut window, "This computer leads. desk: Test on Linux");
+    has(&mut window, "Claude Code leads. desk: Test on Linux. The lead decides what Codex and Grok Build do");
     has_not(&mut window, "hand_out");
     // Chosen once for this project, it is there again for the next session in it.
     go(&mut window, &["press:cmd-n"]);
     has(&mut window, "parts: {\"desk\": \"Test on Linux\"}");
-    // Each has one role, and there is always one that leads.
+    // There is always one that leads.
     go(&mut window, &["type:/computers", "press:enter", "click:role-desk", "click:Lead: splits the work and puts it together"]);
     go(&mut window, &["click:role-studio", "click:Review", "click:team-done"]);
-    has(&mut window, "led by Team { lead: \"desk\", parts: {\"studio\": \"Review the changes\"}");
+    has(&mut window, "led by Team { lead: \"desk\", parts: {\"desk\": \"Test on Linux\", \"studio\": \"Review the changes\"}");
     go(&mut window, &["type:/computers", "press:enter", "click:role-desk", "click:Auto: the lead decides", "click:team-done"]);
     // The other one keeps the role it was given.
     has(&mut window, "led by Team { lead: \"\", parts: {\"studio\": \"Review the changes\"}");
@@ -397,6 +397,28 @@ fn another_computer_leads_and_does_its_part() {
     go(&mut window, &["press:escape"]);
 }
 
+fn agents_here_have_roles_as_well_and_more_than_one() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:/computers", "press:enter", "click:role-codex@here", "click:Test", "click:Review"]);
+    // The menu is still there, so that one click more is enough to take one away.
+    go(&mut window, &["click:Research", "click:Research", "press:escape", "click:role-grok@here", "click:Not part of it"]);
+    go(&mut window, &["click:role-studio", "click:Build", "press:escape", "click:with-desk", "click:Codex", "click:team-done"]);
+    has(&mut window, "\"codex@here\": \"Test what is done, Review the changes\", \"grok@here\": \"-\", \"studio\": \"Build it\"");
+    has(&mut window, "with: {\"desk\": \"codex\"}");
+    go(&mut window, &["type:Hide the lag", "press:enter", "wait:Needs you"]);
+    has(
+        &mut window,
+        "Claude Code leads. Claude Code: Build it. Codex: Test what is done, Review the changes. The lead decides what desk does",
+    );
+
+    // Another agent here in the lead is the agent of the new session, and the two change places.
+    go(&mut window, &["press:cmd-n", "type:/computers", "press:enter", "click:role-codex@here"]);
+    go(&mut window, &["click:Lead: splits the work and puts it together", "press:escape", "click:team-done"]);
+    has(&mut window, "\"claude@here\": \"Build it\"");
+    has(&mut window, "\"studio\": \"Test what is done, Review the changes\"");
+    go(&mut window, &["type:/computers", "press:enter", "click:role-claude@here", "press:escape"]);
+}
+
 fn work_for_another_computer_begins_here() {
     let mut window = window();
     go(&mut window, &["job:Run the tests on main", "wait:\"Run the tests on main\" Needs you"]);
@@ -406,6 +428,8 @@ fn work_for_another_computer_begins_here() {
     has(&mut window, "place: talk \"Run the tests on main\"");
     has(&mut window, "mode: Auto");
     has(&mut window, "Asked for by ui@desk");
+    // It does not lead what it was asked for.
+    has_not(&mut window, "The lead decides");
     has(&mut window, "notices: 0 new");
 }
 
@@ -599,6 +623,7 @@ fn main() {
         ("commands_of_the_window_are_done_and_not_sent", commands_of_the_window_are_done_and_not_sent),
         ("sessions_of_other_programs_are_opened_here", sessions_of_other_programs_are_opened_here),
         ("another_computer_leads_and_does_its_part", another_computer_leads_and_does_its_part),
+        ("agents_here_have_roles_as_well_and_more_than_one", agents_here_have_roles_as_well_and_more_than_one),
         ("work_for_another_computer_begins_here", work_for_another_computer_begins_here),
         ("computers_show_what_they_are_and_how_busy", computers_show_what_they_are_and_how_busy),
         ("other_agents_are_connected_and_work_here", other_agents_are_connected_and_work_here),

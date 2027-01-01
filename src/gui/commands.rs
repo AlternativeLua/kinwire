@@ -26,7 +26,7 @@ pub const ALL: [Own; 19] = [
     own("effort", "Choose how long it thinks", IconName::Gauge, true, false),
     own("mode", "Choose what it may do without asking", IconName::Hand, true, false),
     own("lead", "Choose which computer leads", IconName::Crown, true, false),
-    own("computers", "Say which computer does what", IconName::Users, false, false),
+    own("computers", "Say who does what", IconName::Users, false, false),
     own("new", "Start another session here", IconName::SquarePen, false, false),
     own("resume", "Go on with an earlier session", IconName::Clock, false, false),
     own("copy", "Copy the last answer", IconName::Copy, false, true),

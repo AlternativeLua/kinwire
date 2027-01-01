@@ -72,6 +72,11 @@ impl Shell {
     /// A session with this agent, for its first message.
     fn begin_with(&mut self, login: Login, window: &mut Window, cx: &mut Context<Self>) {
         self.new_session(window, cx);
+        self.choose_agent(login, cx);
+    }
+
+    /// The agent of the next session.
+    pub(super) fn choose_agent(&mut self, login: Login, cx: &mut Context<Self>) {
         (self.chats.draft.options.model, self.chats.draft.options.effort) = Default::default();
         let own = self.login_of(self.chats.draft.folder.as_deref());
         // A model on this computer has to be named, which its menu does.

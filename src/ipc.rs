@@ -99,6 +99,9 @@ pub enum Request {
     HandWork {
         caller: Option<Caller>,
         to: String,
+        /// The coding agent that is to do it.
+        #[serde(default)]
+        with: String,
         text: String,
         #[serde(default)]
         room: Option<String>,
@@ -284,7 +287,7 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::AccountFor { folder } => json(node.account_for(&folder)?),
         Request::Usage => json(node.usage().await?),
         Request::Machines => json(node.machines().await?),
-        Request::HandWork { caller, to, text, room } => json(node.hand_work(caller.as_ref(), &to, &text, room)?),
+        Request::HandWork { caller, to, with, text, room } => json(node.hand_work(caller.as_ref(), &to, &with, &text, room)?),
         Request::TakeJobs => json(node.take_jobs()?),
         Request::JobNow { id, state, note, session } => json(node.job_now(&id, &state, &note, session.as_deref())?),
         Request::DropJob { id } => json(node.drop_job(&id)?),

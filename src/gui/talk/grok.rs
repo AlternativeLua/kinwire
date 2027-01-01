@@ -114,13 +114,18 @@ impl Grok {
             .collect()
         };
         let efforts: Vec<String> = choices("reasoning_effort").into_iter().map(|(id, _)| id).collect();
-        let mut models = choices("model");
+        let models = choices("model");
         if models.is_empty() {
+            // Here each model has its own efforts.
             let list = result["models"]["availableModels"].as_array().into_iter().flatten();
-            models = list
+            return list
                 .filter_map(|m| {
                     let id = m["modelId"].as_str()?.to_string();
-                    Some((id.clone(), m["name"].as_str().map_or(id, String::from)))
+                    let own = m["_meta"]["reasoningEfforts"].as_array().into_iter().flatten();
+                    let own: Vec<String> = own.filter_map(|e| e["value"].as_str().map(String::from)).collect();
+                    let (name, efforts) =
+                        (m["name"].as_str().unwrap_or(&id).into(), if own.is_empty() { efforts.clone() } else { own });
+                    Some(Model { name, id, efforts, ..Model::default() })
                 })
                 .collect();
         }
@@ -140,7 +145,7 @@ impl Grok {
             Some("delete") => Some(("Deleted", place.or(title))),
             Some("search") => Some(("Searched for", text("pattern").or(text("query")).or(title))),
             Some("fetch") => Some(("Read", text("url").or(title))),
-            Some(_) => Some(("Used", title)),
+            Some(_) => Some(("Used", text("tool_name").or(title))),
             None => title.map(|title| ("Used", Some(title))),
         };
         let known = self.steps.entry(id.clone()).or_insert_with(|| {
@@ -159,6 +164,9 @@ impl Grok {
         if !said.is_empty() {
             known.output = said.join("\n");
         } else if let Some(out) = call["rawOutput"].as_str() {
+            known.output = out.into();
+        } else if let Some(out) = call["rawOutput"]["output"]["OkayOutput"].as_str() {
+            // What a tool of another program gives back.
             known.output = out.into();
         }
         let changes: Vec<Change> = (parts.iter().filter(|p| p["type"] == "diff"))

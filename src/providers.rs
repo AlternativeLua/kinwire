@@ -301,6 +301,12 @@ impl Login {
         }
     }
 
+    /// To name it, also where the usual Claude account is meant.
+    pub fn handle(&self) -> String {
+        let key = self.key();
+        if key.is_empty() { self.provider.id.into() } else { key }
+    }
+
     /// For a list, with the icon in front.
     pub fn label(&self) -> String {
         format!("{} {}", self.provider.icon, self.name())
@@ -414,6 +420,14 @@ pub fn started_by() -> Option<(&'static Provider, i32)> {
         if let Some(provider) = agent_named(&name) {
             let out = Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).stdin(Stdio::null()).output().ok()?;
             let serves = String::from_utf8_lossy(&out.stdout).split_whitespace().any(|a| a == "app-server");
+            // One that the window of Kinwire runs has only a single session. A script can be in between.
+            let mut above = Some(parent);
+            let ours = (0..3).any(|_| {
+                let next = above.and_then(process);
+                above = next.as_ref().map(|(parent, _)| *parent);
+                next.is_some_and(|(_, name)| name.rsplit('/').next() == Some("kinwire"))
+            });
+            let serves = serves && !ours;
             return (!serves).then_some((provider, pid));
         }
         pid = parent;

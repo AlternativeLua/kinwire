@@ -64,6 +64,8 @@ pub(crate) struct Inner {
     pub awake: Mutex<(i64, i64)>,
     /// What the others were told last about taking work.
     pub helped: Mutex<(String, bool, bool)>,
+    /// The coding agents here, and when they were looked for.
+    pub has: Mutex<Option<(std::time::Instant, Vec<String>)>>,
     /// Quiet mode was changed, so its end has to be looked up again.
     pub quiet_set: Notify,
     pub outcomes: broadcast::Sender<Outcome>,
@@ -229,6 +231,9 @@ pub struct Who {
     /// What this session has handed out.
     #[serde(default)]
     pub jobs: Vec<JobView>,
+    /// The coding agents on this computer that take tasks.
+    #[serde(default)]
+    pub has: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +344,12 @@ pub struct Overview {
     /// The other computers of this person, and whether they take work.
     #[serde(default)]
     pub helpers: Vec<Helper>,
+    /// The coding agents on this computer that take tasks. Empty from a background program that cannot do that yet.
+    #[serde(default)]
+    pub has: Vec<String>,
+    /// Sessions here for which something waits, and that cannot be woken.
+    #[serde(default)]
+    pub waiting: Vec<String>,
     pub credits: Vec<CreditView>,
     pub settings: Settings,
     /// The computer that used an invite from here last, and when.
@@ -445,6 +456,7 @@ impl Node {
             gauge: Mutex::default(),
             awake: Mutex::new((0, now())),
             helped: Mutex::default(),
+            has: Mutex::new(None),
             started: std::time::Instant::now(),
             runs: Mutex::default(),
             steps: Mutex::default(),
@@ -991,6 +1003,7 @@ impl Node {
             locks,
             people,
             helpers: self.helpers()?.into_iter().filter(|h| !matches!(h.helps.as_str(), "" | "off")).collect(),
+            has: self.has(),
             jobs: self.jobs()?.into_iter().filter(|j| j.session == id).take(20).collect(),
         })
     }
@@ -1983,6 +1996,8 @@ impl Node {
             runs: self.runs()?,
             jobs: self.jobs()?,
             helpers: self.helpers()?,
+            has: self.has(),
+            waiting: self.kept_waiting()?,
             credits: self.credits()?,
             settings: self.settings()?,
             room_settings,

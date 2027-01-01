@@ -351,14 +351,18 @@ pub struct Worktree {
     pub branch: String,
 }
 
-/// Which computers work on a conversation, as the person wants it.
+/// Who works on a conversation, as the person wants it: other computers by their name, and other agents on this one as
+/// `codex@here`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Team {
     /// The one that leads, or nothing for this one.
     pub lead: String,
-    /// What the others do. Whatever is not in it, the lead decides about, and `-` is left out.
+    /// What each does, one role or several. Whoever is not in it does what is usual for them, `+` leaves it to the lead, and `-` is
+    /// left out.
     pub parts: std::collections::BTreeMap<String, String>,
+    /// Which agent works on another computer, where that is not the usual one.
+    pub with: std::collections::BTreeMap<String, String>,
     /// Computers that are idle join by themselves.
     pub idle: bool,
 }
@@ -433,6 +437,8 @@ pub struct Talk {
     /// Computers that joined because they were idle, and whether its agent was made a lead.
     pub joined: std::collections::HashSet<String>,
     pub leads: bool,
+    /// What waits for it is being fetched.
+    pub fetches: bool,
 }
 
 impl Talk {
@@ -465,6 +471,19 @@ impl Talk {
         }
         self.thread.used = now();
         self.thread.items.push(Item::You { text: words.text.clone(), at: now(), images: words.images.clone() });
+        self.stopping = false;
+        self.begin();
+    }
+
+    /// Something for the agent that no person wrote, which begins a turn as well.
+    pub fn hear(&mut self, text: &str) {
+        let text = text.trim_start_matches("[kinwire notice]").trim();
+        let mut short: String = text.chars().take(600).collect();
+        if short.len() < text.len() {
+            short.push('…');
+        }
+        self.thread.used = now();
+        self.thread.items.push(Item::Note { text: short, bad: false });
         self.stopping = false;
         self.begin();
     }

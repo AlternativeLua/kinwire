@@ -1,10 +1,12 @@
-//! Work that one computer hands to another one of the same person, where a session begins for it.
+//! Work that an agent hands to another one: on another computer of the same person, or a different coding agent on this one. A
+//! session begins for it there.
 //!
 //! Each computer decides for itself whether others can begin sessions on it. That is off until its person turns it on, and what
 //! such a session may do without asking is also only chosen there.
 
 use crate::guard::{self, Limit};
 use crate::node::{Caller, Node, lock};
+use crate::providers;
 use crate::store::Peer;
 use crate::wire::{Answer, Frame, HUMAN, Job, new_id, now, valid_id};
 use anyhow::{Result, bail, ensure};
@@ -14,8 +16,16 @@ use serde::{Deserialize, Serialize};
 pub const HELPS: [&str; 3] = ["off", "asked", "idle"];
 /// For whichever computer has nothing to do first.
 pub const ANY: &str = "any";
+/// This computer, for a task that another coding agent does here.
+pub const HERE: &str = "here";
 const LONGEST: usize = 16 * 1024;
+/// Of what an agent here said last, for the one that gave it the task.
+const MOST_WORDS: usize = 8000;
 const MOST_OPEN: usize = 30;
+/// At the same time on this computer, for agents here.
+const MOST_HERE: usize = 6;
+/// How often a task can be handed on, so that two agents never give each other work without end.
+const MOST_DEEP: u32 = 2;
 /// Kept for this long once it is over.
 const KEEP_MS: i64 = 3 * 24 * 3600 * 1000;
 /// Without a word from its window, a computer cannot begin anything.
@@ -47,11 +57,25 @@ pub struct JobView {
     /// The session here that handed it out, to be told how it went.
     #[serde(default)]
     pub session: String,
+    /// The coding agent that is to do it, or nothing for the usual one.
+    #[serde(default)]
+    pub with: String,
+    /// Where the session works that handed it out, if it is done on this computer.
+    #[serde(default)]
+    pub folder: std::path::PathBuf,
+    /// How many tasks it came out of.
+    #[serde(default)]
+    pub deep: u32,
 }
 
 impl JobView {
     pub fn is_over(&self) -> bool {
         matches!(self.state.as_str(), "done" | "failed" | "refused")
+    }
+
+    /// Both ends of it are on this computer.
+    pub fn stays(&self) -> bool {
+        self.here && self.peer.is_empty()
     }
 }
 
@@ -67,6 +91,9 @@ pub struct Helper {
     pub idle: bool,
     pub specs: String,
     pub rooms: Vec<String>,
+    /// The coding agents that can be chosen there.
+    #[serde(default)]
+    pub has: Vec<String>,
 }
 
 impl Helper {
@@ -121,9 +148,47 @@ impl Node {
                 let online = link.as_ref().is_some_and(|l| l.live().is_some());
                 let about = link.map(|l| l.about()).unwrap_or_default();
                 let (open, idle) = (online && about.open, online && about.idle);
-                Helper { name: p.name, online, helps: about.helps, open, idle, specs: about.specs, rooms: about.rooms }
+                Helper {
+                    name: p.name,
+                    online,
+                    helps: about.helps,
+                    open,
+                    idle,
+                    specs: about.specs,
+                    rooms: about.rooms,
+                    has: about.has,
+                }
             })
             .collect())
+    }
+
+    /// The coding agents that Kinwire is a part of here, by the name that chooses them. Models on this computer are not among
+    /// them, as asking for those takes a moment.
+    pub(crate) fn has(&self) -> Vec<String> {
+        let mut known = lock(&self.0.has);
+        match &*known {
+            Some((at, has)) if at.elapsed() < std::time::Duration::from_secs(30) => has.clone(),
+            _ => {
+                let installed = providers::ALL.iter().filter(|p| !p.is_local() && p.path().is_some()).flat_map(|p| p.logins());
+                let has: Vec<String> = installed.filter(crate::connect::is_there).map(|l| l.handle()).collect();
+                *known = Some((std::time::Instant::now(), has.clone()));
+                has
+            }
+        }
+    }
+
+    /// Sessions of agents that cannot be woken and for which something waits. The window passes it on to those that are open in it.
+    pub(crate) fn kept_waiting(&self) -> Result<Vec<String>> {
+        let hooked = |s: &&crate::node::Session| s.socket.is_none() && s.hooked();
+        let all: Vec<(String, Option<String>, bool)> =
+            lock(&self.0.sessions).iter().filter(hooked).map(|s| (s.id.clone(), s.room.clone(), !s.notices.is_empty())).collect();
+        let mut waiting = Vec::new();
+        for (id, room, told) in all {
+            if !self.is_quiet(&id) && (told || !lock(&self.0.store).waiting(&id, room.as_deref())?.is_empty()) {
+                waiting.push(id);
+            }
+        }
+        Ok(waiting)
     }
 
     /// Newest first.
@@ -133,41 +198,65 @@ impl Node {
         Ok(jobs)
     }
 
-    /// Hands work to another computer of this person. An agent does so for its own room, and the person for any.
-    pub fn hand_work(&self, caller: Option<&Caller>, to: &str, text: &str, room: Option<String>) -> Result<JobView> {
+    /// Hands work to another computer of this person, to another coding agent, or to one on another computer. An agent does so for
+    /// its own room, and the person for any.
+    pub fn hand_work(&self, caller: Option<&Caller>, to: &str, with: &str, text: &str, room: Option<String>) -> Result<JobView> {
         let text = text.trim();
         ensure!(!text.is_empty(), "say what there is to do");
         ensure!(text.len() <= LONGEST, "the task is too long; push what belongs to it and say where it is");
         if let Some(kind) = guard::secret_in(text) {
             bail!("not sent: the text looks like it contains {kind}");
         }
-        let (session, name, room) = match caller {
-            Some(caller) => self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone()))?,
-            None => (String::new(), HUMAN.to_string(), room),
+        let (to, device) = (to.trim().trim_start_matches('@'), self.device()?);
+        let with = match with.trim() {
+            "" => String::new(),
+            name => providers::parse(name)?.handle(),
         };
-        let Some(room) = room else { bail!("this folder is in no room, so no other computer has it") };
-        ensure!(self.rooms()?.iter().any(|(n, _)| *n == room), "there is no room called {room} here");
-        let open = self.jobs()?.iter().filter(|j| !j.here && !j.is_over()).count();
+        let here = to == HERE || to == device || to.is_empty() && !with.is_empty();
+        let (session, name, room, folder) = match caller {
+            Some(caller) => self.with_session(caller, |s| (s.id.clone(), s.name.clone(), s.room.clone(), s.cwd.clone()))?,
+            None => (String::new(), HUMAN.to_string(), room, Default::default()),
+        };
+        if !here || room.is_some() {
+            let Some(room) = &room else { bail!("this folder is in no room, so no other computer has it") };
+            ensure!(self.rooms()?.iter().any(|(n, _)| n == room), "there is no room called {room} here");
+        }
+        let (jobs, by) = (self.jobs()?, format!("{name}@{device}"));
+        let open = jobs.iter().filter(|j| !j.here && !j.is_over()).count();
         ensure!(open < MOST_OPEN, "{open} tasks are handed out already; wait until some of them are done");
+        let deep = jobs.iter().find(|j| j.here && !j.is_over() && j.agent == by).map_or(0, |j| j.deep + 1);
+        ensure!(deep <= MOST_DEEP, "this task was handed on {MOST_DEEP} times already, so do it here or say what is missing");
         let limit = Limit { key: "jobs".into(), cost: 1, per_minute: 10, per_hour: 60 };
         ensure!(lock(&self.0.rates).allow(&[limit]), "too many tasks in a short time; wait a few minutes");
         let job = JobView {
             id: new_id("j"),
-            room,
+            room: room.unwrap_or_default(),
             text: text.into(),
-            by: format!("{name}@{}", self.device()?),
+            by,
             state: "waits".into(),
             at: now(),
             session,
+            with,
+            deep,
             ..JobView::default()
         };
-        let to = to.trim().trim_start_matches('@');
+        if here {
+            ensure!(!job.with.is_empty(), "that is this computer. Do it yourself, or say which other agent is to do it");
+            let login = providers::parse(&job.with)?;
+            let named = login.provider.is_claude() && !login.account.is_empty();
+            let known = !named || crate::claude::accounts().contains(&login.account);
+            ensure!(known, "there is no agent called {}. These can take tasks here: {}", job.with, self.has().join(", "));
+            let open = jobs.iter().filter(|j| j.stays() && !j.is_over()).count();
+            ensure!(open < MOST_HERE, "{open} tasks are at work on this computer already; wait until some of them are done");
+            let job = JobView { to: device, here: true, folder, ..job };
+            lock(&self.0.store).save_job(&job)?;
+            return Ok(job);
+        }
         if to.is_empty() || to == ANY {
             lock(&self.0.store).save_job(&job)?;
             self.give_to_idle()?;
             return Ok(self.jobs()?.into_iter().find(|j| j.id == job.id).unwrap_or(job));
         }
-        ensure!(to != self.device()?, "that is this computer. Do it here, or ask another one");
         let peers = lock(&self.0.store).peers()?;
         let Some(peer) = peers.into_iter().find(|p| p.name == to) else { bail!("there is no computer called {to}") };
         ensure!(
@@ -189,7 +278,8 @@ impl Node {
     fn give(&self, job: JobView, peer: &Peer) -> Result<JobView> {
         let job = JobView { to: peer.name.clone(), peer: peer.id.to_string(), ..job };
         let from = job.by.split('@').next().unwrap_or_default().to_string();
-        let frame = Frame::Job(Job { id: job.id.clone(), room: job.room.clone(), from, text: job.text.clone() });
+        let frame =
+            Frame::Job(Job { id: job.id.clone(), room: job.room.clone(), from, text: job.text.clone(), with: job.with.clone() });
         {
             let store = lock(&self.0.store);
             store.save_job(&job)?;
@@ -257,6 +347,7 @@ impl Node {
             id: job.id,
             room: job.room,
             text: job.text,
+            with: guard::one_line(&job.with, 80),
             ..JobView::default()
         };
         match lock(&self.0.store).save_job(&view) {
@@ -279,12 +370,12 @@ impl Node {
         // It can have been turned off since they came.
         let off = lock(&self.0.store).setting("help")?.is_none_or(|h| h == "off");
         for job in &waiting {
-            match off {
+            match off && !job.stays() {
                 true => self.job_now(&job.id, "refused", "it no longer takes work from other computers", None)?,
                 false => self.job_now(&job.id, "taken", "", None)?,
             }
         }
-        Ok(if off { Vec::new() } else { waiting })
+        Ok(waiting.into_iter().filter(|j| !off || j.stays()).collect())
     }
 
     /// Writes down how a task here goes, and tells the computer it came from.
@@ -294,8 +385,14 @@ impl Node {
         if let Some(name) = session.and_then(|id| lock(&self.0.sessions).iter().find(|s| s.id == id).map(|s| s.name.clone())) {
             job.agent = format!("{name}@{}", self.device()?);
         }
-        let note = guard::one_line(note, 300);
+        let (words, note) = (note, guard::one_line(note, 300));
         (job.state, job.note) = (state.into(), note.clone());
+        if job.stays() {
+            lock(&self.0.store).save_job(&job)?;
+            // Nothing has to travel, so all of it is told.
+            self.job_ended(&job, &words.chars().take(MOST_WORDS).collect::<String>());
+            return Ok(());
+        }
         let agent = job.agent.split('@').next().unwrap_or_default().to_string();
         let frame = Frame::JobNow { id: id.into(), state: state.into(), note, agent };
         {
@@ -321,7 +418,7 @@ impl Node {
             job.agent = format!("{agent}@{}", peer.name);
         }
         (job.state, job.note) = (state.into(), guard::one_line(note, 300));
-        self.job_ended(&job);
+        self.job_ended(&job, &job.note);
         match lock(&self.0.store).save_job(&job) {
             Ok(()) => Answer::Ok,
             Err(_) => Answer::Later { seconds: 30 },
@@ -333,13 +430,13 @@ impl Node {
         let known = self.jobs().unwrap_or_default().into_iter().find(|j| j.id == id && !j.here);
         if let Some(mut job) = known.filter(|j| j.peer == peer.id.to_string() && !j.is_over()) {
             (job.state, job.note) = ("refused".into(), guard::one_line(why, 300));
-            self.job_ended(&job);
+            self.job_ended(&job, &job.note);
             let _ = lock(&self.0.store).save_job(&job);
         }
     }
 
     /// Tells the session that handed it out, if it is over.
-    fn job_ended(&self, job: &JobView) {
+    fn job_ended(&self, job: &JobView, words: &str) {
         if !job.is_over() || job.session.is_empty() {
             return;
         }
@@ -349,15 +446,20 @@ impl Node {
             "failed" => "did not work out",
             _ => "was not taken",
         };
-        let note = if job.note.is_empty() { String::new() } else { format!(" Its last words: “{}”", job.note) };
-        let agent = if job.agent.is_empty() { job.to.clone() } else { job.agent.clone() };
+        let note = if words.trim().is_empty() { String::new() } else { format!(" Its last words: “{}”", words.trim()) };
+        let agent = match () {
+            _ if !job.agent.is_empty() => job.agent.clone(),
+            _ if job.stays() => job.with.clone(),
+            _ => job.to.clone(),
+        };
         self.tell(&job.session, format!("The task you handed to {agent} {how}: “{what}”.{note}"));
     }
 
     /// Takes back a task that no computer has begun yet, or forgets one that is over.
     pub fn drop_job(&self, id: &str) -> Result<()> {
         let Some(job) = self.jobs()?.into_iter().find(|j| j.id == id) else { bail!("there is no such task") };
-        ensure!(job.is_over() || job.to.is_empty(), "{} has it already. Write to its session to stop it", job.to);
+        let waits = job.to.is_empty() || job.stays() && job.state == "waits";
+        ensure!(job.is_over() || waits, "{} has it already. Write to its session to stop it", job.to);
         lock(&self.0.store).remove_job(id)
     }
 }

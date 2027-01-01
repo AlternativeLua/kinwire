@@ -37,7 +37,7 @@ Claude Code, Codex, Grok Build, Antigravity and models on your computer all talk
 Type `/` for commands and `@` for a file, paste or drop pictures, and press Cmd+K (Ctrl+K on Linux) to find a session by its name or by what was said. What a session changed can be committed, pushed and opened as a pull request from there, and each session has a terminal of its own.
 Two sessions fit side by side (Cmd+Shift+S). Claude sessions also show up in the Claude app through Remote Control, unless you turn that off in the settings of the window.
 “Earlier sessions” goes on with what you began in a terminal. Sessions that are open elsewhere, here or on your other computers, are shown live, and you can write to them.
-At the bottom of a session you choose which of your computers leads, and what the others do. The lead can then begin sessions on them. Each computer allows that itself, in its settings under Computers; it is off until you turn it on, and its window has to be open.
+At the bottom of a session you choose who works on it: the other agents on this computer, such as Codex or Grok Build beside Claude Code, and your other computers. Each can have several roles, and one of them leads and gives the others their tasks. Each other computer allows that itself, in its settings under Computers; it is off until you turn it on, and its window has to be open.
 Conversations are kept in `~/.kinwire/threads` until you delete them. The window is grey, dark or light, with colours only in code and signs, and on a Mac it is glass with your desktop blurred behind it, which the settings can turn off. It needs Rust 1.100 or newer to build, so it is left out unless you ask for it:
 
 ```bash

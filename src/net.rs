@@ -356,12 +356,14 @@ impl Node {
         if link.hello_due.swap(false, Ordering::Relaxed) {
             let rooms = self.rooms()?.into_iter().map(|(name, _)| name).filter(|name| peer.may_use(Some(name))).collect();
             let (helps, open, idle) = if peer.mine { self.helping()? } else { Default::default() };
+            let has = if peer.mine { tokio::task::block_in_place(|| self.has()) } else { Vec::new() };
             let specs = if peer.mine { tokio::task::block_in_place(|| self.machine_here()).specs() } else { String::new() };
             let hello = Frame::Hello {
                 helps,
                 open,
                 idle,
                 specs,
+                has,
                 system: Some(self.system()?),
                 rooms,
                 agents: self.visible_to(peer),
@@ -487,6 +489,9 @@ impl Node {
                     Frame::Job(_) | Frame::JobNow { .. } if link.speaks() < 7 => {
                         Some(Answer::Refused { reason: "its Kinwire has to be updated first".into() })
                     }
+                    Frame::Job(job) if !job.with.is_empty() && link.speaks() < 8 => Some(Answer::Refused {
+                        reason: "its Kinwire has to be updated before an agent can be chosen there".into(),
+                    }),
                     _ if allowed || silent => Some(ask(conn, &frame).await?),
                     _ => None,
                 };
@@ -606,7 +611,7 @@ impl Node {
             Ok(Frame::Mark { run, check, agent, state, note, commit }) => {
                 self.marked(&peer, &run, check, &agent, &state, note, commit)
             }
-            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms, helps, open, idle, specs }) => {
+            Ok(Frame::Hello { agents, addr, locks, credit, speaks, system, rooms, helps, open, idle, specs, has }) => {
                 let limit = Limit { key: format!("hello:{}", peer.id), cost: 1, per_minute: 120, per_hour: 3000 };
                 if !lock(&self.0.rates).allow(&[limit]) {
                     return Answer::Later { seconds: 20 };
@@ -642,7 +647,9 @@ impl Node {
                     crate::jobs::HELPS.iter().find(|h| peer.mine && **h == helps).map_or(String::new(), |h| h.to_string());
                 let specs = if peer.mine { guard::one_line(&specs, 200) } else { String::new() };
                 let (open, idle) = (open && !helps.is_empty(), idle && helps == "idle");
-                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms, helps, open, idle, specs };
+                let has =
+                    has.into_iter().filter(|h| peer.mine && h.len() <= 80 && guard::one_line(h, 80) == *h).take(30).collect();
+                let about = About { system: system.filter(|s| guard::is_slug(s)), rooms, helps, open, idle, specs, has };
                 if std::mem::replace(&mut *lock(&link.about), about.clone()) != about {
                     if let Ok(text) = serde_json::to_string(&about) {
                         let _ = lock(&self.0.store).set(&format!("about:{}", peer.id), &text);

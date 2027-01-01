@@ -26,12 +26,13 @@ pub struct PopupMenuItem {
     icon: Option<IconName>,
     checked: bool,
     disabled: bool,
+    stays: bool,
     does: Option<Does>,
 }
 
 impl PopupMenuItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), icon: None, checked: false, disabled: false, does: None }
+        Self { label: label.into(), icon: None, checked: false, disabled: false, stays: false, does: None }
     }
 
     pub fn icon(self, icon: IconName) -> Self {
@@ -44,6 +45,11 @@ impl PopupMenuItem {
 
     pub fn disabled(self, disabled: bool) -> Self {
         Self { disabled, ..self }
+    }
+
+    /// The menu stays open, for one where several can be chosen.
+    pub fn stays(self) -> Self {
+        Self { stays: true, ..self }
     }
 
     pub fn on_click(self, does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -117,10 +123,13 @@ fn pane(state: &Entity<State>, menu: PopupMenu, cx: &mut App) -> AnyElement {
     let icons = menu.0.iter().flatten().any(|i| i.icon.is_some());
     let rows = menu.0.clone();
     let take = |item: &PopupMenuItem, state: &Entity<State>| {
-        let (state, does) = (state.clone(), item.does.clone().filter(|_| !item.disabled));
+        let (state, stays) = (state.clone(), item.stays);
+        let does = item.does.clone().filter(|_| !item.disabled);
         move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
             let Some(does) = &does else { return };
-            state.update(cx, |state, cx| state.close(window, cx));
+            if !stays {
+                state.update(cx, |state, cx| state.close(window, cx));
+            }
             does(event, window, cx);
         }
     };

@@ -19,6 +19,15 @@ use std::time::Duration;
 
 /// A newer plugin may know hooks that this program does not, so an unknown one is no error.
 pub async fn run(home: &Home, event: &str, file: Option<PathBuf>) -> Result<()> {
+    // Some agents also run the plugins of Claude Code. Where Kinwire is a part of them itself, each event would count twice, and
+    // the session would be taken for one of Claude Code.
+    if event != "commit"
+        && let Some((provider, _)) = providers::started_by().filter(|(p, _)| p.hooked())
+    {
+        let here = providers::parse(&providers::login_here(provider)).ok();
+        let own = here.into_iter().chain(providers::parse(provider.id)).any(|l| kinwire::connect::is_there(&l));
+        return if own { Ok(()) } else { crate::others::run(home, event, provider.id).await };
+    }
     match (event, file) {
         ("commit", Some(file)) => {
             // A commit must never fail because of kinwire.

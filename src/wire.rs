@@ -11,7 +11,7 @@ pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
 /// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs, 5 shows
 /// sessions to other computers of the same person, 6 what they used, and 7 tells how busy a computer is and takes work.
-pub const SPEAKS: u32 = 7;
+pub const SPEAKS: u32 = 8;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
 const CODE_PREFIX: &str = "kinwire-";
@@ -43,6 +43,9 @@ pub enum Frame {
         idle: bool,
         #[serde(default)]
         specs: String,
+        /// Likewise, the coding agents that can be chosen there.
+        #[serde(default)]
+        has: Vec<String>,
     },
     Message(Envelope),
     /// These messages were read. Only for computers that speak 3 or more.
@@ -122,6 +125,9 @@ pub struct Job {
     /// The agent that hands it out, or `human`.
     pub from: String,
     pub text: String,
+    /// Which coding agent is to do it, or nothing for the usual one there. Only for computers that speak 8 or more.
+    #[serde(default)]
+    pub with: String,
 }
 
 /// Sizes are in bytes.

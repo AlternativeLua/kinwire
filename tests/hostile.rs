@@ -83,6 +83,7 @@ async fn eve(a: &Computer, says: Option<&str>) -> (Endpoint, Connection, Heard) 
         open: false,
         idle: false,
         specs: String::new(),
+        has: vec![],
     };
     tell(&conn, &hello).await;
     (end, conn, heard)

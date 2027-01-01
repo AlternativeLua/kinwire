@@ -249,6 +249,7 @@ async fn a_hostile_guest_is_contained() {
             open: false,
             idle: false,
             specs: String::new(),
+            has: vec![],
         })
         .unwrap(),
     )
@@ -307,6 +308,7 @@ fn hello(port: u16, key: &SecretKey, files: usize) -> Vec<u8> {
         open: false,
         idle: false,
         specs: String::new(),
+        has: vec![],
     })
     .unwrap()
 }

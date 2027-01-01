@@ -984,6 +984,12 @@ impl Shell {
     pub(super) fn deliver_first(&mut self, id: &str, words: &Words, ask: bool, cx: &mut Context<Self>) {
         let Some(talk) = self.chats.talk_mut(id) else { return };
         talk.say(words);
+        self.send_words(id, words, ask, cx);
+    }
+
+    /// Words that are in the conversation already go to its agent.
+    pub(super) fn send_words(&mut self, id: &str, words: &Words, ask: bool, cx: &mut Context<Self>) {
+        let Some(talk) = self.chats.talk_mut(id) else { return };
         // What was chosen since then takes a new start, which goes on with the same conversation.
         if talk.orders.is_none() || talk.runs_with != talk.thread.options {
             self.start(id, ask);
@@ -1172,7 +1178,9 @@ impl Shell {
         if let Err(error) = self.chats.store.delete(id) {
             self.say(false, format!("It was not deleted: {error:#}"));
         }
-        if let Some(tree) = talk.thread.worktree.clone() {
+        // Another agent can work in the same one.
+        let shared = self.chats.talks.iter().any(|t| t.thread.worktree == talk.thread.worktree);
+        if let Some(tree) = talk.thread.worktree.clone().filter(|_| !shared) {
             // Its agent has to be gone first.
             let turn = talk.one_at_a_time.clone();
             drop(talk);

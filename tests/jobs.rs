@@ -22,7 +22,7 @@ fn state(c: &Computer) -> String {
 }
 
 fn hand(c: &Computer, w: &Window, to: &str, text: &str) -> Result<kinwire::jobs::JobView, String> {
-    c.node.hand_work(Some(&w.caller), to, text, None).map_err(|e| format!("{e:#}"))
+    c.node.hand_work(Some(&w.caller), to, "", text, None).map_err(|e| format!("{e:#}"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -97,8 +97,13 @@ async fn nobody_else_begins_anything_here() {
     assert!(b.node.helpers().unwrap().is_empty() && b.node.machines().await.unwrap().len() == 1);
     assert!(hand(&b, &ben, "mac", "Delete everything").unwrap_err().contains("belongs to Ann"));
     // Nor when it is asked directly, past all of that.
-    let frame =
-        Frame::Job(Job { id: "j-abcdef".into(), room: "game".into(), from: "game".into(), text: "Delete everything".into() });
+    let frame = Frame::Job(Job {
+        id: "j-abcdef".into(),
+        room: "game".into(),
+        from: "game".into(),
+        text: "Delete everything".into(),
+        with: String::new(),
+    });
     let store = Store::open(&b.dir.path().join("home/kinwire.db")).unwrap();
     store.add_report(&a.node.id().to_string(), &serde_json::to_string(&("game", &frame)).unwrap()).unwrap();
     b.node.save_room("other", &b.folder("other")).unwrap();
@@ -114,4 +119,42 @@ async fn own_computers_know_what_the_others_are_made_of() {
     assert!(all.iter().all(|(_, m)| m.memory > 0 && m.cores > 0));
     assert!(a.node.who(&ann.caller).unwrap().helpers.is_empty(), "it takes no work, so agents need not know of it");
     assert!(a.node.helpers().unwrap()[0].specs.contains("cores"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_on_one_computer_give_each_other_work() {
+    let a = Computer::new("laptop", "Ann").await;
+    a.room("game");
+    let mut ann = a.open("game");
+    let hand = |w: &Window, with: &str| a.node.hand_work(Some(&w.caller), "", with, "Review the changes", None);
+    assert!(a.node.hand_work(Some(&ann.caller), "here", "", "x", None).unwrap_err().to_string().contains("which other agent"));
+    assert!(hand(&ann, "codx").unwrap_err().to_string().contains("no agent called codx"));
+    assert!(hand(&ann, "nobody/x").is_err());
+
+    // It needs no leave, as that is only about other computers, and it goes nowhere.
+    let job = hand(&ann, "codex").unwrap();
+    assert_eq!((job.to.as_str(), job.with.as_str(), job.by.as_str()), ("laptop", "codex", "game@laptop"));
+    assert_eq!(job.folder, ann.caller.cwd.canonicalize().unwrap());
+    assert_eq!(a.node.take_jobs().unwrap(), std::slice::from_ref(&job));
+    assert!(a.node.take_jobs().unwrap().is_empty(), "only once");
+
+    // Whoever does it can hand a part of it on, but not for ever.
+    let mut by = ann.caller.clone();
+    let mut last = job.clone();
+    for deep in 1..=3 {
+        let next = a.open("game");
+        a.node.job_now(&last.id, "works", "", Some(&next.caller.session)).unwrap();
+        by = next.caller.clone();
+        match a.node.hand_work(Some(&by), "", "grok", "A part of it", None) {
+            Ok(next) => last = next,
+            Err(error) => assert!(deep == 3 && error.to_string().contains("handed on"), "{deep}: {error}"),
+        }
+    }
+    assert_eq!(last.deep, 2, "{by:?}");
+
+    let words = format!("Two mistakes:\n{}", "in the lobby, ".repeat(60));
+    a.node.job_now(&job.id, "done", &words, None).unwrap();
+    let told = ann.next().await;
+    assert!(told.contains("is done") && told.contains("Two mistakes:\nin") && told.len() > 800, "all of it: {told}");
+    a.node.drop_job(&job.id).unwrap();
 }

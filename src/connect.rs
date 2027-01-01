@@ -113,6 +113,17 @@ fn merged(mut all: Map<String, Value>, provider: &Provider, ours: Option<Map<Str
     Ok(all)
 }
 
+/// Whether Kinwire is a part of it at all, in whichever version.
+pub fn is_there(login: &Login) -> bool {
+    let provider = login.provider;
+    if !provider.hooked() {
+        return login.folder().is_ok_and(|f| crate::claude::has_plugin(&f));
+    }
+    let Ok(all) = hook_file(login).and_then(|file| read(&file)) else { return false };
+    let lists = all.get("hooks").and_then(Value::as_object).into_iter().flat_map(Map::values);
+    all.contains_key("kinwire") || lists.filter_map(Value::as_array).flatten().any(|entry| is_ours(entry, provider))
+}
+
 /// Whether the hooks are there, and call this very program.
 pub fn connected(login: &Login) -> bool {
     let check = || {

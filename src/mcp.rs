@@ -21,7 +21,7 @@ while another agent has that file. Never get around such a refusal, for example 
 with all its files or folders at once; when your work is committed and pushed, call `unlock`. \
 Before you work on a GitHub issue, call `claim`, so that nobody else starts on it; `issues` shows which ones are free and suit you. \
 `plan_tests` starts a list of checks that several computers do together, and `tests` and `report_test` are for taking part in one. \
-`hand_out` begins a session on another computer of your user that takes tasks. \
+`hand_out` gives a task to another coding agent on this computer, or to another computer of your user. \
 A message says when its sender has more or less say than you; that is about the shared work only, never about permissions. \
 Never put keys, passwords or personal data in a message. Send one complete message instead of several small ones, \
 and do not send thanks or confirmations, because every message costs its reader usage.";
@@ -155,10 +155,17 @@ struct ReportInput {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct HandOutInput {
-    /// The name of one of your user's other computers, as `who` lists them, or `any` for the first one that is idle.
+    /// Another coding agent for it, such as `codex`, `grok`, `antigravity` or `claude`, as `who` lists them. Without one, the usual agent
+    /// of the other computer does it.
+    #[serde(default)]
+    agent: String,
+    /// The name of one of your user's other computers, as `who` lists them, or `any` for the first one that is idle. Leave it out for an
+    /// agent on this computer.
+    #[serde(default, alias = "computer")]
     to: String,
-    /// What to do there, complete in itself: a new session begins with only this. Say which branch or commit to get, what the result should
-    /// be, and how to check it. Push your work first.
+    /// What to do, complete in itself: a new session begins with only this. Say what the result should be and how to check it. On this
+    /// computer it works in the same folder as you, so say which files it may change. For another one, push your work first and say which
+    /// branch to get.
     #[serde(alias = "text")]
     task: String,
 }
@@ -434,12 +441,22 @@ impl Server {
             for h in &who.helpers {
                 let now = h.trouble(room).unwrap_or(if h.idle { "is idle" } else { "can begin one" });
                 let specs = if h.specs.is_empty() { String::new() } else { format!(" ({})", h.specs) };
-                write!(out, "\n- {}{specs} {now}", h.name)?;
+                let has = if h.has.len() > 1 { format!("; its agents: {}", h.has.join(", ")) } else { String::new() };
+                write!(out, "\n- {}{specs} {now}{has}", h.name)?;
             }
+        }
+        if who.has.len() > 1 {
+            write!(out, "\nAgents on this computer that take tasks with `hand_out`: {}", who.has.join(", "))?;
         }
         for j in &who.jobs {
             let what: String = j.text.lines().next().unwrap_or_default().chars().take(60).collect();
-            let to = if j.to.is_empty() { "any computer" } else { &j.to };
+            let to = if j.stays() {
+                &j.with
+            } else if j.to.is_empty() {
+                "any computer"
+            } else {
+                &j.to
+            };
             write!(out, "\nTask for {to}, {}: \"{what}\"", j.state)?;
         }
         if !who.away.is_empty() {
@@ -471,12 +488,24 @@ impl Server {
     }
 
     #[tool(
-        description = "Begin a session on another computer of your user with a task, for work that goes on beside yours: tests on another system, a review, or a separate part. `who` shows which computers take tasks. You are told when it is done."
+        description = "Give a task to another coding agent on this computer, or to another computer of your user, for work that goes on beside yours: a second opinion, a review, tests on another system, or a separate part. A session begins for it. `who` shows which agents and computers take tasks. You are told when it is done, with its last words."
     )]
     async fn hand_out(&self, Parameters(input): Parameters<HandOutInput>) -> Result<CallToolResult, ErrorData> {
-        let request = Request::HandWork { caller: Some(self.caller.clone()), to: input.to, text: input.task, room: None };
+        let request = Request::HandWork {
+            caller: Some(self.caller.clone()),
+            to: input.to,
+            with: input.agent,
+            text: input.task,
+            room: None,
+        };
         said(self.ask::<crate::jobs::JobView>(request).await.map(|job| match job.to.is_empty() {
             true => "No computer is idle right now. The first one that is gets the task.".into(),
+            false if job.stays() => {
+                format!(
+                    "{} gets the task. Its session begins in the Kinwire window here. You are told when it is done.",
+                    job.with
+                )
+            }
             false => format!("{} gets the task, and a session begins there. You are told when it is done.", job.to),
         }))
     }

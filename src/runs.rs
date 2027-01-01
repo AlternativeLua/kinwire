@@ -112,6 +112,9 @@ pub(crate) struct About {
     pub idle: bool,
     #[serde(default)]
     pub specs: String,
+    /// Likewise, the coding agents that can be chosen there.
+    #[serde(default)]
+    pub has: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

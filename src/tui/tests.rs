@@ -95,6 +95,8 @@ fn full() -> Overview {
         runs: vec![],
         jobs: vec![],
         helpers: vec![],
+        has: vec![],
+        waiting: vec![],
         credits: vec![CreditView {
             computer: "arch".into(),
             person: "Ben".into(),
