@@ -966,10 +966,10 @@ mod tests {
         t.secret.store(true, Ordering::Relaxed);
         assert!(t.fails("type", json!({ "text": "hunter2" })).await.contains("password"));
         t.secret.store(false, Ordering::Relaxed);
-        for key in ["Mod+Tab", "Mod+Space", "Mod+Shift+q", "Mod+Shift+4", "F3", "Control+ArrowLeft"] {
+        for key in ["Cmd+Tab", "Cmd+Space", "Cmd+Shift+q", "Cmd+Shift+4", "F3", "Control+ArrowLeft"] {
             assert!(t.fails("press", json!({ "key": key })).await.contains("outside of the app"), "{key}");
         }
-        assert!(!t.does("press", json!({ "key": "Mod+s" })).await.failed);
+        assert!(!t.does("press", json!({ "key": "Cmd+s" })).await.failed);
         assert!(t.fails("click", json!({ "x": 5000, "y": 5 })).await.contains("outside of the picture"));
         lock(&t.windows)[0].at.0 += 1.0;
         assert!(t.fails("click", click()).await.contains("moved"));
