@@ -71,6 +71,16 @@ pub struct Options {
     pub model: String,
     pub effort: String,
     pub mode: Mode,
+    /// How many tokens it may have in mind before it summarises. Nothing is as many as the model takes.
+    pub window: Option<u64>,
+}
+
+/// What an agent has in mind, by kind, and when it summarises that.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mind {
+    pub parts: Vec<(String, u64)>,
+    pub until: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -332,6 +342,8 @@ pub enum News {
         used: u64,
         size: Option<u64>,
     },
+    /// What that is made of.
+    Mind(Mind),
     /// Everything that was used since the agent began this conversation.
     Spent(Spent),
     /// What the agent calls this conversation, to go on with it later.
@@ -450,6 +462,7 @@ pub struct Thread {
     pub draft: Words,
     /// Tokens the agent has in mind, and how many fit.
     pub context: Option<(u64, u64)>,
+    pub mind: Mind,
     /// What was used, by what the agent calls the conversation, as it can begin a new one here.
     pub spent: std::collections::BTreeMap<String, Spent>,
     pub team: Team,
@@ -690,7 +703,7 @@ impl Talk {
         // An agent can name its steps anew in each turn.
         let turn = items.iter().rposition(|i| matches!(i, Item::End { .. })).map_or(0, |end| end + 1);
         // Whatever else comes ends a thought.
-        self.thinks &= matches!(news, News::Thinks(_) | News::Thought(_) | News::Context { .. } | News::Spent(_));
+        self.thinks &= matches!(news, News::Thinks(_) | News::Thought(_) | News::Context { .. } | News::Mind(_) | News::Spent(_));
         match news {
             News::Models(_) | News::Commands(_) | News::Began | News::Limit(_) | News::Switch(_) => {}
             News::Using(model) => self.using = model,
@@ -701,8 +714,11 @@ impl Talk {
             }
             News::Context { used, size } => {
                 let known = self.thread.context.map(|(_, size)| size);
+                // An agent can name what the model takes, where the person chose less.
+                let size = size.map(|size| self.runs_with.window.map_or(size, |window| size.min(window)));
                 self.thread.context = size.or(known).filter(|size| *size > 0).map(|size| (used, size));
             }
+            News::Mind(mind) => self.thread.mind = mind,
             News::Spent(all) => {
                 let session = self.thread.session.clone().unwrap_or_default();
                 if turn > 0 && !self.thread.spent.contains_key(&session) {
@@ -833,6 +849,16 @@ mod tests {
             changes: vec![],
         };
         News::Step(step)
+    }
+
+    #[test]
+    fn a_smaller_context_that_was_chosen_counts() {
+        let mut talk = Talk { runs_with: Options { window: Some(200_000), ..Options::default() }, ..Talk::default() };
+        talk.heard(News::Context { used: 50_000, size: Some(1_000_000) });
+        assert_eq!(talk.thread.context, Some((50_000, 200_000)));
+        talk.runs_with.window = Some(1_000_000);
+        talk.heard(News::Context { used: 50_000, size: Some(200_000) });
+        assert_eq!(talk.thread.context, Some((50_000, 200_000)));
     }
 
     #[test]

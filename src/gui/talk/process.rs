@@ -100,7 +100,7 @@ mod tests {
 
     /// One turn with the real program, answering everything with yes.
     async fn turn(talk: &mut Talk, folder: &Path, text: &str, mode: Mode, stop: bool) {
-        let options = Options { model: "haiku".into(), effort: "low".into(), mode };
+        let options = Options { model: "haiku".into(), effort: "low".into(), mode, window: None };
         let mut command = std::process::Command::new("claude");
         command.args(claude::arguments(&options, talk.thread.session.as_deref()));
         // Without the settings, hooks and plugins of whoever runs this.

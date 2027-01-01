@@ -20,6 +20,7 @@ const MAIN: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Side {
     Effort,
+    Window,
     Provider,
     More,
 }
@@ -38,6 +39,7 @@ pub struct Picker {
 enum Does {
     Model(String),
     Effort(String),
+    Window(Option<u64>),
     Provider(Option<Login>),
     Open(Side),
     /// The settings, where the others can be set up.
@@ -124,6 +126,11 @@ impl Shell {
                     let effort = Row { right: effort_name(&options.effort), ..row("effort", "Effort", Does::Open(Side::Effort)) };
                     rows.push(Row { icon: Some(signs::of_effort(&options.effort)), ..effort });
                 }
+                if login.as_ref().is_some_and(|l| !super::context::sizes(l).is_empty()) {
+                    let right = super::context::size_name(options.window);
+                    let window = row("window", "Context", Does::Open(Side::Window));
+                    rows.push(Row { icon: Some(IconName::Layers), right, ..window });
+                }
                 let name = login.as_ref().map_or_else(String::new, Login::name);
                 // Only its account knows a conversation, so that stays the same once it has begun.
                 let does = if self.place == Place::New { Does::Open(Side::Provider) } else { Does::Nothing };
@@ -143,6 +150,20 @@ impl Shell {
                     icon: Some(signs::of_effort(&e)),
                     chosen: e == options.effort,
                     ..row(format!("effort-{}", if e.is_empty() { "usual" } else { &e }), effort_name(&e), Does::Effort(e.clone()))
+                });
+                (rows.collect(), Vec::new())
+            }
+            Some(Side::Window) => {
+                let sizes = login.as_ref().map(super::context::sizes).unwrap_or_default();
+                let all = std::iter::once(None).chain(sizes.iter().copied().map(Some));
+                let rows = all.map(|size| Row {
+                    chosen: size == options.window,
+                    icon: Some(IconName::Layers),
+                    ..row(
+                        size.map_or("window-usual".into(), |s| format!("window-{}", s / 1000)),
+                        super::context::size_name(size),
+                        Does::Window(size),
+                    )
                 });
                 (rows.collect(), Vec::new())
             }
@@ -186,7 +207,7 @@ impl Shell {
             return;
         }
         let at = self.rows_of(None).0.iter().position(|r| r.chosen).unwrap_or(0);
-        self.chats.suggest = None;
+        (self.chats.suggest, self.chats.mind) = (None, None);
         self.chats.picker = Some(Picker { left: self.left, side: None, at, within: false });
         self.ask_models(cx);
         window.focus(&self.focus, cx);
@@ -220,11 +241,13 @@ impl Shell {
                 };
                 self.choose_options(change, cx);
             }
+            Does::Window(size) => self.choose_options(|o| o.window = size, cx),
             Does::Effort(effort) => self.choose_options(|o| o.effort = effort, cx),
             Does::Provider(login) => {
                 // Another agent has other models.
                 if self.draft_login().key() != login.as_ref().map(Login::key).unwrap_or_default() {
-                    (self.chats.draft.options.model, self.chats.draft.options.effort) = Default::default();
+                    let options = &mut self.chats.draft.options;
+                    (options.model, options.effort, options.window) = Default::default();
                 }
                 self.chats.draft.login = login;
                 self.ask_models(cx);
@@ -372,7 +395,7 @@ impl Shell {
         let caret = parts::turned_chevron("model-caret", open);
         let words = div().flex().items_center().gap(px(6.0)).child(sign).child(name).children(effort).child(caret);
         let button = gpui_kit::component::button::Button::new("model");
-        let button = parts::quiet(button).child(words).selected(open).tooltip("Model, effort and provider");
+        let button = parts::quiet(button).child(words).selected(open).tooltip("Model, effort, context and provider");
         let button = button
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.open_picker(Some(event.position()), window, cx)));
         let menu = picker.map(|picker| {

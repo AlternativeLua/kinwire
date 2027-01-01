@@ -266,6 +266,8 @@ pub struct Chats {
     /// The menu for the model, and where the press was that closed it.
     pub picker: Option<super::picker::Picker>,
     pub picked: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// What the agent has in mind is shown, on this side of the window.
+    pub mind: Option<bool>,
     /// Messages to other agents that were begun, by whom they are for.
     pub notes: HashMap<String, Words>,
     /// What is not committed, by where it was looked at.
@@ -334,6 +336,7 @@ impl Chats {
             offered: gpui_kit::ScrollHandle::new(),
             picker: None,
             picked: None,
+            mind: None,
             notes: HashMap::new(),
             uncommitted: HashMap::new(),
             all_changes: false,
@@ -901,7 +904,7 @@ impl Shell {
 
     /// The place to write for what is open, with what was begun there.
     pub(super) fn write_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chats.picker = None;
+        (self.chats.picker, self.chats.mind) = (None, None);
         let (of, text) = match &self.place {
             Place::New => ("new".to_string(), self.chats.draft.words.text.clone()),
             Place::Talk(id) => (id.clone(), self.chats.talk(id).map(|t| t.thread.draft.text.clone()).unwrap_or_default()),
@@ -1014,7 +1017,7 @@ impl Shell {
         let draft = &mut self.chats.draft;
         let mut options = draft.options.clone();
         if login.provider.is_local() {
-            (options.model, options.effort) = Default::default();
+            (options.model, options.effort, options.window) = Default::default();
         }
         let (id, team) = (wire::new_id("t"), draft.team.clone());
         let thread = Thread {

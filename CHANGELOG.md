@@ -11,6 +11,8 @@
 - Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an environment at once. What Claude Code kept goes to the trash.
 - Use an API key instead of a plan: add one for Claude Code, Codex or Grok Build in the settings under Accounts. Each gets an account of its own, and switching never goes there by itself unless you turn that on.
 - See how many tokens each message and session used, and with an API key what that costs.
+- See what fills the context of a session by pressing the percentage below the message: the conversation, tools, MCP servers, memory and skills, and when older messages are summarised. “Summarise now” makes room at once. What it is made of is known for Claude Code.
+- Choose how large the context may grow in the menu of the model, for Claude Code and Codex. A model that takes less stays with what it takes.
 - The pull request of a session stands beside its name, with its checks and the open review comments. One button each writes what failed, or what was said, into your message for the agent.
 - Sign in to GitHub from the settings, and get one of your repositories as a new project.
 - The settings have a page for what agents can reach: MCP servers, which can be added, removed and signed in to, the connectors of your Claude account, and plugins, which can be found, installed, switched off and removed. Codex has its servers there as well.

@@ -1,6 +1,8 @@
 //! Claude Code, as its own SDKs talk to it: `claude -p` with JSON in both directions. Also with models on this computer.
 
-use super::{Ask, Change, Command, Hunk, Mode, Model, News, Options, Order, Question, Reply, Spent, State, Step, Talks, Wants};
+use super::{
+    Ask, Change, Command, Hunk, Mind, Mode, Model, News, Options, Order, Question, Reply, Spent, State, Step, Talks, Wants,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -26,6 +28,9 @@ pub fn arguments(options: &Options, session: Option<&str>) -> Vec<String> {
         if !value.is_empty() {
             args.extend([name.to_string(), value.clone()]);
         }
+    }
+    if let Some(window) = options.window {
+        args.extend(["--autocompact".into(), window.to_string()]);
     }
     args.extend(session.into_iter().flat_map(|id| ["--resume".to_string(), id.to_string()]));
     args
@@ -229,6 +234,26 @@ fn context(result: &Value) -> Option<News> {
     Some(News::Context { used: used + count("output_tokens"), size: sizes.max() })
 }
 
+/// What fills the place for what it has in mind, as `/context` tells it. This also knows a smaller size that the person chose.
+fn mind(answer: &Value) -> Option<[News; 2]> {
+    let (used, size) = (answer["totalTokens"].as_u64()?, answer["maxTokens"].as_u64()?);
+    let parts = answer["categories"].as_array()?.iter().filter(|c| c["kind"] == "used").filter_map(|c| {
+        let name = match c["id"].as_str().unwrap_or_default() {
+            "system_prompt" => "Instructions",
+            "system_tools" => "Tools",
+            "mcp_tools" => "Tools of MCP servers",
+            "mcp_instructions" => "Words of MCP servers",
+            "custom_agents" => "Agents",
+            "memory_files" => "Memory and CLAUDE.md",
+            "messages" => "This conversation",
+            _ => c["name"].as_str()?,
+        };
+        Some((name.to_string(), c["tokens"].as_u64().filter(|n| *n > 0)?))
+    });
+    let until = answer["autoCompactThreshold"].as_u64().filter(|_| answer["isAutoCompactEnabled"] == true);
+    Some([News::Context { used, size: Some(size) }, News::Mind(Mind { parts: parts.collect(), until })])
+}
+
 /// Everything since the conversation began, for all models that worked on it.
 fn spent(result: &Value) -> Option<News> {
     let mut all = Spent::default();
@@ -270,6 +295,9 @@ impl Talks for Claude {
                     // It is opened with a click, so it has to be what it says.
                     let link = Some(link.to_string()).filter(|l| l.starts_with("https://claude.ai/"));
                     return (vec![News::Remote(link)], Vec::new());
+                }
+                if let Some(mind) = mind(answer) {
+                    return (mind.into(), Vec::new());
                 }
                 let (models, commands) = (models(answer), commands(answer));
                 let commands = (!commands.is_empty()).then_some(News::Commands(commands));
@@ -352,7 +380,10 @@ impl Talks for Claude {
                 let errors = line["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
                 let words = line["result"].as_str().map_or_else(|| errors.join("\n"), String::from);
                 let words = if words.is_empty() { "The turn ended with an error".into() } else { words };
-                context(line).into_iter().chain(spent(line)).chain([News::Ended { problem: failed.then_some(words) }]).collect()
+                let ended = News::Ended { problem: failed.then_some(words) };
+                // Counted from what it knows already, so this sends nothing to the model.
+                let ask = self.control(json!({ "subtype": "get_context_usage", "detail": "summary" }));
+                return (context(line).into_iter().chain(spent(line)).chain([ended]).collect(), vec![ask]);
             }
             _ => Vec::new(),
         };
@@ -526,13 +557,45 @@ mod tests {
 
     #[test]
     fn it_starts_as_the_person_chose() {
-        let options = Options { model: "haiku".into(), effort: "low".into(), mode: Mode::Edits };
+        let options = Options { model: "haiku".into(), effort: "low".into(), mode: Mode::Edits, window: None };
         let args = arguments(&options, Some("abc")).join(" ");
         assert!(
             args.ends_with("--model haiku --effort low --resume abc") && args.contains("--permission-mode acceptEdits"),
             "{args}"
         );
         assert!(!arguments(&Options::default(), None).join(" ").contains("--model"));
+    }
+
+    #[test]
+    fn what_it_has_in_mind_is_told_by_kind() {
+        let sized = Options { window: Some(200_000), ..Options::default() };
+        assert!(arguments(&sized, None).join(" ").ends_with("--autocompact 200000"));
+        let mut claude = Claude::new("/work".into());
+        let (_, back) = claude.heard(&json!({ "type": "result", "subtype": "success" }));
+        assert_eq!(back[0]["request"], json!({ "subtype": "get_context_usage", "detail": "summary" }));
+        // As Claude Code 2.1.352 answers it with that size.
+        let kind =
+            |id: &str, name: &str, tokens: u64, kind: &str| json!({ "id": id, "name": name, "tokens": tokens, "kind": kind });
+        let parts = json!([
+            kind("system_prompt", "System prompt", 3209, "used"),
+            kind("system_tools_deferred", "System tools (deferred)", 23838, "deferred"),
+            kind("skills", "Skills", 2991, "used"),
+            kind("mcp_tools", "MCP tools", 0, "used"),
+            kind("messages", "Messages", 1596, "used"),
+            kind("autocompact_buffer", "Autocompact buffer", 33000, "buffer"),
+            kind("free_space", "Free space", 135300, "free"),
+        ]);
+        let mut answer = json!({
+            "categories": parts, "totalTokens": 31700, "maxTokens": 200000, "autoCompactThreshold": 167000, "isAutoCompactEnabled": true
+        });
+        let heard = |claude: &mut Claude, answer: &Value| {
+            claude.heard(&json!({ "type": "control_response", "response": { "subtype": "success", "response": answer } })).0
+        };
+        let parts = [("Instructions", 3209), ("Skills", 2991), ("This conversation", 1596)].map(|(n, t)| (n.to_string(), t));
+        let mind = Mind { parts: parts.into(), until: Some(167_000) };
+        assert_eq!(heard(&mut claude, &answer), [News::Context { used: 31_700, size: Some(200_000) }, News::Mind(mind)]);
+        answer["isAutoCompactEnabled"] = false.into();
+        assert!(matches!(&heard(&mut claude, &answer)[1], News::Mind(Mind { until: None, .. })));
     }
 
     #[test]

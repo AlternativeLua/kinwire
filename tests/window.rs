@@ -155,6 +155,24 @@ fn a_choice_counts_for_the_next_message() {
     go(&mut window, &["type:Again", "press:enter", "wait:Needs you"]);
 }
 
+fn the_context_is_shown_and_its_size_chosen() {
+    let mut window = window();
+    // For a session that is yet to begin, and what is not chosen stays as it is.
+    go(&mut window, &["press:cmd-n", "click:model", "hover:window", "click:window-500"]);
+    go(&mut window, &["type:Hide the lag", "press:enter", "wait:Needs you"]);
+    has(&mut window, "window: Some(500000)");
+    go(&mut window, &["click:allow", "wait:14 passed", "wait:runs: false", "click:context"]);
+    let shown = |window: &mut Preview, id: &str| window.step(&format!("hover:{id}")).is_ok();
+    assert!(shown(&mut window, "mind-pane") && shown(&mut window, "mind-5"));
+    go(&mut window, &["press:escape"]);
+    assert!(!shown(&mut window, "mind-pane"));
+    // The press that opened it closes it as well, and another menu takes its place.
+    go(&mut window, &["click:context", "click:context"]);
+    assert!(!shown(&mut window, "mind-pane"));
+    go(&mut window, &["click:context", "click:summarise", "wait:/compact"]);
+    assert!(!shown(&mut window, "mind-pane"));
+}
+
 fn a_terminal_runs_ends_and_starts_again() {
     let mut window = window();
     go(&mut window, &["click:t-tree", "click:talk-more", "click:Go on in a terminal"]);
@@ -913,6 +931,7 @@ fn main() {
         ("what_goes_wrong_is_said_where_it_happened", what_goes_wrong_is_said_where_it_happened),
         ("sessions_are_settled_renamed_and_deleted", sessions_are_settled_renamed_and_deleted),
         ("a_choice_counts_for_the_next_message", a_choice_counts_for_the_next_message),
+        ("the_context_is_shown_and_its_size_chosen", the_context_is_shown_and_its_size_chosen),
         ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),
         ("what_was_begun_is_not_lost", what_was_begun_is_not_lost),
         ("quitting_asks_while_an_agent_works", quitting_asks_while_an_agent_works),

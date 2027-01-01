@@ -19,7 +19,7 @@ use super::parts::Tipped as _;
 const PAST: usize = 40;
 const HIGH: f32 = 16.0;
 
-fn tone(part: f32) -> Tone {
+pub(super) fn tone(part: f32) -> Tone {
     match part {
         p if p >= 0.9 => Tone::Bad,
         p if p >= 0.7 => Tone::Waits,

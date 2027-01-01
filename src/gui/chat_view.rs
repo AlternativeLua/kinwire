@@ -735,12 +735,7 @@ impl Shell {
         let bar = div().flex().items_center().gap_1().pl(px(18.0 - parts::ICON_INSET)).pr_3().pb_3();
         let add = parts::icon_button("attach", IconName::Paperclip, "Add pictures or files")
             .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx)));
-        // Only once it is worth knowing.
-        let context = talk.and_then(|t| t.thread.context).map(|(used, size)| (used * 100 / size, used, size));
-        let context = context.filter(|(part, ..)| *part >= 5).map(|(part, used, size)| {
-            let about = format!("{} of {} tokens in mind", view::short(used), view::short(size));
-            parts::figures(parts::muted(format!("{part}%"))).id("context").px_1().tipped(about)
-        });
+        let context = self.mind_button(cx);
         let used = talk.and_then(|t| super::api::spent_line("used-up", &t.thread.used_up(), &t.thread.login));
         let speak = (super::dictate::THERE && talks_here).then(|| {
             parts::icon_button("dictate", IconName::Mic, "Dictate")

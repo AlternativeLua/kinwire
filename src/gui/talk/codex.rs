@@ -125,6 +125,9 @@ impl Codex {
                 if !self.options.model.is_empty() {
                     params["model"] = self.options.model.clone().into();
                 }
+                if let Some(window) = self.options.window {
+                    params["config"] = json!({ "model_context_window": window });
+                }
                 if !self.hint.is_empty() {
                     params["developerInstructions"] = self.hint.clone().into();
                 }
@@ -281,6 +284,18 @@ impl Talks for Codex {
 mod tests {
     use super::super::{Item, Talk};
     use super::*;
+
+    #[test]
+    fn a_chosen_size_counts_for_new_and_older_conversations() {
+        for session in [None, Some("t-1".to_string())] {
+            for window in [None, Some(200_000)] {
+                let mut codex = Codex::new("/work".into(), Options { window, ..Options::default() }, session.clone());
+                let (_, back) = codex.heard(&json!({ "id": HELLO, "result": {} }));
+                let begin = back.iter().find(|b| b["id"] == THREAD).unwrap();
+                assert_eq!(begin["params"]["config"]["model_context_window"].as_u64(), window);
+            }
+        }
+    }
 
     #[test]
     fn a_conversation_begins_and_what_was_said_early_waits() {

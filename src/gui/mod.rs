@@ -14,6 +14,7 @@ mod chat_view;
 mod code;
 mod commands;
 mod commit;
+mod context;
 mod dictate;
 mod env;
 mod github;
@@ -121,6 +122,7 @@ icon_assets!(
         ListChecks,
         MessageCircle,
         Gauge,
+        Layers,
         SquarePen,
         ListFilter,
         Lock,
@@ -1012,7 +1014,7 @@ impl Shell {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What was opened from the settings lies on top of them.
-        if self.close_picker(window, cx) {
+        if self.close_picker(window, cx) || self.close_mind(window, cx) {
             return;
         }
         if std::mem::take(&mut self.notices.open) {
