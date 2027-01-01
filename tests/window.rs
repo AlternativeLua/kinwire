@@ -899,9 +899,12 @@ fn files_are_dropped_anywhere_on_the_page() {
     go(&mut window, &["click:t-done", "holds:README.md", "lets-go"]);
     go(&mut window, &["press:enter", "wait:/game/README.md\""]);
     // A folder is where the next one works.
-    go(&mut window, &["press:cmd-n", "holds:src", "lets-go"]);
+    let other = tempfile::tempdir().unwrap();
+    let (place, name) = (other.path().display(), other.path().file_name().unwrap().to_string_lossy());
+    go(&mut window, &["press:cmd-n", &format!("holds:{place}"), "lets-go"]);
     has(&mut window, "place: new");
-    assert!(window.ids().unwrap().iter().any(|id| id.starts_with("project \"src\"")), "{:?}", window.ids());
+    let named = format!("project {name:?}");
+    assert!(window.ids().unwrap().iter().any(|id| id.starts_with(&named)), "{:?}", window.ids());
 }
 
 fn favourites_stand_above_everything() {
