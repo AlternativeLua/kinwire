@@ -131,7 +131,11 @@ impl Shell {
             "Tokens it read again, which count much less",
             "Tokens it wrote",
         ];
-        for (computer, plans, sessions) in self.brain.spent() {
+        let spent = self.brain.spent();
+        if spent.is_empty() {
+            return vec![note("What your sessions use stands here once the first one has worked.")];
+        }
+        for (computer, plans, sessions) in spent {
             if !lines.is_empty() {
                 lines.push(gap());
             }
@@ -193,11 +197,11 @@ impl Shell {
                 continue;
             }
             let names = std::array::from_fn(|n| (["Context", "New", "Cached", "Written"][n].to_string(), ABOUT[n]));
-            let head = div().flex().flex_none().items_center().gap_2().min_h(px(34.0)).pt_2().text_color(theme::muted());
-            lines.push(plain(head.text_size(px(12.0)).child(rest("Session")).child(numbers(names))));
+            let head = div().flex().flex_none().items_center().gap_2().min_h(px(30.0)).mt_4().text_color(theme::muted());
+            lines.push(plain(head.text_size(theme::letters(12.0)).child(rest("Session")).child("Tokens:").child(numbers(names))));
             for (address, s) in sessions {
                 let icon = d.agents.iter().find(|a| a.address == address).map_or("", |a| providers::icon(&a.agent.program));
-                let room = s.room.as_ref().map(|r| format!("#{r}")).unwrap_or_default();
+                let room = s.room.clone().unwrap_or_default();
                 let row = Row::Agent(address.clone());
                 let counts = [view::context_of(s), view::short(s.input), view::short(s.cached), view::short(s.output)];
                 let counts = counts.map(|count| (count, ""));

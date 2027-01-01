@@ -4,7 +4,7 @@
 use super::layers::small_icon;
 use super::menu::{DropdownMenu as _, PopupMenuItem};
 use super::parts::{self, Tipped as _};
-use super::settings::setting_line;
+use super::settings::{at_end, setting_line};
 use super::start::short;
 use super::{Front, Shell, pages};
 use crate::ipc::Request;
@@ -82,7 +82,7 @@ impl Shell {
         let Some((_, folder)) = d.rooms.iter().find(|(name, _)| name == room) else {
             return vec![parts::muted("This folder is not linked any more").into_any_element()];
         };
-        let back = parts::icon_button("rooms-back", IconName::ChevronLeft, "All environments");
+        let back = parts::icon_button("rooms-back", IconName::ChevronLeft, "All projects");
         let back = back.on_click(cx.listener(|this, _, window, cx| {
             if let Some(Front::Settings(sheet)) = &mut this.front {
                 sheet.show_room(None);
@@ -90,7 +90,7 @@ impl Shell {
             this.focus_back(window, cx);
             cx.notify();
         }));
-        let title = div().text_size(px(15.0)).font_medium().child(room.to_string());
+        let title = div().text_size(super::theme::letters(15.0)).font_medium().child(room.to_string());
         let head = div().flex().items_center().gap_1().ml(px(-6.0)).min_h(px(34.0)).child(back).child(title);
         let mut out = vec![head.into_any_element()];
         let line = |id: String| parts::row(SharedString::from(id), false);
@@ -130,10 +130,10 @@ impl Shell {
                     }))
                 })
             });
-            out.push(setting_line(line(format!("room-line-{n}")), icon, &title, about, button).into_any_element());
+            out.push(setting_line(line(format!("room-line-{n}")), icon, &title, about, at_end(button)).into_any_element());
         }
 
-        out.push(parts::heading("Who can reach it").pt_2().into_any_element());
+        out.push(parts::section("Who can reach it").into_any_element());
         for p in &d.peers {
             let (sign, word) = super::overview::computer_state(p);
             let icon = if p.mine { IconName::Laptop } else { IconName::UserRound };
@@ -169,9 +169,9 @@ impl Shell {
             let layer = this.brain.add_computer();
             this.take_choice(Choice::Open(Box::new(layer)), window, cx);
         }));
-        out.push(div().flex().ml(px(-6.0)).child(invite).into_any_element());
+        out.push(div().flex().ml(px(-parts::INSET)).child(invite).into_any_element());
 
-        out.push(parts::heading("New sessions").pt_2().into_any_element());
+        out.push(parts::section("New sessions").into_any_element());
         if !d.helpers.is_empty() {
             let team = self.chats.rooms.get(room).map(|k| k.team.clone()).unwrap_or_default();
             let lead = if team.lead.is_empty() { d.device.clone() } else { team.lead };
@@ -193,7 +193,9 @@ impl Shell {
                 })
             });
             let about = "The computer that leads. Each session can have another one, chosen below where you write.";
-            out.push(setting_line(line("room-leads".into()), IconName::Crown, "Led by", about, button).into_any_element());
+            out.push(
+                setting_line(line("room-leads".into()), IconName::Crown, "Led by", about, at_end(button)).into_any_element(),
+            );
             let on = team.idle;
             let (switch, to) =
                 (Switch::new("room-idle").small().checked(on).accessibility_label("Idle computers join"), room.to_string());
@@ -214,7 +216,7 @@ impl Shell {
         let unlink = unlink.on_click(cx.listener(move |this, _, window, cx| {
             let layer = Layer::Menu {
                 title: format!("Unlink #{gone}?"),
-                text: "Sessions in this folder are then in no room, and other people can no longer reach them. The files stay."
+                text: "Sessions in this folder then belong to no project, and other people can no longer reach them. The files stay."
                     .into(),
                 items: vec![("Keep it".into(), Choice::Close), ("Unlink".into(), Choice::Do(Act::RemoveRoom(gone.clone())))],
                 at: 0,
@@ -236,6 +238,7 @@ impl Shell {
     pub(super) fn env_menu(
         menu: super::menu::PopupMenu,
         env: &super::env::Env,
+        settled: Vec<String>,
         this: &gpui_kit::WeakEntity<Self>,
     ) -> super::menu::PopupMenu {
         type Does = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
@@ -263,6 +266,11 @@ impl Shell {
                     Box::new(move |this, window, cx| this.earlier(earlier.clone(), window, cx)),
                 ));
         }
+        if !settled.is_empty() {
+            let (name, ids) = (env.name.clone(), settled);
+            let clear: Does = Box::new(move |this, window, cx| this.ask_to_clear(&name, ids.clone(), window, cx));
+            menu = menu.item(item("Delete settled sessions…", IconName::Trash, clear));
+        }
         match (&env.room, &env.folder) {
             (Some(room), Some(_)) => {
                 let room = room.clone();
@@ -273,7 +281,7 @@ impl Shell {
                 let link: Does = Box::new(|this, window, cx| {
                     this.open_row(crate::tui::Row::Set(crate::tui::Set::AddRoom), window, cx);
                 });
-                menu.separator().item(item("Link it to a room…", IconName::FolderPlus, link))
+                menu.separator().item(item("Link it as a project…", IconName::FolderPlus, link))
             }
             _ => menu,
         }
@@ -291,10 +299,15 @@ impl Shell {
         };
         let to = room.to_string();
         let words = div().flex().flex_col().flex_1().min_w_0().child(room.to_string());
-        let words = words.child(parts::muted(short(folder)).text_size(px(12.0)).line_height(px(17.0)).truncate());
+        let words = words.child(
+            parts::muted(short(folder))
+                .text_size(super::theme::letters(12.0))
+                .line_height(super::theme::letters(17.0))
+                .truncate(),
+        );
         let row = parts::row(SharedString::from(format!("room-{room}")), false)
             .py_2()
-            .child(parts::lead(parts::icon(IconName::Folder)))
+            .child(parts::lead(parts::icon(IconName::Folder)).self_start().h(px(20.0)))
             .child(words)
             .child(parts::muted(shared).flex_none())
             .child(small_icon(IconName::ChevronRight))

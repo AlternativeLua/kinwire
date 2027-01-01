@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.0.0-alphaA1
+
+### Features
+- Everything in a session can be marked and copied: your own messages, answers, thoughts, commands, their output and changes.
+- A command that an agent gives you has a button that runs it in the terminal of the session, and “Add output to message” sends back what it wrote.
+- Files can be dropped anywhere on a session or on the page for a new one, where a folder becomes the project.
+- A sign that moves says what an agent does right now: thinking, writing, reading, changing files or running a command.
+- Favourite sessions stand above all projects in the sidebar.
+- Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an project at once. What Claude Code kept goes to the trash.
+- Use an API key instead of a plan: add one for Claude Code, Codex or Grok Build in the settings under Accounts. Each gets an account of its own, and switching never goes there by itself unless you turn that on.
+- See how many tokens each message and session used, and with an API key what that costs.
+- See what fills the context of a session by pressing the percentage below the message: the conversation, tools, MCP servers, memory and skills, and when older messages are summarised. “Summarise now” makes room at once. What it is made of is known for Claude Code.
+- Choose how large the context may grow in the menu of the model, for Claude Code and Codex. A model that takes less stays with what it takes.
+- The pull request of a session stands beside its name, with its checks and the open review comments. One button each writes what failed, or what was said, into your message for the agent.
+- Sign in to GitHub from the settings, and get one of your repositories as a new project.
+- The settings have a page for what agents can reach: MCP servers, which can be added, removed and signed in to, the connectors of your Claude account, and plugins, which can be found, installed, switched off and removed. Codex has its servers there as well.
+- A browser beside each session, for the agent and for you, with Cmd+B (Ctrl+B on Linux). Claude Code, Codex and Grok Build can open pages in it, read them, click, type, take pictures and look at the console, for example to try what they build. You see all of it live and can use the same page. It is apart from your own browser, has no sign-ins but those you make in it, and can be turned off or emptied in the settings. It needs Chrome, Chromium, Edge or Brave on the computer.
+- See how full the battery of each of your laptops is, whether it charges, and how long it lasts: in the overview, in the sidebar and in the view of a computer.
+- See the use of your computers over the last ten minutes as graphs: processor, graphics and memory. A button on the card “Computers” and in the view of a computer turns them on and off, and pointing at one tells what it was at that moment.
+- Total usage on the overview: all tokens, what they would cost with an API key in dollars or euros, the time spent, the model that did most, lines added and removed, commits and pull requests. A calendar shows the last year, and pressing a day shows that day. It counts what Claude Code kept of every session on this computer, also of those outside of Kinwire, and keeps only numbers.
+- Computer use on a Mac: agents can ask to use an app with your mouse and keyboard, for what has no command and no page. It is off until you turn it on in the settings. You are asked for each app in each session, and a line above the message says what an agent can use, with a button to stop it. It sees only windows of that app and waits whenever you touch the mouse or the keyboard. Terminals, code editors and browsers can only be looked at, and password managers and System Settings are never touched.
+- Keep who works on something as a preset: agents, computers, servers and the role of each. “Presets” below the message sets them for the next session, or for the open one.
+- Clusters of your computers: several under one name, where work goes to the one with the least to do. One code adds up to 20 computers at once, and `kinwire cluster` does the same in a terminal.
+- Use one large model on several computers with exo, which shares it among their memory. What exo runs can be chosen like any other local model.
+- Add Kubernetes and Slurm to a session, and its agent can run jobs there. The settings show how many nodes are ready and which of your jobs run or wait. Agents use `kubectl` and `ssh` as you do, and ask as for any other command.
+- Make the window yours, in the settings under Appearance: an accent colour, a black background, the size and font of text and of code, corners, the room between lines, the width of conversations and movement. Under Window, choose what opens first, whether Enter sends, and what the sidebar shows. One button brings the usual look back.
+- Automations begin a session by themselves: on chosen days at a time, every few minutes or hours, once, when a project has new commits, or when an issue is assigned to you on GitHub. Each has its own project, agent and limits, and can work in a worktree or wait until a laptop is plugged in. They run while the window is open, and what was missed runs once when it opens again.
+
+### Fixes
+- Files that were dropped right after typing were ignored.
+- Links in conversations open only pages of the web, and no files or other programs.
+- What was called an environment or a room is called a project everywhere in the window and in the overview of the terminal. Commands such as `kinwire room add` keep their names.
+- The question whether an agent may change a file shows the lines that would change, for Claude Code.
+- In a small window, the question of an agent stays in sight beside changes and the browser, and menus are no longer cut off.
+- An edit that you declined no longer says that it was made.
+- Deleting an automation, a cluster or servers asks first, and so does doing a test run again.
+- Closing a dialog that was opened from the settings goes back to them.
+- Lists, menus and buttons stand in line with each other, and what belongs together stands closer than what does not.
+
 ## 1.0.0-alpha
 
 ### Features

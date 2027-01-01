@@ -19,8 +19,9 @@ use crate::wire::{
 };
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, HeadlessAppContext, Image, ImageFormat,
-    IntoElement, MouseButton, ParentElement as _, PlatformHeadlessRenderer, Render, Styled as _, div, px, relative, size,
+    AnyWindowHandle, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, FileDropEvent, HeadlessAppContext, Image,
+    ImageFormat, IntoElement, MouseButton, ParentElement as _, PlatformHeadlessRenderer, Render, Styled as _, div, px, relative,
+    size,
     test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use std::path::{Path, PathBuf};
@@ -183,6 +184,7 @@ pub fn sample() -> Overview {
             has: vec!["claude".into(), "codex".into()],
             contact: "codex".into(),
         }],
+        clusters: vec![crate::clusters::Cluster { name: "home".into(), computers: vec!["desk".into()] }],
         has: vec!["claude".into(), "codex".into(), "grok".into()],
         waiting: vec![],
         speaks: crate::wire::SPEAKS,
@@ -309,6 +311,7 @@ fn machines(busy: f32) -> Vec<(String, Machine)> {
         disk_free: 310 * 1_000_000_000,
         up_seconds: 190_000,
         cards: vec![Card { name: "Apple M1 Max, 24 graphics cores".into(), memory: 0, memory_used: 1 << 30, busy: busy / 2.0 }],
+        battery: Some(crate::wire::Battery { percent: 64, plugged: true, charging: true, minutes: Some(48) }),
     };
     let desk = Machine {
         system: "Arch Linux".into(),
@@ -318,6 +321,7 @@ fn machines(busy: f32) -> Vec<(String, Machine)> {
         busy: 94.0,
         disk_free: 120 * 1_000_000_000,
         cards: vec![Card { name: "NVIDIA GeForce RTX 3090".into(), memory: 24 << 30, memory_used: 19 << 30, busy: 98.0 }],
+        battery: None,
         ..own.clone()
     };
     vec![("studio".into(), own), ("desk".into(), desk)]
@@ -369,7 +373,7 @@ fn earlier(game: &Path) -> Vec<Thread> {
     done.items = vec![
         Item::You { text: "Rewrite the quickstart guide".into(), at: now(), images: vec![] },
         Item::Said { text: "It is half as long now.".into() },
-        Item::End { ms: 134_000, at: now() - 24 * MINUTE },
+        Item::End { ms: 134_000, at: now() - 24 * MINUTE, spent: super::talk::Spent::default() },
     ];
     done.news = true;
     let mut tree = thread("t-tree", "Cache search results", game.into(), "", 190);
@@ -431,13 +435,14 @@ while read -r line; do printf 'you said: %s\n' "$line"; [ "$line" = stop ] && ex
 const TALKS: &str = r##"#!/bin/sh
 say() { printf '%s\n' "$1"; }
 text() { say '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
-ends() { say '{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"iterations":[{"input_tokens":2000,"cache_read_input_tokens":80000,"output_tokens":2000}]},"modelUsage":{"m":{"contextWindow":200000}}}'; }
+ends() { say '{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"iterations":[{"input_tokens":2000,"cache_read_input_tokens":80000,"output_tokens":2000}]},"modelUsage":{"m":{"contextWindow":200000,"inputTokens":4000,"cacheReadInputTokens":80000,"outputTokens":2000,"costUSD":0.42}}}'; }
 wants() { say '{"type":"control_request","request_id":"'"$1"'","request":{"subtype":"can_use_tool","tool_name":"'"$2"'","input":'"$3"',"permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}}'; }
 P='src/net/predict.rs'
 while read -r line; do case "$line" in
 *'"initialize"'*)
   say '{"type":"control_response","response":{"subtype":"success","response":{"models":[{"value":"default","resolvedModel":"o-55","description":"Opus 5.5 · For complex work","supportedEffortLevels":["low","medium","high"]},{"value":"opus","resolvedModel":"o-55","displayName":"Opus 5.5","supportedEffortLevels":["low"]},{"value":"fable","displayName":"Fable 5.2","supportedEffortLevels":["low","high"]},{"value":"sonnet","displayName":"Sonnet 5.5","supportedEffortLevels":["low","high"]},{"value":"haiku","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]},{"value":"claude-opus-5","displayName":"Opus 5","overflow":true},{"value":"claude-opus-4-8","displayName":"Opus 4.8","overflow":true}],"commands":[{"name":"compact","description":"Summarise what was said so far"},{"name":"code-review","description":"Look for mistakes in the changes"},{"name":"clear","description":"Begin with nothing in mind"}]}}}' ;;
 *'"remote_control"'*'true'*) say '{"type":"control_response","response":{"subtype":"success","response":{"session_url":"https://claude.ai/code/session_made_up"}}}' ;;
+*'"get_context_usage"'*) say '{"type":"control_response","response":{"subtype":"success","response":{"categories":[{"id":"system_prompt","name":"System prompt","tokens":3200,"kind":"used"},{"id":"system_tools","name":"System tools","tokens":23900,"kind":"used"},{"id":"mcp_tools","name":"MCP tools","tokens":6400,"kind":"used"},{"id":"memory_files","name":"Memory files","tokens":2100,"kind":"used"},{"id":"skills","name":"Skills","tokens":3000,"kind":"used"},{"id":"messages","name":"Messages","tokens":45400,"kind":"used"},{"id":"free_space","name":"Free space","tokens":83000,"kind":"free"}],"totalTokens":84000,"maxTokens":200000,"autoCompactThreshold":167000,"isAutoCompactEnabled":true}}}' ;;
 *'"interrupt"'*) say '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
 *'"type":"user"'*)
   say '{"type":"system","subtype":"init","session_id":"s-1"}'
@@ -459,6 +464,7 @@ while read -r line; do case "$line" in
     say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"     1\u2192// Where players are, and where they will be.\n     2\u2192fn step(&mut self) {\n     3\u2192    self.place = place;\n     4\u2192}"}]}}'
     text 'One import is missing in `mod.rs`:\n\n```rust\n// The session of one player.\nuse crate::session::Session;\n\npub fn join(name: \u0026str) -> Session {\n    Session::new(name, 128)\n}\n```\n\nAnd in the game:\n\n```luau\nlocal Players = game:GetService(\"Players\") -- everyone\nreturn function(player) print(player.Name) end\n```'
     ends ;;
+  *"sign me in"*) text 'Sign in yourself:\n\n```sh\necho signed in as $((40 + 2))\n```\n\nThis is what it looks like:\n\n```rust\nfn main() {}\n```'; ends ;;
   *fail*) say '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}' ;;
   *)
     say '{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"The jump comes from "}}}'
@@ -467,7 +473,7 @@ while read -r line; do case "$line" in
     say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"'$P'"}}]}}'
     say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"fn step(&mut self) {\n    self.place = place;\n}"}]}}'
     say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":"Edit","input":{"file_path":"'$P'"}}]}}'
-    wants a Edit '{"file_path":"'$P'"}' ;;
+    wants a Edit '{"file_path":"'$P'","old_string":"    self.place = place;","new_string":"    self.past.push(place);\n    self.place = self.guess();"}' ;;
   esac ;;
 *'"allow"'*'"questions"'*) text 'Good choice.'; ends ;;
 *'"allow"'*'"plan"'*) text 'Then I begin.'; ends ;;
@@ -487,6 +493,7 @@ pub struct Preview {
     pub window: AnyWindowHandle,
     shell: Entity<Shell>,
     shots: PathBuf,
+    web: crate::gui::web::Web,
     _folder: PathBuf,
     _tokio: tokio::runtime::Runtime,
 }
@@ -520,7 +527,10 @@ impl Preview {
         if !empty {
             earlier(&game).iter().try_for_each(|thread| store.save(thread))?;
         }
-        let mut chats = Chats::new(engine, store);
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        let web = crate::gui::web::Web::new(folder.join("browser"), true, tell);
+        let (say, used) = tokio::sync::mpsc::unbounded_channel();
+        let mut chats = Chats::new(engine, store, web.clone(), crate::gui::desk::Desk::stage(say));
         let agent = |key: &str, stands| (crate::providers::parse(key).expect("it is known"), stands);
         chats.agents = Some(vec![
             agent("", Standing::Connected),
@@ -538,6 +548,33 @@ impl Preview {
             used: now() - 3000 * MINUTE,
             file: past(&folder)?,
         }]);
+        use crate::gui::talk::hub::{Check as Checked, Pull, Remark, Went};
+        let checked =
+            |name: &str, went| Checked { name: name.into(), went, link: "https://github.com/example/game/runs/1".into() };
+        let pull = Pull {
+            number: 12,
+            title: "Hide the lag of other players".into(),
+            link: "https://github.com/example/game/pull/12".into(),
+            state: "OPEN".into(),
+            review: "CHANGES_REQUESTED".into(),
+            checks: vec![checked("Test: macos", Went::Good), checked("Test: linux", Went::Bad), checked("Build", Went::Runs)],
+            remarks: vec![Remark {
+                by: "ben".into(),
+                text: "Why is this `3`? A name would say it.".into(),
+                place: "src/net/predict.rs:3".into(),
+                link: "https://github.com/example/game/pull/12#r1".into(),
+            }],
+            ..Pull::default()
+        };
+        chats.pulls.insert(game.clone(), pull.into());
+        chats.tools = crate::gui::tools::Tools::sample();
+        chats.clusters = crate::gui::clusters::Found::sample();
+        use crate::servers::{Kind, Server};
+        chats.servers = vec![
+            Server { name: "lab".into(), kind: Kind::Kubernetes { context: "admin@lab".into(), namespace: "games".into() } },
+            Server { name: "hpc".into(), kind: Kind::Slurm { host: "ann@login.example.org".into(), partition: "gpu".into() } },
+        ];
+        chats.github = Some(crate::gui::github::Signed::Out);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Icons),
@@ -553,6 +590,8 @@ impl Preview {
             shell.update(cx, |shell, cx| {
                 window.focus(&shell.focus, cx);
                 shell.hear(heard, window, cx);
+                shell.hear_web(told, window, cx);
+                shell.hear_desk(used, window, cx);
                 let mut data = sample();
                 data.rooms[0].1 = game.clone();
                 if empty {
@@ -564,9 +603,18 @@ impl Preview {
                 shell.event(Event::Issues(issues()), window, cx);
                 shell.event(Event::Limits(Ok(!empty)), window, cx);
                 if !empty {
-                    for busy in [12.0, 30.0, 55.0, 41.0, 78.0, 23.0] {
-                        shell.measured(machines(busy), cx);
+                    // The last minutes, with a break in them, as when nobody was connected.
+                    let now = crate::wire::now();
+                    for n in (0..90).filter(|n| !(18..50).contains(n)) {
+                        let wave = (n as f32 * 0.37).sin() * 14.0 + (n as f32 * 0.11).sin() * 22.0;
+                        shell.measured_at(now - (100 - n) * 5_500, machines((38.0 + wave).clamp(2.0, 99.0)), cx);
                     }
+                    for (n, busy) in [12.0, 30.0, 55.0, 41.0, 78.0, 23.0].into_iter().enumerate() {
+                        shell.measured_at(now - (5 - n as i64) * 8_000, machines(busy), cx);
+                    }
+                }
+                if !empty {
+                    shell.total = crate::gui::total::Total::sample();
                 }
                 shell.go(crate::tui::Tab::Overview, window, cx);
             });
@@ -577,7 +625,7 @@ impl Preview {
         let shots = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/shots");
         std::fs::create_dir_all(&shots)?;
         let shell = kept.context("the window did not open")?;
-        let mut preview = Self { cx, window: handle.into(), shell, shots, _folder: folder, _tokio: tokio };
+        let mut preview = Self { cx, window: handle.into(), shell, shots, web, _folder: folder, _tokio: tokio };
         preview.cx.update_window(preview.window, |_, window, _| window.activate_window())?;
         preview.settle()?;
         Ok(preview)
@@ -626,7 +674,18 @@ impl Preview {
     /// What is in front, what was said, and where the person is.
     pub fn state(&mut self) -> String {
         let shell = self.shell.clone();
-        self.cx.update(|cx| shell.read(cx).state())
+        self.cx.update(|cx| shell.read(cx).state(cx))
+    }
+
+    /// Every button that runs a command of an answer.
+    pub fn runs(&mut self) -> Result<Vec<String>> {
+        let ids = self.ids()?.into_iter().filter_map(|line| line.split(' ').next().map(String::from));
+        Ok(ids.filter(|id| id.starts_with("run-code-")).collect())
+    }
+
+    /// What was copied last.
+    pub fn copied(&mut self) -> String {
+        self.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).unwrap_or_default()
     }
 
     /// How far any point of the picture is from being grey, from 0 to 255.
@@ -684,6 +743,29 @@ impl Preview {
             }
             "ids" => self.ids()?.iter().for_each(|line| println!("{line}")),
             "wait" => self.wait_for(&rest)?,
+            // The same for an app of this computer. The person is asked in the meantime, so nobody waits for it here.
+            "computer" => {
+                let (tool, with) = rest.split_once(' ').unwrap_or((&rest, "{}"));
+                let (desk, talk) = self.cx.update(|cx| match &shell.read(cx).place {
+                    super::Place::Talk(id) => (shell.read(cx).chats.desk.clone(), id.clone()),
+                    _ => (shell.read(cx).chats.desk.clone(), String::new()),
+                });
+                let tool = format!("{}{tool}", crate::operate::WAY);
+                let wanted = crate::browse::Wanted { talk, tool, with: serde_json::from_str(with)? };
+                self._tokio.spawn(async move { desk.call(&wanted).await });
+            }
+            // As if the agent of the open session wanted something of the browser: a tool, and what it is given as JSON.
+            "agent" => {
+                let (tool, with) = rest.split_once(' ').unwrap_or((&rest, "{}"));
+                let talk = self.cx.update(|cx| match &shell.read(cx).place {
+                    super::Place::Talk(id) => id.clone(),
+                    _ => String::new(),
+                });
+                let wanted = crate::browse::Wanted { talk, tool: tool.into(), with: serde_json::from_str(with)? };
+                let web = self.web.clone();
+                let answer = self._tokio.block_on(async move { web.call(&wanted).await });
+                anyhow::ensure!(!answer.failed, "{}", answer.text);
+            }
             _ => self.cx.update_window(self.window, |_, window, cx| {
                 match verb {
                     "click" => {
@@ -691,6 +773,15 @@ impl Preview {
                         let found = window.elements().into_iter().find(|e| known(e) || e.label() == Some(&rest));
                         let found = found.with_context(|| format!("there is no {rest}"))?;
                         click_at(found.bounds().center(), window, cx);
+                    }
+                    // With the other button, for the menu that belongs to it.
+                    "right" => {
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == rest);
+                        let found = window.elements().into_iter().find(known);
+                        let at = found.with_context(|| format!("there is no {rest}"))?.bounds().center();
+                        window.pointer_move(at, None, cx);
+                        window.pointer_down(at, MouseButton::Right, cx);
+                        window.pointer_up(at, MouseButton::Right, cx);
                     }
                     // Rests there until the tooltip has come.
                     "hover" => {
@@ -706,6 +797,45 @@ impl Preview {
                     "at" => {
                         let (x, y) = rest.split_once(',').context("at:X,Y")?;
                         click_at(gpui_kit::point(px(x.parse()?), px(y.parse()?)), window, cx);
+                    }
+                    // Marks the text of an element, from its beginning to its end.
+                    "mark" => {
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == rest);
+                        let found = window.elements().into_iter().find(known);
+                        let at = found.with_context(|| format!("there is no {rest}"))?.bounds();
+                        let inside = |x: f32, y: f32| at.origin + gpui_kit::point(px(x), px(y));
+                        let (wide, high) = (at.size.width.as_f32(), at.size.height.as_f32());
+                        window.pointer_move(inside(1.0, 1.0), None, cx);
+                        window.pointer_down(inside(1.0, 1.0), MouseButton::Left, cx);
+                        // A hand comes over the text on its way, and not only to both ends.
+                        for n in 1..(high / 8.0) as usize {
+                            for part in [0.05, 0.5, 0.95] {
+                                window.pointer_move(inside(wide * part, n as f32 * 8.0), Some(MouseButton::Left), cx);
+                            }
+                        }
+                        window.pointer_move(inside(wide - 1.0, high - 1.0), Some(MouseButton::Left), cx);
+                        window.pointer_up(inside(wide - 1.0, high - 1.0), MouseButton::Left, cx);
+                    }
+                    // Files of the project from another program, held over the middle of the window, and let go there.
+                    "holds" => {
+                        let paths = rest.split(',').map(|name| self._folder.join("game").join(name));
+                        let (size, paths) = (window.viewport_size(), gpui_kit::ExternalPaths(paths.collect()));
+                        let position = gpui_kit::point(size.width * 0.6, size.height * 0.4);
+                        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+                        window.render_frame(cx);
+                    }
+                    "lets-go" => {
+                        let position = window.mouse_position();
+                        window.dispatch_event(gpui_kit::PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+                    }
+                    // Somewhere inside of an element, counted from its corner.
+                    "in" => {
+                        let mut parts = rest.split(',');
+                        let id = parts.next().unwrap_or_default();
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|known| known.to_string() == id);
+                        let found = window.elements().into_iter().find(known).with_context(|| format!("there is no {id}"))?;
+                        let mut side = || parts.next().unwrap_or_default().parse::<f32>().map(px);
+                        click_at(found.bounds().origin + gpui_kit::point(side()?, side()?), window, cx);
                     }
                     "type" => window.input(&rest, cx),
                     // A picture as from the clipboard.
@@ -741,6 +871,11 @@ impl Preview {
                         d.jobs.iter_mut().take(1).for_each(|j| (j.state, j.note) = (rest.clone(), "All 14 pass".into()));
                         shell.event(Event::Data(Ok(Box::new(d))), window, cx);
                     }),
+                    // As if so many minutes had passed for the automations.
+                    "later" => {
+                        let minutes = rest.parse()?;
+                        shell.update(cx, |shell, cx| shell.plans_later(minutes, cx));
+                    }
                     // As if the background program were of another version.
                     "older" => shell.update(cx, |shell, _| shell.other_version = Some(rest)),
                     // As if the app was just put into its folder, and the command is not there.
@@ -786,6 +921,8 @@ fn click_at(at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut gpui_kit::Window
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        let web = self.web.clone();
+        self._tokio.block_on(async move { web.end().await });
         let _ = std::fs::remove_dir_all(&self._folder);
     }
 }
@@ -794,7 +931,13 @@ impl Drop for Preview {
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let (options, steps): (Vec<_>, Vec<_>) = args.partition(|a| a.starts_with("--"));
     let has = |name: &str| options.iter().any(|o| o == name);
-    let (wide, high) = if has("--small") { (820.0, 520.0) } else { (1180.0, 760.0) };
+    // Or any other size, such as --size=820x1200.
+    let size = options.iter().find_map(|o| o.strip_prefix("--size=")?.split_once('x'));
+    let (wide, high) = match size {
+        Some((wide, high)) => (wide.parse()?, high.parse()?),
+        None if has("--small") => (820.0, 520.0),
+        None => (1180.0, 760.0),
+    };
     let mut preview =
         Preview::with_glass(wide, high, (has("--light"), !has("--grey"), has("--empty")), !has("--solid"), !has("--solid"))?;
     for step in steps {

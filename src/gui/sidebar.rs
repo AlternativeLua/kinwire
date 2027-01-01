@@ -19,6 +19,9 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
+/// Between two environments.
+const APART: f32 = 10.0;
+
 /// Whether something in the sidebar is what the person is in, or open beside it.
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
@@ -31,7 +34,7 @@ enum Open {
 fn line(id: impl Into<SharedString>, open: Open, sign: impl IntoElement, name: impl Into<SharedString>) -> Stateful<Div> {
     parts::row(id.into(), open == Open::Here)
         .mx_0()
-        .min_h(px(30.0))
+        .min_h(theme::high(30.0))
         .when(open == Open::Beside, |row| row.bg(theme::hover()))
         .child(parts::lead(sign))
         .child(div().flex_1().min_w_0().truncate().child(name.into()))
@@ -44,7 +47,7 @@ fn unread() -> Div {
 }
 
 fn far(text: impl Into<SharedString>) -> Div {
-    parts::figures(parts::muted(text).flex_none().text_size(px(12.0)))
+    parts::figures(parts::muted(text).flex_none().text_size(theme::letters(12.0)))
 }
 
 impl Shell {
@@ -66,7 +69,7 @@ impl Shell {
         let (right, word) = match Chats::state(talk) {
             Some((sign, word)) => (div().flex_none().child(parts::mark(sign)), word),
             None if online => (div().flex_none().child(parts::mark(Mark::Full)), "Online"),
-            None => (far(view::ago(t.used)), "Offline until you write"),
+            None => (far(view::ago(t.used)), "Not running until you write"),
         };
         let branch = self.chats.branches.get(t.place()).cloned().or_else(|| t.worktree.as_ref().map(|w| w.branch.clone()));
         let branch = branch.map(|b| format!("\nBranch {b}")).unwrap_or_default();
@@ -74,9 +77,16 @@ impl Shell {
         let whole = format!("{}\n{word}\n{}{branch}\n{agent}", t.title, short(&t.folder));
         let (to, about, this) = (id.clone(), id.clone(), cx.weak_entity());
         let (settled, has_session, remote) = (t.settled, t.session.is_some(), talk.remote.clone());
-        let news = t.news || !talk.asks.is_empty();
+        let (news, favourite) = (t.news || !talk.asks.is_empty(), t.favourite);
         let whose = format!("talk-{id}");
+        let group = SharedString::from(format!("line-{id}"));
+        // While the mouse is there, the star stands in the place of how it is, so that the name has all the room.
+        let star = div().absolute().right_0().top_0().bottom_0().flex().items_center();
+        let star = star.invisible().group_hover(group.clone(), |b| b.visible()).child(self.star(&id, favourite, cx));
+        let right = div().group_hover(group.clone(), |b| b.invisible()).child(right);
+        let right = div().relative().flex().flex_none().justify_end().min_w(px(20.0)).child(right).child(star);
         let row = line(id.clone(), self.opened(&Place::Talk(id)), parts::agent_icon(icon), t.title.clone())
+            .group(group)
             .when(news, |row| row.font_medium())
             .child(right)
             .tipped(whole)
@@ -85,7 +95,7 @@ impl Shell {
                 false => this.go_to_talk(&to, window, cx),
             }))
             .test_support();
-        with_menu(whose, row, move |menu, _, _| talk_menu(menu, &about, settled, has_session, remote.clone(), &this))
+        with_menu(whose, row, move |menu, _, _| talk_menu(menu, &about, (settled, favourite), has_session, remote.clone(), &this))
             .into_any_element()
     }
 
@@ -147,6 +157,7 @@ impl Shell {
             .group(group.clone())
             .when(new, |row| row.font_medium())
             .child(div().flex_none().invisible().group_hover(group, |b| b.visible()).child(rename))
+            .children(self.battery_sign(&p.name))
             .child(if new { unread() } else { parts::mark(sign) })
             .tipped(format!("{owner}\n{}{}", super::pages::sentence(&word), self.machine_words(&p.name)))
             // Somebody else’s has a person to write to, and one’s own has only what can be set.
@@ -203,7 +214,7 @@ impl Shell {
             ))
         });
         let gear = env.room.clone().filter(|_| env.folder.is_some()).map(|room| {
-            let button = parts::icon_button(format!("set-room-{room}"), IconName::Settings, "Settings of this environment");
+            let button = parts::icon_button(format!("set-room-{room}"), IconName::Settings, "Settings of this project");
             button.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_room(&room, window, cx);
@@ -221,7 +232,7 @@ impl Shell {
         let head = parts::row(group.clone(), false)
             .group(group.clone())
             .mx_0()
-            .min_h(px(30.0))
+            .min_h(theme::high(30.0))
             .child(parts::lead(parts::chevron("sign", open)))
             .child(div().flex_1().min_w_0().truncate().font_medium().child(env.name.clone()))
             .children(
@@ -234,8 +245,11 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| this.fold(&fold, cx)))
             .test_support();
         let (of, this) = (env.clone(), cx.weak_entity());
-        let head = with_menu(format!("head-{key}"), head, move |menu, _, _| Self::env_menu(menu, &of, &this));
-        let mut lines = vec![head.into_any_element()];
+        let settled: Vec<&Talk> = self.talks_in(env, true).into_iter().filter(|t| !t.thread.favourite).collect();
+        let ids: Vec<String> = settled.iter().map(|t| t.thread.id.clone()).collect();
+        let head = with_menu(format!("head-{key}"), head, move |menu, _, _| Self::env_menu(menu, &of, ids.clone(), &this));
+        // What is above it belongs to something else.
+        let mut lines = vec![div().pt(px(APART)).child(head).into_any_element()];
         if !open {
             return lines;
         }
@@ -246,7 +260,8 @@ impl Shell {
         for s in self.terminals_in(env) {
             lines.push(come(s.id.to_string(), lines.len(), false, self.terminal_line(s, cx)));
         }
-        for talk in self.talks_in(env, false) {
+        // Favourites have a place of their own, above all of them.
+        for talk in self.talks_in(env, false).into_iter().filter(|t| !t.thread.favourite) {
             lines.push(come(talk.thread.id.clone(), lines.len(), false, self.talk_line(talk, cx)));
         }
         if let Some(d) = &self.brain.data {
@@ -269,7 +284,6 @@ impl Shell {
                 }
             }
         }
-        let settled = self.talks_in(env, true);
         if !settled.is_empty() {
             let (all, shown) = (format!("settled {key}"), self.chats.folded.contains(&format!("settled {key}")));
             let head = line(format!("settled-{}", env.name), Open::No, parts::chevron("sign", shown), "Settled")
@@ -283,7 +297,7 @@ impl Shell {
                 lines.push(come(format!("settled-{}", talk.thread.id), 0, true, self.talk_line(talk, cx)));
             }
         }
-        if let Some(folder) = env.folder.clone() {
+        if let Some(folder) = env.folder.clone().filter(|_| self.look.side_earlier) {
             let clock = super::layers::small_icon(IconName::Clock);
             let row = line(format!("earlier-{}", env.name), Open::No, clock, "Earlier sessions")
                 .text_color(theme::muted())
@@ -294,6 +308,30 @@ impl Shell {
         }
         if lines.len() == 1 {
             lines.push(come("nothing".into(), 0, false, parts::muted("No sessions yet").pl_8().py_1().into_any_element()));
+        }
+        lines
+    }
+
+    /// What the person wants within reach, from every environment.
+    fn favourites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut talks: Vec<&Talk> = self.chats.talks.iter().filter(|t| t.thread.favourite).collect();
+        if talks.is_empty() {
+            return Vec::new();
+        }
+        talks.sort_by_key(|t| (t.asks.is_empty(), std::cmp::Reverse(t.thread.used)));
+        let open = !self.chats.folded.contains("favourites");
+        let head = parts::row("favourites", false)
+            .mx_0()
+            .min_h(theme::high(30.0))
+            .child(parts::lead(parts::chevron("sign", open)))
+            .child(div().flex_1().min_w_0().truncate().font_medium().child("Favourites"))
+            .on_click(cx.listener(|this, _, _, cx| this.fold("favourites", cx)))
+            .test_support();
+        let mut lines = vec![div().pt(px(APART)).child(head).into_any_element()];
+        for talk in talks.into_iter().filter(|_| open) {
+            let line = div().flex().flex_none().flex_col().pl(px(8.0)).child(self.talk_line(talk, cx));
+            let id = SharedString::from(format!("come-favourite-{}", talk.thread.id));
+            lines.push(motion::come(line, id, lines.len()).into_any_element());
         }
         lines
     }
@@ -325,7 +363,16 @@ impl Shell {
             cx.listener(|this, _, window, cx| this.new_session(window, cx)),
         );
         let new = new.child(key("⌘N", "Ctrl N")).test_support();
-        let sections: Vec<_> = self.envs().iter().flat_map(|env| self.section(env, cx)).collect();
+        let plans = parts::side_row(
+            "automations",
+            parts::icon(IconName::CalendarClock),
+            "Automations",
+            self.place == Place::Plans,
+            cx.listener(|this, _, window, cx| this.open_plans(window, cx)),
+        );
+        let plans = plans.children(self.plans_on().map(far)).test_support();
+        let mut sections = self.favourites(cx);
+        sections.extend(self.envs().iter().flat_map(|env| self.section(env, cx)));
 
         let on = |tab: Tab| self.place == Place::Page && self.brain.tab == tab;
         let sets = matches!(self.front, Some(Front::Settings(_)));
@@ -345,7 +392,7 @@ impl Shell {
                 .justify_center()
                 .gap_2()
                 .h(px(32.0))
-                .rounded(px(8.0))
+                .rounded(theme::corner(8.0))
                 .hover(|sign| sign.bg(theme::hover()))
                 .child(parts::icon(icon))
                 .aria_label(name)
@@ -355,7 +402,7 @@ impl Shell {
         });
         // One ground for all of them, which goes to the one that is open.
         let wide = (parts::SIDEBAR - 2.0 * SIDE_EDGE) / 3.0;
-        let ground = div().absolute().top(px(8.0)).h(px(32.0)).w(px(wide)).rounded(px(8.0)).bg(theme::selected());
+        let ground = div().absolute().top(px(8.0)).h(px(32.0)).w(px(wide)).rounded(theme::corner(8.0)).bg(theme::selected());
         let to = at.unwrap_or_default() as f32;
         let ground = motion::follow(ground, "page-ground", to, None, move |g, at| g.left(px(SIDE_EDGE + at * wide)));
         let ground = div().absolute().inset_0().child(ground);
@@ -376,9 +423,17 @@ impl Shell {
                     .justify_end()
                     .h(px(parts::HEADER))
                     .pr(px(SIDE_EDGE))
-                    .child(div().occlude().child(self.bell(cx))),
+                    .when(parts::side_shown(), |top| top.child(div().occlude().child(self.bell(cx)))),
             )
-            .child(div().flex_none().px(px(SIDE_EDGE)).pb_2().child(find).child(new).children(self.callers(cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(SIDE_EDGE))
+                    .child(find)
+                    .child(new)
+                    .children(self.look.side_plans.then_some(plans))
+                    .children(self.callers(cx)),
+            )
             .child(
                 div()
                     .id("sessions")

@@ -36,28 +36,29 @@ pub(super) fn computer_state(p: &PeerStatus) -> (Mark, String) {
     }
 }
 
-fn card() -> Div {
-    div().flex().flex_none().flex_col().rounded(px(14.0)).bg(theme::raised()).px_5().py_4()
+pub(super) fn card() -> Div {
+    div().flex().flex_none().flex_col().rounded(theme::corner(14.0)).bg(theme::raised()).px_5().py_4()
 }
 
 /// The top of a card: its icon, its name, and what there is to do with it.
-fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, does: Vec<AnyElement>) -> Div {
+pub(super) fn head(icon: IconName, name: impl Into<SharedString>, about: impl IntoElement, does: Vec<AnyElement>) -> Div {
     div()
         .flex()
         .items_center()
         .gap_2()
         .min_h(px(30.0))
         .child(parts::lead(parts::icon(icon)))
-        .child(div().flex_none().text_size(px(15.0)).font_medium().child(name.into()))
+        .child(div().flex_none().text_size(theme::letters(15.0)).font_medium().child(name.into()))
         .child(about)
         .child(div().flex_1())
-        .children(does)
+        // The words of its buttons end where the lines below them do, and not their grounds.
+        .child(div().flex().flex_none().items_center().gap_1().mr(px(-parts::INSET)).children(does))
 }
 
 /// What a few lines are about at their left, and the lines beside it.
 fn block(label: &'static str, lines: Vec<AnyElement>) -> Div {
     let label = parts::muted(label).flex_none().w(px(84.0)).pt(px(7.0)).pl_6();
-    div().flex().items_start().gap_4().child(label).child(div().flex().flex_col().flex_1().min_w_0().children(lines))
+    div().flex().items_start().gap_4().pt_2().child(label).child(div().flex().flex_col().flex_1().min_w_0().children(lines))
 }
 
 impl Shell {
@@ -116,7 +117,7 @@ impl Shell {
         let (sign, word) = match super::chat::Chats::state(talk) {
             Some((sign, word)) => (sign, word),
             None if talk.orders.is_some() => (Mark::Full, "Online"),
-            None => (Mark::Empty, "Offline"),
+            None => (Mark::Empty, "Not running"),
         };
         parts::row(SharedString::from(format!("goes-on-{id}")), false)
             .child(parts::agent_icon(icon))
@@ -145,7 +146,7 @@ impl Shell {
             cx.stop_propagation();
             this.write_about(folder.clone(), &text, window, cx);
         }));
-        div().flex_none().invisible().group_hover(format!("issue-{}", line.key), |b| b.visible()).child(button)
+        div().flex_none().child(parts::quiet(button).text_color(theme::muted()))
     }
 
     fn issue_entries(&self, room: &str, env: &Env, order: &mut Vec<Row>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -177,7 +178,7 @@ impl Shell {
             let label = if open { "Show fewer".to_string() } else { format!("Show {more} more") };
             let press = cx.listener(move |this, _, _: &mut Window, cx| this.fold(&key, cx));
             let button = parts::text_button(SharedString::from(format!("more-issues-{room}")), label).on_click(press);
-            lines.push(div().flex().ml(px(-6.0)).child(button).into_any_element());
+            lines.push(div().flex().ml(px(-parts::INSET)).child(button).into_any_element());
         }
         match self.brain.issues.get(room) {
             None if env.folder.is_some() => lines.push(quiet_line("Asking GitHub…")),
@@ -257,7 +258,8 @@ impl Shell {
             self.entry(format!("lock-{}", l.id), Row::Lock(l.id.clone()), order, cx)
                 .child(parts::lead(small_icon(IconName::Lock)))
                 .child(parts::told("path", path(300.0, l.path.clone()).flex_shrink(1.0).min_w(px(120.0)), why))
-                .child(rest(l.holder.clone()).text_color(theme::muted()))
+                .child(div().flex_1())
+                .child(parts::muted(l.holder.clone()).flex_none())
                 .child(parts::told("frees", time(frees), about))
                 .test_support()
                 .into_any_element()
@@ -281,7 +283,7 @@ impl Shell {
             });
             does.push(button.tooltip("Start a session in this folder").on_click(press).into_any_element());
         }
-        let name = parts::muted(place).min_w_0().truncate();
+        let name = parts::muted(place).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle();
         let mut sessions: Vec<AnyElement> = self.talks_in(env, false).into_iter().map(|t| self.talk_entry(t, cx)).collect();
         sessions.extend(self.agents_in(d, env).into_iter().map(|a| self.agent_entry(d, a, order, cx)));
         if sessions.is_empty() {
@@ -323,9 +325,8 @@ impl Shell {
             }))
         };
         let hush = view::minutes_left(d.settings.quiet_until);
-        let own = d.device.clone();
-        let here = parts::row("this-computer", false)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_computer(&own, window, cx)))
+        let here = self
+            .entry("this-computer", Row::Computer(d.device.clone()), order, cx)
             .flex()
             .items_center()
             .gap_2()
@@ -334,9 +335,10 @@ impl Shell {
             .child(div().flex_none().child(d.device.clone()))
             .child(rename(None, cx))
             .child(parts::muted("this computer").flex_1())
+            .children(self.battery_sign(&d.device))
             .when(hush > 0, |line| line.child(time(format!("quiet, {hush} min"))));
         let mut lines = vec![here.test_support().into_any_element()];
-        lines.extend(self.machine_line(&d.device).map(|line| line.into_any_element()));
+        lines.extend(self.machine_line(&d.device, cx).map(|line| line.into_any_element()));
         for p in &d.peers {
             let whose = if p.mine { "yours".to_string() } else { p.person.clone() };
             let (sign, word) = computer_state(p);
@@ -350,15 +352,19 @@ impl Shell {
                 .child(rename(Some(p.name.clone()), cx))
                 .child(parts::told("whose", parts::muted(whose).flex_none(), shares))
                 .child(parts::state(sign, word).flex_1())
+                .children(self.battery_sign(&p.name))
                 .child(parts::told("speed", time(speed), "How long a message takes there and back"));
             lines.push(line.test_support().into_any_element());
-            lines.extend(self.machine_line(&p.name).map(|line| line.into_any_element()));
+            lines.extend(self.machine_line(&p.name, cx).map(|line| line.into_any_element()));
         }
         if d.peers.is_empty() {
-            lines.push(quiet_line("Add another one to work together with its agents"));
+            let words = quiet_line("Add another one to work together with its agents");
+            lines.push(div().pl(px(24.0)).child(words).into_any_element());
         }
         let lines = div().flex().flex_col().pt_1().children(lines);
-        card().child(head(IconName::Network, "Computers", div(), vec![add.into_any_element()])).child(lines)
+        card()
+            .child(head(IconName::Network, "Computers", div(), vec![self.graphs_button("graphs", cx), add.into_any_element()]))
+            .child(lines)
     }
 
     pub(super) fn overview_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -385,12 +391,13 @@ impl Shell {
             actions = vec![run.into_any_element(), link.into_any_element()];
             // First, as it is the same whatever one works on, and a few lines long.
             cards.push(self.computers_card(d, &mut order, cx));
+            cards.extend(self.look.total.then(|| self.total_card(cx)));
             let envs = self.envs();
             cards.extend(envs.iter().map(|env| self.env_card(d, env, &mut order, cx)));
             if envs.is_empty() {
                 let start = parts::text_button("first-session", "Start a session").icon(IconName::SquarePen);
                 let start = start.on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx)));
-                let words = "No environments yet. Each project you open a session in gets its own place here.";
+                let words = "No projects yet. Each one you open a session in gets its own place here.";
                 cards.push(parts::empty(IconName::Folder, words, Some(start)));
             }
         } else if self.brain.problem.is_none() {
@@ -408,7 +415,7 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll[Tab::Overview as usize])
-            .gap_1()
+            .gap_4()
             .px(px(parts::EDGE))
             .pt_1()
             .pb_8()

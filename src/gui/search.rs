@@ -7,7 +7,7 @@ use super::{Front, Place, Shell, parts, theme};
 use crate::tui::Tab;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions,
     assets::IconName,
     component::input::{Input, InputEvent, InputState},
     div,
@@ -31,6 +31,7 @@ enum Does {
     Talk(String),
     Terminal(u64),
     Page(Tab),
+    Plans,
     New(Option<PathBuf>),
     Agent(String),
     Changes,
@@ -57,6 +58,11 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The project whose earlier sessions are listed, if it is those.
+    pub fn earlier(&self) -> Option<PathBuf> {
+        self.earlier.clone()
+    }
+
     #[cfg(feature = "gui-preview")]
     pub fn state(&self) -> String {
         format!("search: {:?} at {}", self.hits.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(), self.at)
@@ -93,13 +99,23 @@ impl Shell {
         self.look_for(Some(folder), window, cx);
     }
 
+    /// The same list again, without looking for more, as some of it is just going away.
+    pub(super) fn earlier_again(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_of(Some(folder), window, cx);
+    }
+
     fn look_for(&mut self, earlier: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let all = || self.rooms().into_iter().map(|(_, path)| path).collect();
+        let folders = earlier.clone().map_or_else(all, |f| vec![f]);
+        self.look_at_past(folders, cx);
+        self.list_of(earlier, window, cx);
+    }
+
+    fn list_of(&mut self, earlier: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let hint = match &earlier {
             Some(folder) => format!("Search earlier sessions in {}", self.project_of(folder)),
             None => "Search sessions, projects and pages".into(),
         };
-        let folders = earlier.clone().map_or_else(|| self.rooms().into_iter().map(|(_, path)| path).collect(), |f| vec![f]);
-        self.look_at_past(folders, cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         cx.subscribe_in(&input, window, |this, input, event, window, cx| match event {
             InputEvent::Change => {
@@ -209,7 +225,7 @@ impl Shell {
         }
         let hit = |label: &str, about: String, icon: IconName, does: Does| Hit { label: label.into(), about, icon, does };
         let mut talks: Vec<&Talk> = self.chats.talks.iter().collect();
-        talks.sort_by_key(|t| std::cmp::Reverse(t.thread.used));
+        talks.sort_by_key(|t| (!t.thread.favourite, std::cmp::Reverse(t.thread.used)));
         let about = |t: &Talk| {
             let branch = t.thread.worktree.as_ref().map(|w| format!(", {}", w.branch)).unwrap_or_default();
             format!("{}{branch}", self.project_of(&t.thread.folder))
@@ -234,10 +250,11 @@ impl Shell {
             hit(&format!("New session in {name}"), super::start::short(&path), IconName::Folder, Does::New(Some(path)))
         }));
         does.extend(super::PAGES.map(|(tab, icon)| hit(tab.name(), String::new(), icon, Does::Page(tab))));
+        does.push(hit("Automations", "Scheduled sessions".into(), IconName::CalendarClock, Does::Plans));
         for a in self.brain.data.iter().flat_map(|d| &d.agents) {
             let room = a.agent.room.as_ref().map(|r| format!(", in {r}")).unwrap_or_default();
             let about = format!("{}{room}", crate::tui::view::state_word(&a.agent.status.state));
-            does.push(hit(&format!("Write to {}", a.address), about, IconName::PenLine, Does::Agent(a.address.clone())));
+            does.push(hit(&format!("Write to {}", a.address), about, IconName::MessageCircle, Does::Agent(a.address.clone())));
         }
         out.extend(does.into_iter().filter(|h| has_all(&format!("{} {}", h.label, h.about), &words)));
         // What was only said comes last, as a name is what one mostly looks for.
@@ -272,6 +289,7 @@ impl Shell {
             Does::Talk(id) => self.go_to_talk(&id, window, cx),
             Does::Terminal(id) => self.go_to_session(id, window, cx),
             Does::Page(tab) => self.go(tab, window, cx),
+            Does::Plans => self.open_plans(window, cx),
             Does::New(folder) => {
                 self.new_session(window, cx);
                 if folder.is_some() {
@@ -290,15 +308,38 @@ impl Shell {
 
     pub(super) fn palette(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let rows = palette.hits.iter().enumerate().map(|(n, hit)| {
+            let group = SharedString::from(format!("hit-{n}"));
+            let forget = match &hit.does {
+                Does::Past(session) => {
+                    let one = session.clone();
+                    let button = parts::icon_button(format!("forget-{session}"), IconName::Trash, "Delete it");
+                    let button = button.on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.ask_to_forget(std::slice::from_ref(&one), window, cx);
+                    }));
+                    Some(div().flex_none().invisible().group_hover(group.clone(), |b| b.visible()).child(button))
+                }
+                _ => None,
+            };
             parts::row(("hit", n), n == palette.at)
+                .group(group)
                 .mx_0()
                 .child(parts::lead(small_icon(hit.icon)))
                 .child(div().flex_none().max_w(px(300.0)).truncate().child(hit.label.clone()))
                 .child(parts::muted(hit.about.clone()).flex_1().min_w_0().truncate())
+                .children(forget)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_hit(Some(n), window, cx)))
                 .test_support()
         });
         let rows: Vec<_> = rows.collect();
+        let listed =
+            palette.hits.iter().filter_map(|h| if let Does::Past(session) = &h.does { Some(session.clone()) } else { None });
+        let listed: Vec<String> = listed.filter(|_| palette.earlier.is_some()).collect();
+        let all = (listed.len() > 1).then(|| {
+            let button = parts::text_button("forget-all", format!("Delete these {}…", listed.len())).icon(IconName::Trash);
+            let button = button.on_click(cx.listener(move |this, _, window, cx| this.ask_to_forget(&listed, window, cx)));
+            div().flex().flex_none().justify_end().px_3().py_2().border_t_1().border_color(theme::line()).child(button)
+        });
         let nothing = match (&palette.earlier, &self.chats.past) {
             (Some(_), None) => "Looking…",
             (Some(_), _) => "No earlier session of Claude Code was found here",
@@ -337,6 +378,7 @@ impl Shell {
                     .when(rows.is_empty(), |list| list.child(parts::muted(nothing).px_2().py_2()))
                     .children(rows),
             )
+            .children(all)
             .into_any_element()
     }
 }

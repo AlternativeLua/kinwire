@@ -5,10 +5,12 @@ use super::theme::Tone;
 use super::{CONTEXT, morph, motion, theme};
 use crate::tui::view::Sign;
 use gpui_kit::{
-    Action, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, ElementId, FontFeatures,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window,
+    Action, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId,
+    FontFeatures, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, PlatformInput,
+    Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     assets::IconName,
+    base::{SelectableText, TextSelection},
+    canvas,
     component::{
         Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -30,6 +32,13 @@ pub const CORNER: f32 = if cfg!(target_os = "macos") { 84.0 } else { 12.0 };
 /// From the edge of a page to what is on it.
 pub const EDGE: f32 = 24.0;
 pub const SIDEBAR: f32 = 256.0;
+/// From the edge of a quiet button to its words. A button at the edge of something goes out by this, so that its words stand in
+/// line with everything else there.
+pub const INSET: f32 = 8.0;
+/// Between the sign of a button and its words, as in every row.
+pub const SIGN_GAP: f32 = 8.0;
+/// The same for a button that is only an icon.
+pub const ICON_INSET: f32 = 5.0;
 static SIDE: AtomicBool = AtomicBool::new(true);
 
 /// Whether the sidebar is there. Without it, the top of a page makes room for the window's own buttons.
@@ -116,7 +125,7 @@ pub fn mark(mark: Mark) -> Div {
     let place = div().flex().flex_none().items_center().justify_center().size(px(12.0));
     let dot = div().size(px(8.0)).rounded_full();
     match mark {
-        Mark::Works => place.child(motion::turning().size(px(12.0)).text_color(theme::sign(Tone::Works))),
+        Mark::Works => place.child(motion::works(12.0, theme::sign(Tone::Works))),
         Mark::Full => place.child(dot.bg(theme::sign(Tone::Good))),
         Mark::Waits => place.child(dot.border_2().border_color(theme::sign(Tone::Waits))),
         Mark::Empty => place.child(dot.border_1().border_color(theme::muted())),
@@ -128,7 +137,7 @@ pub fn mark(mark: Mark) -> Div {
 
 /// A mark and its word.
 pub fn state(sign: Mark, word: impl Into<SharedString>) -> Div {
-    div().flex().items_center().gap_1().min_w_0().child(mark(sign)).child(muted(word).truncate())
+    div().flex().items_center().gap(px(6.0)).min_w_0().child(mark(sign)).child(muted(word).truncate())
 }
 
 pub fn muted(text: impl Into<SharedString>) -> Div {
@@ -138,6 +147,46 @@ pub fn muted(text: impl Into<SharedString>) -> Div {
 /// Every figure as wide as the next, for numbers that run or stand below each other.
 pub fn figures<E: Styled>(element: E) -> E {
     element.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+}
+
+/// Opens a page of the web in the browser of the person. An address from an agent, a page or a stranger can also be one of a file or
+/// of another program, and a press on it would start that.
+pub fn open_page(address: &str, cx: &mut App) {
+    if is_page(address) {
+        cx.open_url(address);
+    }
+}
+
+fn is_page(address: &str) -> bool {
+    let kind = address.split_once(':').map(|(kind, _)| kind.to_ascii_lowercase());
+    matches!(kind.as_deref(), Some("http" | "https" | "mailto"))
+        && !address.contains(|c: char| c.is_control() || c.is_whitespace())
+}
+
+/// Text that can be marked and copied, together with what stands before and after it.
+pub fn text(id: impl Into<ElementId>, words: impl Into<SharedString>) -> SelectableText {
+    SelectableText::new(id, words).in_paint_order()
+}
+
+/// Whether some text is marked. A press that only marked something is no click on what lies below it.
+pub fn is_marked(window: &mut Window, cx: &mut App) -> bool {
+    TextSelection::has_selection(window, cx)
+}
+
+/// Files that are dragged in count as the mouse. After a key was pressed, the toolkit takes nothing for being under the mouse
+/// until that moves by itself, so what was let go there would be lost.
+pub fn hears_files() -> impl IntoElement {
+    let paint = |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && cx.has_active_drag() && window.last_input_was_keyboard() {
+                let event = event.clone();
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                });
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint).absolute().size_0()
 }
 
 /// What stands before the words of a row. All of them have the same middle, and the words begin at the same place.
@@ -172,7 +221,7 @@ pub fn drags_window(strip: Div) -> Div {
 pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> impl IntoElement {
     // What can be pressed keeps the press, or the window would move with it.
     let actions = div().flex().flex_none().items_center().gap_1().occlude().children(actions);
-    let title = div().flex_1().min_w_0().truncate().text_size(px(15.0)).font_medium().child(title);
+    let title = div().flex_1().min_w_0().truncate().text_size(theme::letters(15.0)).font_medium().child(title);
     let strip = drags_window(div())
         .flex()
         .flex_none()
@@ -185,7 +234,7 @@ pub fn header(title: impl IntoElement, actions: Vec<AnyElement>) -> impl IntoEle
         .child(actions);
     // It goes along with the sidebar, and leaves room for what stands at the corner of the window.
     let away = if side_shown() || !AT_CORNER.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
-    motion::follow(strip, "header", away, None, |strip, away| strip.pl(px(EDGE + away * (CORNER + 32.0 - EDGE))))
+    motion::follow(strip, "header", away, None, |strip, away| strip.pl(px(EDGE + away * (CORNER + 70.0 - EDGE))))
 }
 
 /// An icon alone. The tooltip names it, for people and for screen readers.
@@ -232,6 +281,21 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
     Button::new(id).ghost().small().label(label)
 }
 
+/// A button around the place where one writes: its sign, its words, and an arrow if a menu comes out of it. All of them have the
+/// same distances, whether the sign is an icon or the logo of an agent.
+pub fn sign_button(id: impl Into<ElementId>, sign: impl IntoElement, label: impl Into<SharedString>, opens: bool) -> Button {
+    let label = label.into();
+    let caret = opens.then(|| Icon::new(IconName::ChevronDown).size(px(14.0)).text_color(theme::muted()));
+    let words = div().max_w(px(260.0)).truncate().child(label.clone());
+    let all = div().flex().items_center().gap(px(SIGN_GAP)).child(lead(sign)).child(words).children(caret);
+    quiet(Button::new(id)).child(all).accessibility_label(label)
+}
+
+/// The sign of such a button, unless it is a logo.
+pub fn small_sign(name: IconName) -> Icon {
+    Icon::new(name).size(px(15.0))
+}
+
 /// The one thing to do. Never two at once.
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).primary().small().label(label)
@@ -245,17 +309,22 @@ pub fn row(id: impl Into<ElementId>, chosen: bool) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .gap_2()
-        .min_h(px(34.0))
+        .min_h(theme::high(34.0))
         .mx(px(-8.0))
         .px_2()
-        .rounded(px(8.0))
+        .rounded(theme::corner(8.0))
         .when(chosen, |row| row.bg(theme::selected()))
         .when(!chosen, |row| row.hover(|row| row.bg(theme::hover())))
         .active(|row| row.bg(theme::selected()))
 }
 
+/// Above a few lines that belong together, further from what stands before it than from them.
+pub fn section(text: impl Into<SharedString>) -> Div {
+    div().flex().flex_none().items_end().pt_5().pb_1().font_medium().child(text.into())
+}
+
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    div().flex().flex_none().items_center().min_h(px(34.0)).font_medium().child(text.into())
+    div().flex().flex_none().items_center().min_h(theme::high(34.0)).font_medium().child(text.into())
 }
 
 /// A button whose words are its children.
@@ -408,8 +477,33 @@ pub fn side_row(
 ) -> Stateful<Div> {
     row(id, chosen)
         .mx_0()
-        .min_h(px(30.0))
+        .min_h(theme::high(30.0))
         .child(lead)
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .on_click(press)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_page;
+
+    #[test]
+    fn only_pages_are_opened() {
+        assert!(
+            ["https://example.com/a?b#c", "http://localhost:3000", "HTTPS://x.dev", "mailto:ann@example.com"]
+                .into_iter()
+                .all(is_page)
+        );
+        let not = [
+            "file:///tmp/setup.command",
+            "FILE:///x",
+            "smb://x/y",
+            "vscode://x",
+            "javascript:alert(1)",
+            "setup.command",
+            "",
+            "https://x y",
+        ];
+        assert!(!not.into_iter().any(is_page));
+    }
 }

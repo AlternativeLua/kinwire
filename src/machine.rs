@@ -3,7 +3,7 @@
 use crate::guard;
 use crate::net::ask_for;
 use crate::node::{Node, lock};
-use crate::wire::{Answer, Card, Frame, MAX_FRAME, Machine};
+use crate::wire::{Answer, Battery, Card, Frame, MAX_FRAME, Machine};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, RefreshKind, System};
@@ -13,6 +13,8 @@ const FRESH: Duration = Duration::from_secs(1);
 /// Asking about the graphics takes a program of its own each time, so that is done less often, and hardly where there are none.
 const CARDS: Duration = Duration::from_secs(2);
 const NO_CARDS: Duration = Duration::from_secs(600);
+/// The same for the battery. Whether it is plugged in should be seen soon.
+const POWER: Duration = Duration::from_secs(5);
 /// Busier than this, nobody would call a computer idle.
 const BUSY: f32 = 50.0;
 
@@ -21,6 +23,7 @@ pub(crate) struct Gauge {
     system: Option<System>,
     last: Option<(Instant, Machine)>,
     cards: Option<(Instant, Vec<Card>)>,
+    power: Option<(Instant, Option<Battery>)>,
 }
 
 impl Gauge {
@@ -43,6 +46,9 @@ impl Gauge {
         let known = self.cards.take().filter(|(at, cards)| at.elapsed() < if cards.is_empty() { NO_CARDS } else { CARDS });
         let (at, cards) = known.unwrap_or_else(|| (Instant::now(), crate::graphics::cards()));
         self.cards = Some((at, cards.clone()));
+        let known = self.power.take().filter(|(at, battery)| at.elapsed() < if battery.is_none() { NO_CARDS } else { POWER });
+        let (at, battery) = known.unwrap_or_else(|| (Instant::now(), crate::power::battery()));
+        self.power = Some((at, battery));
         let machine = Machine {
             system: System::long_os_version().unwrap_or_default(),
             chip,
@@ -54,6 +60,7 @@ impl Gauge {
             disk_free: free,
             up_seconds: System::uptime(),
             cards,
+            battery,
         };
         self.last = Some((Instant::now(), machine.clone()));
         machine
@@ -108,6 +115,11 @@ impl Machine {
                     memory_used: if c.memory > 0 { c.memory_used.min(c.memory) } else { c.memory_used.min(self.memory) },
                 })
                 .collect(),
+            battery: self.battery.map(|b| Battery {
+                percent: b.percent.min(100),
+                minutes: b.minutes.filter(|m| *m < 100 * 60),
+                ..b
+            }),
             ..self
         }
     }
@@ -165,7 +177,11 @@ mod tests {
     fn numbers_of_others_are_kept_in_their_bounds() {
         let odd =
             Machine { busy: f32::NAN, memory: 10, memory_used: 99, disk: 5, disk_free: 7, cores: u32::MAX, ..Machine::default() };
-        let odd = Machine { chip: format!("Chip\n{}", "x".repeat(200)), ..odd }.checked();
+        let battery = Some(Battery { percent: 255, minutes: Some(u32::MAX), ..Battery::default() });
+        let odd = Machine { chip: format!("Chip\n{}", "x".repeat(200)), battery, ..odd }.checked();
+        assert_eq!(odd.battery.map(|b| (b.percent, b.minutes)), Some((100, None)));
+        // One with an older Kinwire says nothing of it.
+        assert!(serde_json::from_str::<Machine>(r#"{"chip":"x"}"#).unwrap().battery.is_none());
         assert_eq!((odd.busy, odd.memory_used, odd.disk_free, odd.cores), (0.0, 10, 5, 4096));
         assert!(!odd.chip.contains('\n') && odd.chip.chars().count() <= 65);
         assert_eq!((size(16 << 30, true).as_str(), size(1_000_000_000_000, false).as_str()), ("16 GB", "1.0 TB"));

@@ -1,6 +1,8 @@
 //! Claude Code, as its own SDKs talk to it: `claude -p` with JSON in both directions. Also with models on this computer.
 
-use super::{Ask, Change, Command, Hunk, Mode, Model, News, Options, Order, Question, Reply, State, Step, Talks, Wants};
+use super::{
+    Ask, Change, Command, Hunk, Mind, Mode, Model, News, Options, Order, Question, Reply, Spent, State, Step, Talks, Wants,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -26,6 +28,9 @@ pub fn arguments(options: &Options, session: Option<&str>) -> Vec<String> {
         if !value.is_empty() {
             args.extend([name.to_string(), value.clone()]);
         }
+    }
+    if let Some(window) = options.window {
+        args.extend(["--autocompact".into(), window.to_string()]);
     }
     args.extend(session.into_iter().flat_map(|id| ["--resume".to_string(), id.to_string()]));
     args
@@ -81,6 +86,14 @@ impl Claude {
             "AskUserQuestion" => ("Asked", input["questions"][0]["question"].as_str().unwrap_or_default().into()),
             "ExitPlanMode" => ("Made a plan", String::new()),
             // `mcp__server__tool`, also with the name of a plugin in it.
+            other if other.strip_prefix("mcp__").is_some_and(|rest| rest.starts_with(crate::browse::NAME)) => {
+                let (verb, what) = browsed(other.rsplit("__").next().unwrap_or_default(), input);
+                return (verb.into(), what);
+            }
+            other if other.strip_prefix("mcp__").is_some_and(|rest| rest.starts_with(crate::operate::NAME)) => {
+                let (verb, what) = operated(other.rsplit("__").next().unwrap_or_default(), input);
+                return (verb.into(), what);
+            }
             other => match other.strip_prefix("mcp__").and_then(|rest| rest.rsplit_once("__")) {
                 Some((server, tool)) => {
                     let server = server.rsplit('_').next().unwrap_or(server);
@@ -113,8 +126,34 @@ impl Claude {
                 ("Go on with this plan?".into(), String::new(), Wants::Plan(plan))
             }
             "Bash" => ("Run this command?".into(), what, Wants::Leave { always }),
-            "Write" => ("Write this file?".into(), what, Wants::Leave { always }),
-            "Edit" | "MultiEdit" | "NotebookEdit" => ("Change this file?".into(), what, Wants::Leave { always }),
+            "Write" => ("Write this file?".into(), proposed(what, input), Wants::Leave { always }),
+            "Edit" | "MultiEdit" | "NotebookEdit" => ("Change this file?".into(), proposed(what, input), Wants::Leave { always }),
+            _ if tool.starts_with("mcp__") && tool.contains(crate::browse::NAME) => {
+                let title = match tool.rsplit("__").next().unwrap_or_default() {
+                    "open" => "Open this page?",
+                    "click" => "Click this in the browser?",
+                    "type" => "Type this in the browser?",
+                    "press" => "Press this key in the browser?",
+                    "script" => "Run this in the page?",
+                    "read" | "picture" | "console" | "wait" => "Look at the page in the browser?",
+                    _ => "Use the browser?",
+                };
+                (title.into(), what, Wants::Leave { always })
+            }
+            _ if tool.starts_with("mcp__") && tool.contains(crate::operate::NAME) => {
+                let title = match tool.rsplit("__").next().unwrap_or_default() {
+                    "apps" => "See which apps are open?",
+                    "use_app" => "Ask you for this app?",
+                    "look" => "Look at this app?",
+                    "click" => "Click this on your computer?",
+                    "drag" => "Drag this on your computer?",
+                    "scroll" => "Scroll there on your computer?",
+                    "type" => "Type this on your computer?",
+                    "press" => "Press this key on your computer?",
+                    _ => "Use your computer?",
+                };
+                (title.into(), what, Wants::Leave { always })
+            }
             _ => {
                 let name = request["display_name"].as_str().unwrap_or(tool);
                 (format!("Use {name}?"), what, Wants::Leave { always })
@@ -137,6 +176,50 @@ impl Claude {
             })
             .collect();
         if hunks.is_empty() { Vec::new() } else { vec![Change { path, hunks }] }
+    }
+}
+
+/// What was done in the browser, in words.
+fn browsed(tool: &str, input: &Value) -> (&'static str, String) {
+    let get = |key: &str| input[key].as_str().unwrap_or_default().to_string();
+    let some = |key: &str| input[key].as_f64().map(|n| n.to_string());
+    match tool {
+        "open" => ("Opened", get("url")),
+        "read" => ("Read the page", String::new()),
+        "click" => {
+            let place = || Some(format!("at {}, {}", some("x")?, some("y")?));
+            let what =
+                Some(get("what")).filter(|w| !w.is_empty()).or_else(place).or_else(|| some("number").map(|n| format!("[{n}]")));
+            ("Clicked", what.unwrap_or_default())
+        }
+        "type" => ("Typed", get("text")),
+        "press" => ("Pressed", get("key")),
+        "scroll" => ("Scrolled", String::new()),
+        "picture" => ("Looked at the page", String::new()),
+        "wait" => ("Waited for", Some(get("text")).filter(|t| !t.is_empty()).unwrap_or_else(|| "the page".into())),
+        "script" => ("Ran in the page", get("code")),
+        "console" => ("Read the console", String::new()),
+        "size" => {
+            ("Resized the page", some("width").zip(some("height")).map_or("to fit".into(), |(w, h)| format!("to {w} by {h}")))
+        }
+        _ => ("Used the browser", String::new()),
+    }
+}
+
+/// What was done with the apps of this computer, in words.
+fn operated(tool: &str, input: &Value) -> (&'static str, String) {
+    let get = |key: &str| input[key].as_str().unwrap_or_default().to_string();
+    let place = || format!("at {}, {}", input["x"].as_f64().unwrap_or_default(), input["y"].as_f64().unwrap_or_default());
+    match tool {
+        "apps" => ("Looked which apps are open", String::new()),
+        "use_app" => ("Asked to use", get("app")),
+        "look" => ("Looked at", get("app")),
+        "click" => ("Clicked", Some(get("what")).filter(|w| !w.is_empty()).unwrap_or_else(place)),
+        "drag" => ("Dragged", place()),
+        "scroll" => ("Scrolled", String::new()),
+        "type" => ("Typed", get("text")),
+        "press" => ("Pressed", get("key")),
+        _ => ("Used the computer", String::new()),
     }
 }
 
@@ -186,6 +269,39 @@ fn context(result: &Value) -> Option<News> {
     Some(News::Context { used: used + count("output_tokens"), size: sizes.max() })
 }
 
+/// What fills the place for what it has in mind, as `/context` tells it. This also knows a smaller size that the person chose.
+fn mind(answer: &Value) -> Option<[News; 2]> {
+    let (used, size) = (answer["totalTokens"].as_u64()?, answer["maxTokens"].as_u64()?);
+    let parts = answer["categories"].as_array()?.iter().filter(|c| c["kind"] == "used").filter_map(|c| {
+        let name = match c["id"].as_str().unwrap_or_default() {
+            "system_prompt" => "Instructions",
+            "system_tools" => "Tools",
+            "mcp_tools" => "Tools of MCP servers",
+            "mcp_instructions" => "Words of MCP servers",
+            "custom_agents" => "Agents",
+            "memory_files" => "Memory and CLAUDE.md",
+            "messages" => "This conversation",
+            _ => c["name"].as_str()?,
+        };
+        Some((name.to_string(), c["tokens"].as_u64().filter(|n| *n > 0)?))
+    });
+    let until = answer["autoCompactThreshold"].as_u64().filter(|_| answer["isAutoCompactEnabled"] == true);
+    Some([News::Context { used, size: Some(size) }, News::Mind(Mind { parts: parts.collect(), until })])
+}
+
+/// Everything since the conversation began, for all models that worked on it.
+fn spent(result: &Value) -> Option<News> {
+    let mut all = Spent::default();
+    for model in result["modelUsage"].as_object()?.values() {
+        let count = |key: &str| model[key].as_u64().unwrap_or_default();
+        all.input += count("inputTokens") + count("cacheCreationInputTokens");
+        all.cached += count("cacheReadInputTokens");
+        all.output += count("outputTokens");
+        all.dollars += model["costUSD"].as_f64().unwrap_or_default();
+    }
+    (!all.is_nothing()).then_some(News::Spent(all))
+}
+
 /// The kinds of pictures a model can look at.
 pub fn picture(path: &std::path::Path) -> Option<&'static str> {
     Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
@@ -214,6 +330,9 @@ impl Talks for Claude {
                     // It is opened with a click, so it has to be what it says.
                     let link = Some(link.to_string()).filter(|l| l.starts_with("https://claude.ai/"));
                     return (vec![News::Remote(link)], Vec::new());
+                }
+                if let Some(mind) = mind(answer) {
+                    return (mind.into(), Vec::new());
                 }
                 let (models, commands) = (models(answer), commands(answer));
                 let commands = (!commands.is_empty()).then_some(News::Commands(commands));
@@ -296,7 +415,10 @@ impl Talks for Claude {
                 let errors = line["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
                 let words = line["result"].as_str().map_or_else(|| errors.join("\n"), String::from);
                 let words = if words.is_empty() { "The turn ended with an error".into() } else { words };
-                context(line).into_iter().chain([News::Ended { problem: failed.then_some(words) }]).collect()
+                let ended = News::Ended { problem: failed.then_some(words) };
+                // Counted from what it knows already, so this sends nothing to the model.
+                let ask = self.control(json!({ "subtype": "get_context_usage", "detail": "summary" }));
+                return (context(line).into_iter().chain(spent(line)).chain([ended]).collect(), vec![ask]);
             }
             _ => Vec::new(),
         };
@@ -358,6 +480,26 @@ impl Talks for Claude {
             }
         }
     }
+}
+
+/// Which file it is about, and below that the lines that would go and come.
+fn proposed(file: String, input: &Value) -> String {
+    let mut out = vec![file];
+    let edits = input["edits"].as_array().map_or_else(|| vec![input], |all| all.iter().collect());
+    for edit in edits {
+        let lines = |sign: char, name: &str| -> Vec<String> {
+            edit[name].as_str().unwrap_or_default().lines().map(|line| format!("{sign} {line}")).collect()
+        };
+        let new = ["new_string", "new_source", "content"].into_iter().flat_map(|name| lines('+', name));
+        let all: Vec<String> = lines('−', "old_string").into_iter().chain(new).collect();
+        if edit["edit_mode"] == "delete" {
+            out.push("This cell is deleted".into());
+        } else if edit["replace_all"] == true {
+            out.push("Everywhere in the file:".into());
+        }
+        out.extend(all);
+    }
+    out.join("\n")
 }
 
 #[cfg(test)]
@@ -444,17 +586,82 @@ mod tests {
             json!({ "type": "result", "subtype": "success", "usage": usage, "modelUsage": { "m": { "contextWindow": 200 } } });
         let (news, _) = claude.heard(&line);
         assert_eq!(news, [News::Context { used: 100, size: Some(200) }, News::Ended { problem: None }]);
+        // What helpers used with another model counts as well.
+        let used = json!({
+            "a": { "inputTokens": 5, "cacheCreationInputTokens": 10, "cacheReadInputTokens": 100, "outputTokens": 7, "costUSD": 0.5 },
+            "b": { "inputTokens": 1, "outputTokens": 2, "costUSD": 0.25 },
+        });
+        let (news, _) = claude.heard(&json!({ "type": "result", "subtype": "success", "modelUsage": used }));
+        assert_eq!(news[0], News::Spent(Spent { input: 16, cached: 100, output: 9, dollars: 0.75 }));
+    }
+
+    #[test]
+    fn what_it_does_in_the_browser_is_said_in_words() {
+        let claude = Claude::new("/work".into());
+        let words = |tool: &str, input: Value| claude.words(&format!("mcp__kinwire_browser__{tool}"), &input);
+        assert_eq!(words("open", json!({ "url": "http://localhost:3000" })), ("Opened".into(), "http://localhost:3000".into()));
+        assert_eq!(words("click", json!({ "number": 4, "what": "the Order button" })).1, "the Order button");
+        assert_eq!(
+            (words("click", json!({ "number": 4 })).1, words("click", json!({ "x": 5, "y": 6 })).1),
+            ("[4]".into(), "at 5, 6".into())
+        );
+        let asked = json!({ "tool_name": "mcp__kinwire_browser__open", "input": { "url": "https://example.com" } });
+        let ask = claude.asks(&json!("1"), &asked);
+        assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Open this page?", "https://example.com"));
+    }
+
+    #[test]
+    fn what_it_does_with_apps_is_said_in_words() {
+        let claude = Claude::new("/work".into());
+        let words = |tool: &str, input: Value| claude.words(&format!("mcp__kinwire_computer__{tool}"), &input);
+        assert_eq!(words("look", json!({ "app": "Notes" })), ("Looked at".into(), "Notes".into()));
+        assert_eq!(words("click", json!({ "x": 5, "y": 6 })).1, "at 5, 6");
+        let asked = json!({ "tool_name": "mcp__kinwire_computer__type", "input": { "text": "Hi" } });
+        let ask = claude.asks(&json!("1"), &asked);
+        assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Type this on your computer?", "Hi"));
     }
 
     #[test]
     fn it_starts_as_the_person_chose() {
-        let options = Options { model: "haiku".into(), effort: "low".into(), mode: Mode::Edits };
+        let options = Options { model: "haiku".into(), effort: "low".into(), mode: Mode::Edits, window: None };
         let args = arguments(&options, Some("abc")).join(" ");
         assert!(
             args.ends_with("--model haiku --effort low --resume abc") && args.contains("--permission-mode acceptEdits"),
             "{args}"
         );
         assert!(!arguments(&Options::default(), None).join(" ").contains("--model"));
+    }
+
+    #[test]
+    fn what_it_has_in_mind_is_told_by_kind() {
+        let sized = Options { window: Some(200_000), ..Options::default() };
+        assert!(arguments(&sized, None).join(" ").ends_with("--autocompact 200000"));
+        let mut claude = Claude::new("/work".into());
+        let (_, back) = claude.heard(&json!({ "type": "result", "subtype": "success" }));
+        assert_eq!(back[0]["request"], json!({ "subtype": "get_context_usage", "detail": "summary" }));
+        // As Claude Code 2.1.352 answers it with that size.
+        let kind =
+            |id: &str, name: &str, tokens: u64, kind: &str| json!({ "id": id, "name": name, "tokens": tokens, "kind": kind });
+        let parts = json!([
+            kind("system_prompt", "System prompt", 3209, "used"),
+            kind("system_tools_deferred", "System tools (deferred)", 23838, "deferred"),
+            kind("skills", "Skills", 2991, "used"),
+            kind("mcp_tools", "MCP tools", 0, "used"),
+            kind("messages", "Messages", 1596, "used"),
+            kind("autocompact_buffer", "Autocompact buffer", 33000, "buffer"),
+            kind("free_space", "Free space", 135300, "free"),
+        ]);
+        let mut answer = json!({
+            "categories": parts, "totalTokens": 31700, "maxTokens": 200000, "autoCompactThreshold": 167000, "isAutoCompactEnabled": true
+        });
+        let heard = |claude: &mut Claude, answer: &Value| {
+            claude.heard(&json!({ "type": "control_response", "response": { "subtype": "success", "response": answer } })).0
+        };
+        let parts = [("Instructions", 3209), ("Skills", 2991), ("This conversation", 1596)].map(|(n, t)| (n.to_string(), t));
+        let mind = Mind { parts: parts.into(), until: Some(167_000) };
+        assert_eq!(heard(&mut claude, &answer), [News::Context { used: 31_700, size: Some(200_000) }, News::Mind(mind)]);
+        answer["isAutoCompactEnabled"] = false.into();
+        assert!(matches!(&heard(&mut claude, &answer)[1], News::Mind(Mind { until: None, .. })));
     }
 
     #[test]
@@ -475,5 +682,16 @@ mod tests {
         let (news, _) =
             claude.heard(&json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-opus-5-5" }));
         assert_eq!(news[2], News::Using("claude-opus-5-5".into()));
+    }
+
+    #[test]
+    fn a_change_is_shown_before_it_is_allowed() {
+        let edit = json!({"old_string": "a\nb", "new_string": "c"});
+        assert_eq!(proposed("x.rs".into(), &edit), "x.rs\n− a\n− b\n+ c");
+        let all = json!({"edits": [edit, {"old_string": "d", "new_string": "", "replace_all": true}]});
+        assert_eq!(proposed("x.rs".into(), &all), "x.rs\n− a\n− b\n+ c\nEverywhere in the file:\n− d");
+        assert_eq!(proposed("x.rs".into(), &json!({"content": "new"})), "x.rs\n+ new");
+        assert_eq!(proposed("x.rs".into(), &json!({})), "x.rs");
+        assert!(proposed("x.ipynb".into(), &json!({"edit_mode": "delete"})).contains("deleted"));
     }
 }

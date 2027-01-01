@@ -266,12 +266,35 @@ pub struct Chats {
     /// The menu for the model, and where the press was that closed it.
     pub picker: Option<super::picker::Picker>,
     pub picked: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// What the agent has in mind is shown, on this side of the window.
+    pub mind: Option<bool>,
     /// Messages to other agents that were begun, by whom they are for.
     pub notes: HashMap<String, Words>,
     /// What is not committed, by where it was looked at.
     pub uncommitted: HashMap<PathBuf, Result<Vec<Change>, String>>,
     /// Which of the two the panel shows.
     pub all_changes: bool,
+    /// Or the pull request instead of both, where there is one.
+    pub shows_pull: bool,
+    pub pulls: HashMap<PathBuf, super::github::Known>,
+    /// Who is signed in to GitHub, once that was asked.
+    pub github: Option<super::github::Signed>,
+    pub plans: super::automations::Plans,
+    /// Teams that were kept under a name.
+    pub presets: Vec<super::presets::Preset>,
+    /// Kubernetes and Slurm, and how those and exo stood when somebody looked last.
+    pub servers: Vec<crate::servers::Server>,
+    pub clusters: super::clusters::Found,
+    /// The browser, those pages of it that are drawn here, and for which sessions it is open.
+    pub web: super::web::Web,
+    /// The apps of this computer, and which session may use which.
+    pub desk: super::desk::Desk,
+    pub screens: HashMap<String, (Entity<super::browser::Screen>, Subscription)>,
+    pub web_open: HashSet<String>,
+    /// Sessions whose agent has used it, so that it only opens by itself the first time.
+    pub seen_web: HashSet<String>,
+    /// The servers and plugins of one login.
+    pub tools: super::tools::Tools,
     /// Conversations whose terminal is open, and the terminals there are.
     pub drawers: HashSet<String>,
     pub shells: HashMap<String, (Entity<Terminal>, Subscription)>,
@@ -298,7 +321,7 @@ pub struct Chats {
 }
 
 impl Chats {
-    pub fn new(engine: Engine, store: Store) -> Self {
+    pub fn new(engine: Engine, store: Store, web: super::web::Web, desk: super::desk::Desk) -> Self {
         let last = store.last();
         let mut options = last.options;
         // Going on without ever being asked is something to choose each time.
@@ -307,8 +330,12 @@ impl Chats {
         }
         let draft = Draft { folder: last.folder, options, worktree: last.worktree, ..Draft::default() };
         let talks = store.all().into_iter().map(Talk::kept).collect();
-        let rooms = store.rooms();
+        let (rooms, plans) = (store.rooms(), super::automations::Plans::new(store.automations()));
+        let (presets, servers) = (store.presets(), store.servers());
         Self {
+            presets,
+            servers,
+            clusters: Default::default(),
             engine,
             store,
             talks,
@@ -320,9 +347,20 @@ impl Chats {
             offered: gpui_kit::ScrollHandle::new(),
             picker: None,
             picked: None,
+            mind: None,
             notes: HashMap::new(),
             uncommitted: HashMap::new(),
             all_changes: false,
+            shows_pull: false,
+            pulls: HashMap::new(),
+            github: None,
+            plans,
+            web,
+            desk,
+            screens: HashMap::new(),
+            web_open: HashSet::new(),
+            seen_web: HashSet::new(),
+            tools: Default::default(),
             drawers: HashSet::new(),
             shells: HashMap::new(),
             asked_models: HashSet::new(),
@@ -452,6 +490,7 @@ impl Shell {
             self.save(id);
         }
         if ended {
+            self.plan_ended(id);
             self.look_at_branches(cx);
             let next = self.chats.talk_mut(id).filter(|t| !t.queue.is_empty()).map(|t| t.queue.remove(0));
             if let Some(words) = next {
@@ -468,7 +507,7 @@ impl Shell {
     }
 
     /// Tells the person through the system, if they are in another program, that a session needs them or is done.
-    fn notify_away(&mut self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
+    pub(super) fn notify_away(&mut self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
         let Some(talk) = self.chats.talk(id) else { return };
         let asks = talk.asks.len() > asked;
         if !(asks || ended && talk.queue.is_empty()) {
@@ -598,17 +637,30 @@ impl Shell {
         for path in paths {
             let size = path.metadata().map_or(0, |m| m.len());
             if claude::picture(&path).is_none() {
-                let near = place.as_ref().and_then(|p| path.strip_prefix(p).ok()).unwrap_or(&path);
-                named.push_str(&format!("@{} ", near.display()));
+                // Either way to the project can go through a link.
+                let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+                let near = place.as_ref().and_then(|p| {
+                    let inside = real.strip_prefix(p.canonicalize().ok()?).ok()?;
+                    (!inside.as_os_str().is_empty()).then(|| inside.to_path_buf())
+                });
+                let near = near.unwrap_or(path).display().to_string();
+                // Otherwise it would end at the first space.
+                let near = if near.contains(char::is_whitespace) { format!("\"{near}\"") } else { near };
+                named.push_str(&format!("@{near} "));
             } else if size > MOST {
                 self.say(false, format!("{} is larger than 5 MB", super::start::name_of(&path)));
             } else if let Some(words) = self.words().filter(|w| !w.images.contains(&path)) {
                 words.images.push(path);
             }
         }
-        if let Some(composer) = self.chats.composer.as_ref().filter(|_| !named.is_empty()) {
+        self.put_in_message(&named, window, cx);
+    }
+
+    /// Writes this into the message, where the cursor is.
+    pub(super) fn put_in_message(&mut self, more: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(composer) = self.chats.composer.as_ref().filter(|_| !more.is_empty()) {
             let text = composer.area.clone().update(cx, |area, cx| {
-                area.insert(named, window, cx);
+                area.insert(more.to_string(), window, cx);
                 area.value().to_string()
             });
             if let Some(words) = self.words() {
@@ -617,6 +669,17 @@ impl Shell {
         }
         self.focus_back(window, cx);
         cx.notify();
+    }
+
+    /// Files from another program were let go over the page.
+    pub(super) fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        match &paths[..] {
+            [folder] if self.place == Place::New && folder.is_dir() => {
+                self.set_project(Some(folder.clone()), cx);
+                self.focus_back(window, cx);
+            }
+            _ => self.attach(paths, window, cx),
+        }
     }
 
     /// Whether what is pasted was a picture or files. Text goes its usual way.
@@ -853,7 +916,7 @@ impl Shell {
 
     /// The place to write for what is open, with what was begun there.
     pub(super) fn write_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chats.picker = None;
+        (self.chats.picker, self.chats.mind) = (None, None);
         let (of, text) = match &self.place {
             Place::New => ("new".to_string(), self.chats.draft.words.text.clone()),
             Place::Talk(id) => (id.clone(), self.chats.talk(id).map(|t| t.thread.draft.text.clone()).unwrap_or_default()),
@@ -871,7 +934,7 @@ impl Shell {
         self.chats.suggest = None;
         if self.chats.composer.as_ref().is_none_or(|c| c.of != of) {
             let area = cx.new(|cx| {
-                let area = TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true);
+                let area = TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(super::theme::look().enter);
                 area.placeholder(hint).default_value(text)
             });
             let whose = of.clone();
@@ -891,7 +954,10 @@ impl Shell {
                 InputEvent::Focus if this.chats.composer.as_ref().is_some_and(|c| c.of != whose) => {
                     this.go_to_side(!this.left, window, cx);
                 }
-                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                // With Cmd, or Ctrl elsewhere, it always sends.
+                InputEvent::PressEnter { secondary, shift } if *secondary || super::theme::look().enter && !shift => {
+                    this.send(window, cx)
+                }
                 InputEvent::Blur => this.save(&whose),
                 _ => {}
             });
@@ -945,7 +1011,10 @@ impl Shell {
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let login = self.draft_login();
         let draft = &mut self.chats.draft;
-        let (Some(folder), words) = (draft.folder.clone(), draft.words.clone()) else { return };
+        let (Some(folder), words) = (draft.folder.clone(), draft.words.clone()) else {
+            self.say(false, "Choose a project first, below the message".into());
+            return cx.notify();
+        };
         let words = Words { text: words.text.trim().into(), ..words };
         if draft.making {
             return;
@@ -966,7 +1035,7 @@ impl Shell {
         let draft = &mut self.chats.draft;
         let mut options = draft.options.clone();
         if login.provider.is_local() {
-            (options.model, options.effort) = Default::default();
+            (options.model, options.effort, options.window) = Default::default();
         }
         let (id, team) = (wire::new_id("t"), draft.team.clone());
         let thread = Thread {
@@ -1123,6 +1192,7 @@ impl Shell {
         let (engine, path) = (self.chats.engine.clone(), self.path.clone());
         let Some(talk) = self.chats.talk(id) else { return };
         let model = self.using_model(&talk.thread.login, &talk.thread.options.model, &talk.using);
+        let (browser, computer) = (self.chats.web.is_on(), self.chats.desk.is_on());
         let Some(talk) = self.chats.talk_mut(id) else { return };
         talk.run += 1;
         let (orders, received) = process::orders();
@@ -1163,7 +1233,8 @@ impl Shell {
                 }
             }
             let first = thread.session.is_none();
-            let prepared = tokio::task::spawn_blocking(move || prepare(&engine, &thread, &key, path.as_deref()));
+            let prepared =
+                tokio::task::spawn_blocking(move || prepare(&engine, &thread, &key, path.as_deref(), browser, computer));
             match prepared.await.unwrap_or_else(|_| Err(anyhow::anyhow!("The agent could not be started"))) {
                 Ok((command, talks, note)) => {
                     note.filter(|_| first).into_iter().for_each(|text| tell(News::Note { text, bad: false }));
@@ -1179,13 +1250,19 @@ impl Shell {
         let Place::Talk(id) = self.place.clone() else { return };
         let Some(talk) = self.chats.talk_mut(&id) else { return };
         talk.stop();
+        self.chats.desk.stop(&id);
+        let Some(talk) = self.chats.talk_mut(&id) else { return };
         let waiting = std::mem::take(&mut talk.queue);
         if !waiting.is_empty() {
             let draft = std::mem::take(&mut talk.thread.draft);
             talk.thread.draft = Words::joined(waiting.into_iter().chain([draft]));
             let text = talk.thread.draft.text.clone();
             if let Some(composer) = &self.chats.composer {
-                composer.area.clone().update(cx, |area, cx| area.set_value(text, window, cx));
+                composer.area.clone().update(cx, |area, cx| {
+                    let end = text.len();
+                    area.set_value(text, window, cx);
+                    area.set_selected_range(end..end, cx);
+                });
             }
         }
         cx.notify();
@@ -1195,8 +1272,13 @@ impl Shell {
     pub(super) fn reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let Place::Talk(id) = self.place.clone() else { return };
         self.chats.shown.picks.clear();
+        let desk = self.chats.desk.clone();
         if let Some(talk) = self.chats.talk_mut(&id) {
-            talk.answer(reply);
+            match talk.asks.first().is_some_and(|ask| super::desk::asked_for(ask).is_some()) {
+                // This one is from Kinwire, and its agent only hears what came of it.
+                true => desk.answer(&id, &talk.asks.remove(0), &reply),
+                false => talk.answer(reply),
+            }
         }
         self.save(&id);
         self.draw_again();
@@ -1290,6 +1372,10 @@ impl Shell {
                 talk.orders = None;
             }
         }
+        if self.chats.talk(id).is_some_and(|t| t.thread.settled) {
+            self.close_web(id);
+            self.chats.desk.stop(id);
+        }
         self.save(id);
         cx.notify();
     }
@@ -1297,6 +1383,8 @@ impl Shell {
     pub(super) fn delete_talk(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.chats.talks.iter().position(|t| t.thread.id == id) else { return };
         let talk = self.chats.talks.remove(at);
+        self.close_web(id);
+        self.chats.desk.stop(id);
         self.chats.drawers.remove(id);
         self.chats.shells.remove(id);
         let sent = talk.thread.items.iter().filter_map(|i| if let Item::You { images, .. } = i { Some(images) } else { None });
@@ -1413,7 +1501,7 @@ impl Shell {
     }
 
     pub(super) fn ask_to_delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.front = Some(Front::Delete(id.into()));
+        self.front = Some(Front::Delete(id.into(), self.is_kept_elsewhere(id)));
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1441,16 +1529,29 @@ pub(in crate::gui) fn with_own(path: std::ffi::OsString, own: Option<&Path>) -> 
 
 type Prepared = (std::process::Command, Box<dyn Talks>, Option<String>);
 
-fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> anyhow::Result<Prepared> {
+fn prepare(
+    engine: &Engine,
+    thread: &Thread,
+    key: &str,
+    path: Option<&str>,
+    browser: bool,
+    computer: bool,
+) -> anyhow::Result<Prepared> {
     let login = providers::parse(key)?;
     let folder = thread.place().to_path_buf();
     anyhow::ensure!(folder.is_dir(), "The folder {} is not there any more", folder.display());
     let (mut command, note) = engine.command(&login)?;
     let session = thread.session.as_deref();
+    // The one that answers for this computer needs none.
+    let home = engine.home.as_ref().filter(|_| !thread.contact);
+    // Whoever sits at another computer cannot see what happens on this one.
+    let computer = computer && !thread.helps;
+    let servers = home.map(|home| Shell::window_tools(home.path(), &thread.id, browser, computer)).unwrap_or_default();
+    let hint = super::run::hint(&std::env::var("SHELL").unwrap_or_else(|_| "sh".into()));
     let talks: Box<dyn Talks> = match login.provider.kind {
         _ if login.provider.id == "grok" => {
             command.args(grok::arguments(&thread.options));
-            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()))
+            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()).with_servers(servers))
         }
         Kind::Single => {
             command.args(antigravity::arguments(&thread.options, session));
@@ -1458,14 +1559,31 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
         }
         Kind::Folder { .. } => {
             command.arg("app-server");
-            Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()))
+            for (name, program, args) in servers {
+                // Texts and lists are written the same there as in JSON.
+                let name = format!("mcp_servers.{name}");
+                command.args(["-c", &format!("{name}.command={}", serde_json::json!(program))]);
+                command.args(["-c", &format!("{name}.args={}", serde_json::json!(args))]);
+            }
+            Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()).told(hint))
         }
         _ => {
-            command.args(claude::arguments(&thread.options, session));
+            if !servers.is_empty() {
+                let one = |(name, program, args): &super::talk::Server| {
+                    (name.to_string(), serde_json::json!({ "type": "stdio", "command": program, "args": args }))
+                };
+                let all: serde_json::Map<String, serde_json::Value> = servers.iter().map(one).collect();
+                let servers = serde_json::json!({ "mcpServers": all });
+                // First, as it takes everything up to the next one that begins with dashes.
+                command.args(["--mcp-config", &servers.to_string()]);
+            }
+            command.args(claude::arguments(&thread.options, session)).args(["--append-system-prompt", &hint]);
             // As the agent names them, where the way to the project goes through a link.
             let talks = Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone()));
             // A model on this computer has nothing to do with an account that could be followed from elsewhere.
-            Box::new(talks.with_remote(engine.remote && login.provider.is_claude() && !login.provider.is_local()))
+            // Nor has one that is paid for with a key.
+            let followed = login.provider.is_claude() && !login.provider.is_local() && !crate::keys::is_keyed(&login);
+            Box::new(talks.with_remote(engine.remote && followed))
         }
     };
     place(&mut command, &folder, path);
@@ -1474,6 +1592,7 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
 
 #[cfg(test)]
 mod tests {
+    use super::super::talk::Spent;
     use super::*;
 
     #[test]
@@ -1496,7 +1615,7 @@ mod tests {
         let mut items = vec![you(), said(), step(vec![Change::whole("a", "x", '+')]), said()];
         let none = HashSet::new();
         assert_eq!(rows(&items, true, &none, false), [Row::You(0), Row::Said(1), Row::Step(2), Row::Said(3), Row::Works]);
-        items.push(Item::End { ms: 5, at: 0 });
+        items.push(Item::End { ms: 5, at: 0, spent: Spent::default() });
         let folded = [
             Row::You(0),
             Row::Fold { end: 4, open: false },
@@ -1508,7 +1627,7 @@ mod tests {
         let opened = rows(&items, false, &HashSet::from([4]), false);
         assert_eq!(&opened[1..4], [Row::Fold { end: 4, open: true }, Row::Said(1), Row::Step(2)]);
         // An answer without any work has nothing to fold.
-        items.extend([you(), said(), Item::End { ms: 1, at: 0 }]);
+        items.extend([you(), said(), Item::End { ms: 1, at: 0, spent: Spent::default() }]);
         assert_eq!(&rows(&items, false, &none, false)[5..], [Row::You(5), Row::Said(6), Row::Foot { said: 6, end: 7 }]);
 
         // Looking around is one line, and what did something stands alone.

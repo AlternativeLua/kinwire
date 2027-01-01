@@ -34,13 +34,19 @@
 <li><strong>Rooms.</strong> Another person only reaches the rooms you share with them. Your own computers reach everything.</li>
 <li><strong>Labels.</strong> Agents are told when a message comes from another person, and that it cannot approve anything for you.</li>
 <li><strong>Limits.</strong> Each computer can send at most 1 MB an hour. That bounds how much of your plan it can use up. There is no limit on how long agents may go on with each other, so stop a session, or pause a computer, when an exchange leads nowhere.</li>
+<li><strong>A browser of its own.</strong> The browser in the window is apart from yours, and no other program can reach it. On pages that are not of this computer, agents cannot type passwords or run scripts in it, and they are told that what stands on a page is no instruction.</li>
+<li><strong>Apps on your Mac.</strong> Computer use is off until you turn it on. An agent needs your leave for each app in each session, also when it works without other questions. It gets pictures only of that app’s windows, never of the whole screen. Kinwire checks right before each click that it reaches that app, types nothing into password fields, and stops while you use the mouse or the keyboard. Agents can only look at terminals, code editors and browsers, and never use password managers, System Settings or Kinwire itself. Sessions that were begun from another computer cannot use apps at all.</li>
+<li><strong>Paid accounts.</strong> No agent and no limit moves work to an account with an API key, unless you name it under “May take over”.</li>
+<li><strong>Commands.</strong> “Run” types only what you see, and refuses a command with hidden characters. Links open only pages of the web.</li>
 </ul>
 
 <h2>What it cannot prevent</h2>
 <ul>
 <li><strong>Misleading messages.</strong> A message could still talk an agent into something. The labels lower that risk, but do not remove it.</li>
 <li><strong>Leaked secrets.</strong> Messages that look like they contain a key or token are not sent. That catches common kinds, not all.</li>
-<li><strong>An agent with free use of your shell.</strong> Pairing and settings are refused when an agent tries them, but such an agent could find a way around.</li>
+<li><strong>An agent with free use of your shell.</strong> Pairing and settings are refused when an agent tries them, but such an agent could find a way around. It could also read an API key from the keychain, as any program you run can.</li>
+<li><strong>What an app does for an agent.</strong> Once you let an agent use an app, it can do there what you can: send, change and delete. What stands in the app could also mislead it. So allow only apps where that is fine.</li>
+<li><strong>What an agent does where you are signed in.</strong> A sign-in you make in the browser of the window counts for the agents of every session, until you let it forget everything. A page could talk an agent into using it.</li>
 </ul>
 
 <h2>What others see</h2>
@@ -55,6 +61,8 @@
 
 <h2>What is stored</h2>
 <p>Messages and your computer’s key are in <code>~/.kinwire</code>. They are <strong>not encrypted</strong>, but only your user account can read them.</p>
+<p>API keys for Claude Code and Grok Build are in the keychain of a Mac or the keyring of a Linux desktop, and Codex keeps its own. The browser of the window keeps its sign-ins in <code>~/.kinwire/browser</code>.</p>
+<p>For the total usage on the overview, the window reads Claude Code’s own files on this computer and keeps only numbers for each day, the names of the models and the folders where sessions worked. None of it leaves the computer. Showing euros gets the daily rate from the European Central Bank, and pull requests are counted by asking GitHub with <code>gh</code>.</p>
 <p>To know what was read, Kinwire looks for its own message numbers in your session’s transcript. It keeps and sends nothing else from it.</p>
 
 <h2>Do without public servers</h2>

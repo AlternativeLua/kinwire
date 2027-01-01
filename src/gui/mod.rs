@@ -6,13 +6,23 @@
 
 mod agents;
 mod answers;
+mod api;
+mod appearance;
+mod automations;
+mod browser;
 mod chat;
 mod chat_view;
+mod clusters;
 mod code;
 mod commands;
 mod commit;
+mod context;
+mod desk;
 mod dictate;
 mod env;
+mod github;
+mod graphs;
+mod history;
 mod layers;
 mod letters;
 mod live;
@@ -26,10 +36,13 @@ mod pages;
 mod panes;
 mod parts;
 mod picker;
+mod plan;
+mod presets;
 #[cfg(feature = "gui-preview")]
 pub mod preview;
 mod reader;
 mod rooms;
+mod run;
 mod search;
 mod settings;
 mod sidebar;
@@ -37,9 +50,13 @@ mod signs;
 mod start;
 mod suggest;
 mod talk;
+mod tally;
 mod team;
 mod terminal;
 mod theme;
+mod tools;
+mod total;
+mod web;
 
 use crate::home::Home;
 use crate::ipc::{self, Request};
@@ -74,7 +91,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 
 actions!(kinwire, [NewSession, CloseSession, Back, Quit, Hide, HideOthers, ShowAll, Minimize, Settings]);
-actions!(kinwire, [SuggestUp, SuggestDown, SuggestTake, SuggestAway, Drawer, Changes, Sidebar]);
+actions!(kinwire, [SuggestUp, SuggestDown, SuggestTake, SuggestAway, Drawer, Changes, Sidebar, Browser]);
 actions!(kinwire, [Overview, Usage, Split]);
 
 /// Goes to a conversation by its name.
@@ -112,6 +129,13 @@ icon_assets!(
         ListChecks,
         MessageCircle,
         Gauge,
+        Layers,
+        ChartColumn,
+        MousePointer2,
+        Bookmark,
+        Boxes,
+        Server,
+        ChartLine,
         SquarePen,
         ListFilter,
         Lock,
@@ -138,6 +162,19 @@ icon_assets!(
         Hand,
         IdCard,
         KeyRound,
+        TextQuote,
+        CalendarClock,
+        GitPullRequest,
+        FolderGit2,
+        CircleUserRound,
+        Plug,
+        BatteryCharging,
+        BatteryPlus,
+        BatteryWarning,
+        BatteryLow,
+        BatteryMedium,
+        BatteryFull,
+        Puzzle,
         Laptop,
         ListTodo,
         Mail,
@@ -202,6 +239,11 @@ impl gpui_kit::AssetSource for Icons {
         if path == LOGO {
             return Ok(Some(Cow::Borrowed(include_bytes!("logo.svg"))));
         }
+        match path {
+            motion::BEAD => return Ok(Some(Cow::Borrowed(include_bytes!("bead.svg")))),
+            motion::CORE => return Ok(Some(Cow::Borrowed(include_bytes!("core.svg")))),
+            _ => {}
+        }
         if let Some(logo) = brand(path) {
             return Ok(Some(Cow::Borrowed(logo)));
         }
@@ -254,6 +296,8 @@ enum Place {
     Terminal(u64),
     /// Another agent, a person or a whole room, by its address.
     Agent(String),
+    /// What begins by itself.
+    Plans,
 }
 
 /// A session that runs in this window.
@@ -277,11 +321,28 @@ struct Open {
 /// What only this window asks. Everything else is a layer of the overview.
 enum Front {
     Close(u64),
-    Delete(String),
+    /// Whether what Claude Code keeps of it goes as well.
+    Delete(String, bool),
+    /// Earlier sessions of Claude Code, and the project whose list they were chosen in.
+    Forget(Vec<talk::past::Past>, Option<PathBuf>),
+    /// The settled sessions of an environment, by its name.
+    Clear(String, Vec<String>),
     Search(search::Palette),
     Settings(settings::Sheet),
     Commit(commit::Committing),
     Name(String, Entity<InputState>),
+    Key(api::Adding),
+    Clone(github::Cloning),
+    Server(tools::NewServer),
+    Plugin(tools::NewPlugin),
+    Drop(tools::Gone),
+    Cluster(clusters::Editing),
+    ClusterCode(clusters::Inviting),
+    Servers(clusters::Adding),
+    /// Whether the browser forgets everything.
+    ClearWeb,
+    /// An automation that is made or changed.
+    Plan(automations::Editing),
     Team(team::Setup),
     /// Whether this agent may be set up, and what that means.
     SetUp(crate::providers::Login, Vec<String>),
@@ -326,7 +387,10 @@ pub struct Shell {
     notices: notices::Notices,
     /// What each computer is made of, and how busy each was lately.
     machines: Vec<(String, crate::wire::Machine)>,
-    busy: std::collections::HashMap<String, std::collections::VecDeque<[f32; 3]>>,
+    busy: std::collections::HashMap<String, std::collections::VecDeque<graphs::Sample>>,
+    total: total::Total,
+    /// Which graph the mouse is on, the computer it is of, and the look it is nearest to.
+    graph_at: Option<(gpui_kit::SharedString, String, i64)>,
     measuring: bool,
     /// Counts on with every look at the background program.
     beat: usize,
@@ -393,6 +457,8 @@ impl Shell {
             notices: Default::default(),
             machines: Vec::new(),
             busy: Default::default(),
+            graph_at: None,
+            total: Default::default(),
             measuring: false,
             beat: 0,
             fields: None,
@@ -551,7 +617,7 @@ impl Shell {
             cx.notify();
         }));
         let strip = div().flex().flex_none().items_center().gap_2().mx(px(parts::EDGE)).my_3().px_3().py_2();
-        let strip = strip.rounded(px(8.0)).bg(theme::raised()).child(parts::mark(Mark::Waits));
+        let strip = strip.rounded(theme::corner(8.0)).bg(theme::raised()).child(parts::mark(Mark::Waits));
         Some(strip.child(div().flex_1().min_w_0().child(words)).children(add).child(away).into_any_element())
     }
 
@@ -574,6 +640,9 @@ impl Shell {
         self.read_letters(window, cx);
         self.follow_live(window, cx);
         self.measure(window, cx);
+        if self.shows(&Place::Page) && self.brain.tab == Tab::Overview {
+            self.count_total(window, cx);
+        }
         if self.beat.is_multiple_of(6) {
             self.look_for_work(window, cx);
             self.gather(window, cx);
@@ -585,7 +654,12 @@ impl Shell {
         }
         // The time it has worked for goes on.
         let mut runs = false;
-        self.on_each_side(|this| runs |= this.open_talk().is_some_and(talk::Talk::runs));
+        self.on_each_side(|this| {
+            runs |= this.open_talk().is_some_and(talk::Talk::runs);
+            this.look_at_pull(false, cx);
+        });
+        self.rest_webs();
+        self.run_plans(cx);
         if runs {
             cx.notify();
         }
@@ -795,7 +869,7 @@ impl Shell {
         let terminal = match &self.place {
             Place::Terminal(id) => self.sessions.iter().find(|s| s.id == *id).map(|s| s.view.focus_handle(cx)),
             Place::New | Place::Talk(_) | Place::Agent(_) => self.chats.composer.as_ref().map(|c| c.area.focus_handle(cx)),
-            Place::Page => None,
+            Place::Page | Place::Plans => None,
         };
         window.focus(&terminal.unwrap_or_else(|| self.focus.clone()), cx);
     }
@@ -890,12 +964,29 @@ impl Shell {
         }
     }
 
+    /// What the person wants to see first.
+    fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.look.first {
+            theme::First::New => self.new_session(window, cx),
+            theme::First::Overview => self.go(Tab::Overview, window, cx),
+            // That is where it begins anyway.
+            theme::First::Last => {}
+        }
+    }
+
     fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.look = look;
         // For sessions that start from now on.
         self.chats.engine.remote = look.remote;
+        self.chats.web.set_on(look.browser);
+        self.chats.desk.set_on(look.computer);
         look.show(cx);
-        self.on_each_side(Self::draw_again);
+        self.on_each_side(|this| {
+            if let Some(area) = this.chats.composer.as_ref().map(|c| c.area.clone()) {
+                area.update(cx, |area, cx| area.set_submit_on_enter(look.enter, cx));
+            }
+            this.draw_again();
+        });
         if let Some(Err(error)) = self.link.as_ref().map(|l| look.save(&l.home)) {
             self.brain.toast = Some((false, format!("Not kept: {error:#}"), Instant::now()));
         }
@@ -963,7 +1054,7 @@ impl Shell {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What was opened from the settings lies on top of them.
-        if self.close_picker(window, cx) {
+        if self.close_picker(window, cx) || self.close_mind(window, cx) {
             return;
         }
         if std::mem::take(&mut self.notices.open) {
@@ -979,8 +1070,20 @@ impl Shell {
             return cx.notify();
         }
         let below = matches!(self.front, Some(Front::Settings(_))) && self.layer().is_some();
-        if !below && self.front.take().is_some() {
+        if !below && let Some(front) = self.front.take() {
             self.focus_back(window, cx);
+            // Those are opened from the settings, and one goes back to where one was.
+            let from = match &front {
+                Front::Cluster(_) | Front::ClusterCode(_) | Front::Servers(_) => Some(settings::CLUSTERS),
+                Front::Server(_) | Front::Plugin(_) => Some(settings::PLUGINS),
+                Front::Key(_) => Some(settings::ACCOUNTS),
+                Front::ClearWeb => Some(settings::WINDOW),
+                Front::Drop(gone) => gone.page(),
+                _ => None,
+            };
+            if let Some(page) = from {
+                self.open_settings_at(page, window, cx);
+            }
         } else if !self.brain.layers.is_empty() {
             self.press(KeyCode::Esc, window, cx);
         }
@@ -1049,12 +1152,24 @@ impl Shell {
 
     /// For tests, in words.
     #[cfg(feature = "gui-preview")]
-    fn state(&self) -> String {
+    fn state(&self, cx: &App) -> String {
         let front = match &self.front {
             Some(Front::Close(id)) => format!("close {id}?"),
             Some(Front::Quit) => "quit?".into(),
-            Some(Front::Delete(id)) => format!("delete {id}?"),
+            Some(Front::Delete(id, kept)) => format!("delete {id}?{}", if *kept { " everywhere" } else { "" }),
+            Some(Front::Forget(all, _)) => format!("forget {:?}?", all.iter().map(|p| &p.title).collect::<Vec<_>>()),
+            Some(Front::Clear(name, ids)) => format!("clear {} of {name}?", ids.len()),
             Some(Front::Name(..)) => "name?".into(),
+            Some(Front::Key(adding)) => adding.state(),
+            Some(Front::Clone(cloning)) => cloning.state(),
+            Some(Front::Server(new)) => new.state(),
+            Some(Front::Plugin(new)) => new.state(),
+            Some(Front::Drop(gone)) => format!("remove {}?", gone.name()),
+            Some(Front::ClearWeb) => "forget the browser?".into(),
+            Some(Front::Cluster(_)) => "cluster?".into(),
+            Some(Front::ClusterCode(inviting)) => inviting.state(),
+            Some(Front::Servers(adding)) => adding.state(),
+            Some(Front::Plan(editing)) => editing.state(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),
@@ -1066,6 +1181,7 @@ impl Shell {
         };
         let place = match self.place.clone() {
             Place::Page => self.brain.tab.name().to_string(),
+            Place::Plans => "automations".into(),
             Place::Terminal(id) => format!("terminal {id}"),
             Place::New => format!(
                 "new, {:?} in {:?}, led by {:?}",
@@ -1097,7 +1213,9 @@ impl Shell {
         let said = self.brain.toast.as_ref().map(|(_, text, _)| text);
         let talks = self.chats.talks.iter().map(|t| {
             let word = chat::Chats::state(t).map_or("", |(_, word)| word);
-            format!("{:?} {word} {}", t.thread.title, if t.thread.settled { "settled" } else { "" })
+            let stands = [("settled", t.thread.settled), ("favourite", t.thread.favourite)];
+            let stands = stands.iter().filter(|(_, is)| *is).map(|(word, _)| *word).collect::<Vec<_>>().join(" ");
+            format!("{:?} {word} {stands}", t.thread.title)
         });
         let talks = talks.collect::<Vec<_>>().join(", ");
         let offers = self.chats.suggest.iter().flat_map(|s| &s.offers).map(|o| o.label.as_str()).collect::<Vec<_>>();
@@ -1105,8 +1223,11 @@ impl Shell {
         let jobs = self.brain.data.iter().flat_map(|d| &d.jobs).map(|j| format!("{} to {}: {}", j.state, j.to, j.text));
         let jobs = jobs.collect::<Vec<_>>();
         let (offers, drawers) = (format!("offers: {offers:?}"), format!("drawers: {}", self.chats.drawers.len()));
+        let webs = self.chats.screens.iter().filter(|(id, _)| self.chats.web_open.contains(*id));
+        let webs = webs.map(|(_, (screen, _))| screen.read(cx).state()).collect::<Vec<_>>().join("; ");
         format!(
-            "{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            "automations: {}\nbrowser: {webs}\n{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            self.plans_state(),
             self.notices.state(),
             self.unread_from(),
             self.beside.as_ref().map(|b| &b.place),
@@ -1131,6 +1252,7 @@ impl Shell {
             Place::Agent(to) => self.agent_page(&to, cx),
             Place::Page if self.is_reading() => self.reader_page(cx),
             Place::Page => self.page(window, cx),
+            Place::Plans => self.plans_page(cx),
         };
         // What comes rises a little, once for each place. The lines of a page do so one after the other, by themselves.
         let page = match &self.place {
@@ -1213,7 +1335,7 @@ impl Shell {
                 .my_3()
                 .px_3()
                 .py_2()
-                .rounded(px(8.0))
+                .rounded(theme::corner(8.0))
                 .bg(theme::raised())
                 .child(parts::mark(Mark::Bad))
                 .child(div().flex_1().min_w_0().child(words))
@@ -1237,7 +1359,7 @@ impl Shell {
             .max_w(px(520.0))
             .px_3()
             .py_2()
-            .rounded(px(10.0))
+            .rounded(theme::corner(10.0))
             .bg(theme::floating())
             .shadow(theme::shadow())
             .child(parts::mark(sign))
@@ -1283,7 +1405,10 @@ impl Render for Shell {
             .h(px(parts::HEADER))
             .flex()
             .items_center()
-            .child(div().occlude().child(corner));
+            .gap_1()
+            .child(div().occlude().child(corner))
+            // It goes along, as it has no other place without the sidebar.
+            .when(!parts::side_shown(), |top| top.child(div().occlude().child(self.bell(cx))));
         // At the bottom, where nothing else of the window ever is.
         let trouble = self.trouble(cx).or_else(|| self.command_note(cx));
         // Tests say themselves whether there is a frame.
@@ -1291,7 +1416,12 @@ impl Render for Shell {
             parts::set_own_frame(matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }));
         }
         let front = self.front_layer(window, cx);
-        let back = if front.is_empty() { 1.0 } else { BACK };
+        let back = match front.len() {
+            0 => 1.0,
+            1 => BACK,
+            // The settings step back as well then, and nobody can read two pages through each other.
+            _ => 0.0,
+        };
         div()
             .id("kinwire")
             .key_context(CONTEXT)
@@ -1304,11 +1434,12 @@ impl Render for Shell {
                 Place::Terminal(id) => this.close_session(id, window, cx),
                 _ if this.beside.is_some() => this.close_side(window, cx),
                 Place::New => this.quit(window, cx),
-                Place::Page | Place::Talk(_) | Place::Agent(_) => this.new_session(window, cx),
+                Place::Page | Place::Plans | Place::Talk(_) | Place::Agent(_) => this.new_session(window, cx),
             }))
             .on_action(cx.listener(|this, _: &Split, window, cx| this.split(window, cx)))
             .on_action(cx.listener(|this, _: &search::Search, window, cx| this.search(window, cx)))
             .on_action(cx.listener(|this, _: &Drawer, window, cx| this.toggle_drawer(window, cx)))
+            .on_action(cx.listener(|this, _: &Browser, window, cx| this.toggle_web(window, cx)))
             .on_action(cx.listener(|this, _: &Changes, _, cx| {
                 if this.open_talk().is_some() {
                     this.toggle_changes(cx);
@@ -1328,10 +1459,10 @@ impl Render for Shell {
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
-            .font_family(theme::TEXT)
+            .font_family(theme::face())
             .font_features(theme::plain_letters())
-            .text_size(px(14.0))
-            .line_height(px(20.0))
+            .text_size(theme::letters(14.0))
+            .line_height(theme::letters(20.0))
             .child(motion::follow(
                 div()
                     .relative()
@@ -1355,10 +1486,17 @@ impl Render for Shell {
                 // What is in front stands out by this, instead of by something dark between them.
                 |all, t| all.opacity(t),
             ))
+            .child(parts::hears_files())
             .children(front)
             .children(self.new_notices(cx))
             .children(self.notice())
     }
+}
+
+/// Whether there is a browser on this computer that the window can use.
+#[cfg(feature = "gui-preview")]
+pub fn has_browser() -> bool {
+    web::chrome::find().is_some()
 }
 
 fn menus() -> Vec<Menu> {
@@ -1388,6 +1526,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Search…", search::Search),
             MenuItem::action("Show or Hide Changes", Changes),
             MenuItem::action("Show or Hide Terminal", Drawer),
+            MenuItem::action("Show or Hide Browser", Browser),
             MenuItem::action("Show or Hide Sidebar", Sidebar),
             MenuItem::action("Open or Close Second Side", Split),
         ])),
@@ -1409,6 +1548,7 @@ fn init(look: Look, cx: &mut App) {
             KeyBinding::new("ctrl-shift-k", search::Search, bound),
             KeyBinding::new("ctrl-shift-j", Drawer, bound),
             KeyBinding::new("ctrl-shift-d", Changes, bound),
+            KeyBinding::new("ctrl-shift-b", Browser, bound),
             KeyBinding::new("ctrl-shift-q", Quit, bound),
             KeyBinding::new("ctrl-shift-w", CloseSession, bound),
         ]);
@@ -1419,6 +1559,7 @@ fn init(look: Look, cx: &mut App) {
         KeyBinding::new(held!("k"), search::Search, bound),
         KeyBinding::new(held!("j"), Drawer, bound),
         KeyBinding::new(held!("d"), Changes, bound),
+        KeyBinding::new(held!("b"), Browser, bound),
         KeyBinding::new(held!("\\"), Sidebar, bound),
         KeyBinding::new(held!("q"), Quit, bound),
         KeyBinding::new(held!(","), Settings, bound),
@@ -1444,6 +1585,7 @@ fn init(look: Look, cx: &mut App) {
     ]);
     search::bind_keys(cx);
     terminal::bind_keys(cx);
+    browser::bind_keys(cx);
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -1486,9 +1628,25 @@ pub async fn open(home: Home) -> Result<()> {
         remote: look.remote,
         stand_in: None,
     };
-    let chats = chat::Chats::new(engine, talk::store::Store::new(&home));
-    let window = move || show(link, chats, look, program, received, heard);
+    let (tell, told) = unbounded_channel();
+    let web = web::Web::new(home.path().join("browser"), false, tell);
+    web.set_on(look.browser);
+    let (say, used) = unbounded_channel();
+    let desk = desk::Desk::new(say);
+    desk.set_on(look.computer);
+    tokio::spawn({
+        let (web, desk, socket) = (web.clone(), desk.clone(), web::socket(home.path()));
+        async move {
+            if let Err(error) = web::serve(web, desk, socket).await {
+                tracing::warn!("agents cannot reach the browser: {error:#}");
+            }
+        }
+    });
+    let chats = chat::Chats::new(engine, talk::store::Store::new(&home), web.clone(), desk);
+    let window = move || show(link, chats, look, program, (received, heard, told, used));
     at_length(window).await;
+    web.end().await;
+    let _ = std::fs::remove_file(web::socket(home.path()));
     let mut left = std::mem::take(&mut *finishing.lock().unwrap_or_else(|e| e.into_inner()));
     let _ = tokio::time::timeout(Duration::from_secs(15), async { while left.join_next().await.is_some() {} }).await;
     Ok(())
@@ -1500,15 +1658,16 @@ async fn at_length<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::unconstrained(async { work() }).await
 }
 
+/// What comes from the background program, from the agents, from the browser, and from those who use apps.
+type Hears = (
+    UnboundedReceiver<Event>,
+    UnboundedReceiver<chat::Heard>,
+    UnboundedReceiver<(String, web::Told)>,
+    UnboundedReceiver<(String, desk::Told)>,
+);
+
 /// Shows the window until the person quits.
-fn show(
-    link: Link,
-    chats: chat::Chats,
-    look: Look,
-    program: PathBuf,
-    received: UnboundedReceiver<Event>,
-    heard: UnboundedReceiver<chat::Heard>,
-) {
+fn show(link: Link, chats: chat::Chats, look: Look, program: PathBuf, (received, heard, told, used): Hears) {
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         cx.set_app_identity("kinwire", "Kinwire");
         init(look, cx);
@@ -1527,8 +1686,11 @@ fn show(
                 let mut shell = Shell::new(Some(link), chats, look, program, cx);
                 shell.listen(received, window, cx);
                 shell.hear(heard, window, cx);
+                shell.hear_web(told, window, cx);
+                shell.hear_desk(used, window, cx);
                 window.focus(&shell.focus, cx);
                 shell.begin_here(window, cx);
+                shell.open_first(window, cx);
                 shell
             });
             let (closing, turned) = (shell.downgrade(), shell.downgrade());
@@ -1570,7 +1732,7 @@ mod tests {
     /// Every agent has its logo, except for the one that has none.
     #[test]
     fn logos_are_there_and_can_be_drawn() {
-        for provider in crate::providers::ALL.iter().filter(|p| p.id != "llamacpp") {
+        for provider in crate::providers::ALL.iter().filter(|p| !matches!(p.id, "llamacpp" | "exo")) {
             let logo = super::brand(&format!("brands/{}", provider.id)).unwrap_or_else(|| panic!("{} has no logo", provider.id));
             assert!(usvg::Tree::from_data(logo, &usvg::Options::default()).is_ok(), "{}", provider.id);
         }

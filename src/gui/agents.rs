@@ -195,7 +195,9 @@ impl Shell {
                 _ => about.to_string(),
             };
             let words = div().flex().flex_col().flex_1().min_w_0().child(login.name());
-            let words = words.child(parts::muted(about.clone()).text_size(px(12.0)).line_height(px(17.0)));
+            let words = words.child(
+                parts::muted(about.clone()).text_size(super::theme::letters(12.0)).line_height(super::theme::letters(17.0)),
+            );
             let site = provider.site;
             let get = || {
                 let button = parts::text_button(id("get"), "Get it").icon(IconName::ExternalLink);
@@ -250,10 +252,10 @@ impl Shell {
             }
             let row = parts::row(id("agent-line"), false)
                 .py_2()
-                .child(parts::agent_icon(provider.icon))
+                .child(parts::agent_icon(provider.icon).h(px(20.0)).self_start())
                 .child(words)
                 .child(parts::state(sign, word.clone()).flex_none())
-                .child(div().flex().flex_none().items_center().gap_1().children(does))
+                .child(div().flex().flex_none().items_center().gap_1().mr(px(-parts::ICON_INSET)).children(does))
                 .tipped(if there { signs_in(provider).to_string() } else { provider.site.to_string() });
             let found = format!("{} {word} {about} agent provider ai connect sign in", login.name());
             (found, row.test_support().into_any_element())

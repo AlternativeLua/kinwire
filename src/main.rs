@@ -177,7 +177,13 @@ enum Cmd {
     Join {
         #[arg(required = true)]
         code: Vec<String>,
+        /// This computer also takes work from your others while it is idle
+        #[arg(long)]
+        take_work: bool,
     },
+    /// Give several of your computers one name, and work to all of them together
+    #[command(subcommand)]
+    Cluster(ClusterCmd),
     /// Manage paired computers
     #[command(subcommand)]
     Peer(PeerCmd),
@@ -204,6 +210,12 @@ enum Cmd {
     Daemon,
     #[command(hide = true)]
     Mcp,
+    /// The browser of the window, for an agent in it.
+    #[command(hide = true)]
+    Browser { socket: std::path::PathBuf, talk: String },
+    /// The apps of this computer, for an agent in the window.
+    #[command(hide = true)]
+    Computer { socket: std::path::PathBuf, talk: String },
     #[command(hide = true)]
     Statusline,
     #[command(hide = true)]
@@ -266,6 +278,30 @@ enum TestsCmd {
     Again { run: String },
     /// Remove a run and its results
     Remove { run: String },
+}
+
+#[derive(Subcommand)]
+enum ClusterCmd {
+    /// Make a cluster, or choose its computers anew
+    Set {
+        name: String,
+        computers: Vec<String>,
+    },
+    /// Make one code that adds several of your computers to it
+    Invite {
+        name: String,
+        /// How many computers may use the code
+        #[arg(long)]
+        count: usize,
+        /// How long the code works
+        #[arg(long, default_value_t = 60)]
+        minutes: i64,
+    },
+    /// Its computers stay paired
+    Remove {
+        name: String,
+    },
+    List,
 }
 
 #[derive(Subcommand)]
@@ -404,6 +440,7 @@ fn only_looks(command: &Cmd) -> bool {
             | Cmd::Level { level: None, .. }
             | Cmd::Coauthor(CoauthorCmd::List)
             | Cmd::Room(RoomCmd::List)
+            | Cmd::Cluster(ClusterCmd::List)
             | Cmd::Peer(PeerCmd::List)
     )
 }
@@ -418,6 +455,8 @@ async fn run(command: Cmd) -> Result<()> {
             return ipc::serve(node, &home).await;
         }
         Cmd::Mcp => return mcp::serve(home).await,
+        Cmd::Computer { socket, talk } => return kinwire::operate::serve(socket, talk).await,
+        Cmd::Browser { socket, talk } => return kinwire::browse::serve(socket, talk).await,
         #[cfg(feature = "gui")]
         Cmd::App => {
             // It has no terminal when it is opened from the desktop, so only this can be asked.
@@ -479,7 +518,8 @@ async fn run(command: Cmd) -> Result<()> {
         Cmd::Connect { agent: Some(agent), remove, yes } => commands::connect(&agent, remove, yes),
         Cmd::Room(command) => commands::room(&home, command).await,
         Cmd::Invite { mine, room, minutes, long } => commands::invite(&home, mine, room, minutes, long).await,
-        Cmd::Join { code } => commands::join(&home, code.join(" ")).await,
+        Cmd::Join { code, take_work } => commands::join(&home, code.join(" "), take_work).await,
+        Cmd::Cluster(command) => commands::cluster(&home, command).await,
         Cmd::Peer(command) => commands::peer(&home, command).await,
         Cmd::Ping { computer, count } => commands::ping(&home, computer, count).await,
         Cmd::Log { limit } => commands::log(&home, limit).await,
@@ -490,6 +530,8 @@ async fn run(command: Cmd) -> Result<()> {
         }
         #[cfg(feature = "gui")]
         Cmd::App => unreachable!(),
-        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Statusline | Cmd::Hook { .. } => unreachable!(),
+        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Browser { .. } | Cmd::Computer { .. } | Cmd::Statusline | Cmd::Hook { .. } => {
+            unreachable!()
+        }
     }
 }

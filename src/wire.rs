@@ -11,7 +11,8 @@ pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 512 * 1024;
 /// What this version understands. 2 has locks, 3 has quiet mode and read receipts, 4 has test runs, 5 shows
 /// sessions to other computers of the same person, 6 what they used, and 7 tells how busy a computer is and takes work.
-pub const SPEAKS: u32 = 8;
+/// 9 has clusters, which only the window and the background program of one computer talk about.
+pub const SPEAKS: u32 = 9;
 /// The name a person is written to by, on each of their computers.
 pub const HUMAN: &str = "human";
 /// The agent that answers for a computer, if its person chose one: `contact@desk`, or only `desk`.
@@ -150,6 +151,19 @@ pub struct Machine {
     pub disk_free: u64,
     pub up_seconds: u64,
     pub cards: Vec<Card>,
+    /// A laptop has one.
+    pub battery: Option<Battery>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Battery {
+    pub percent: u8,
+    /// It gets its power from the wall.
+    pub plugged: bool,
+    pub charging: bool,
+    /// Until it is empty, or full while it charges.
+    pub minutes: Option<u32>,
 }
 
 /// A graphics card. One without memory of its own uses that of the computer.

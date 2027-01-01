@@ -10,6 +10,7 @@ use crate::ipc::{self, Request};
 use crate::jobs::{Helper, JobView};
 use crate::node::Caller;
 use crate::providers::{self, Login};
+use crate::servers::Server;
 use crate::tui::{Act, view};
 use crate::wire::{Level, new_id};
 use anyhow::Result;
@@ -19,7 +20,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         Sizable as _,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
         switch::Switch,
     },
     div,
@@ -81,6 +82,8 @@ impl Member {
 /// The dialog in which a person gives each of them roles.
 pub struct Setup {
     team: Team,
+    /// For the name of a preset, once the person wants to keep this as one.
+    keeps: Option<Entity<InputState>>,
     /// This computer with the agent of the session first, then the others.
     lines: Vec<Line>,
     /// Also those that nobody would use unasked.
@@ -175,6 +178,16 @@ fn change_role(team: &mut Team, members: &[Member], n: usize, role: Role) -> Res
     Ok(())
 }
 
+/// a, b and c.
+fn listed<S: AsRef<str>>(all: &[S]) -> String {
+    let all: Vec<&str> = all.iter().map(AsRef::as_ref).collect();
+    match all.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 fn joined(parts: &[&str], own: &str) -> String {
     let parts = PARTS.iter().map(|(_, known, _)| *known).filter(|known| parts.contains(known));
     parts.chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ")
@@ -208,10 +221,11 @@ impl Team {
         let free: Vec<&str> = self.free(members).iter().map(|m| m.name.as_str()).collect();
         let free = (!free.is_empty()).then(|| match free.len() {
             1 => format!("The lead decides what {} does", free[0]),
-            _ => format!("The lead decides what {} do", free.join(" and ")),
+            _ => format!("The lead decides what {} do", listed(&free)),
         });
         let idle = self.idle.then(|| "Idle computers join by themselves".to_string());
-        let all = std::iter::once(format!("{lead} leads{mine}")).chain(parts).chain(free).chain(idle);
+        let servers = (!self.servers.is_empty()).then(|| format!("Jobs can run on {}", listed(&self.servers)));
+        let all = std::iter::once(format!("{lead} leads{mine}")).chain(parts).chain(free).chain(idle).chain(servers);
         all.collect::<Vec<_>>().join(". ")
     }
 }
@@ -225,7 +239,7 @@ const HOW: &str = "Give one of them work with the kinwire `hand_out` tool: `agen
     user that Kinwire has to be updated on this computer.";
 
 /// What the agent that leads is told. `members` are those it can give work to, and `mine` is what it does itself.
-fn brief(team: &Team, members: &[Member], mine: Option<&str>) -> String {
+fn brief(team: &Team, members: &[Member], mine: Option<&str>, servers: &[Server]) -> String {
     let mut lines = vec![format!("{FROM}\nYou lead this work. You decide how it is split, and you put the parts together.")];
     lines.extend(mine.map(|part| format!("Your user also wants you to do this yourself: {part}.")));
     let named = |m: &Member| match &m.agent {
@@ -250,7 +264,10 @@ fn brief(team: &Team, members: &[Member], mine: Option<&str>) -> String {
             "- Other computers of your user join when they are idle, and ask you for something to do. `who` shows them.".into(),
         );
     }
-    lines.push(HOW.into());
+    lines.extend(servers.iter().map(Server::brief));
+    if !members.is_empty() {
+        lines.push(HOW.into());
+    }
     lines.join("\n")
 }
 
@@ -320,6 +337,48 @@ fn doer(job: &JobView) -> String {
 
 impl Shell {
     /// The room of what is open or begins next, where its computers can be chosen.
+    pub(super) fn member_keys(&self) -> Vec<String> {
+        self.everyone_here().into_iter().map(|m| m.key).collect()
+    }
+
+    /// Only the computers of this cluster work on it, beside the agents here.
+    fn use_cluster(&mut self, name: &str, cx: &mut Context<Self>) {
+        let all = self.brain.data.iter().flat_map(|d| &d.clusters).find(|c| c.name == name).map(|c| c.computers.clone());
+        let Some(all) = all else { return };
+        let (members, mut team) = (self.everyone_here(), self.team().clone());
+        for m in members.iter().skip(1).filter(|m| m.agent.is_none()) {
+            match all.contains(&m.key) {
+                // What it was given to do stays.
+                true if team.is_out(m) => drop(team.parts.remove(&m.key)),
+                true => {}
+                false => {
+                    team.parts.insert(m.key.clone(), OUT.into());
+                    if team.lead == m.key {
+                        team.lead.clear();
+                    }
+                }
+            }
+        }
+        self.choose_team(|now| *now = team, cx);
+        self.say(true, format!("Of your computers, those of {name} work on it"));
+        cx.notify();
+    }
+
+    fn toggle_servers(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.choose_team(
+            |team| match team.servers.iter().position(|s| s == name) {
+                Some(at) => drop(team.servers.remove(at)),
+                None => team.servers.push(name.into()),
+            },
+            cx,
+        );
+    }
+
+    /// The servers that this team may use and that are still there.
+    fn servers_of(&self, team: &Team) -> Vec<Server> {
+        self.chats.servers.iter().filter(|s| team.servers.contains(&s.name)).cloned().collect()
+    }
+
     fn team_room(&self) -> Option<String> {
         let folder = match &self.place {
             Place::New => self.chats.draft.folder.clone(),
@@ -333,21 +392,23 @@ impl Shell {
     }
 
     /// The agent of what is open or begins next.
-    fn own_login(&self) -> Login {
+    pub(super) fn own_login(&self) -> Login {
         self.open_talk().and_then(|t| providers::parse(&t.thread.login).ok()).unwrap_or_else(|| self.draft_login())
     }
 
     /// Who could work on something in this room beside that agent: others on this computer, then other computers.
     fn members(&self, own: &Login, room: &str) -> Vec<Member> {
         let Some(d) = &self.brain.data else { return Vec::new() };
-        let logins = d.has.iter().filter_map(|name| providers::parse(name).ok());
+        // One that is paid for by use takes no work from agents until the person has named it, so it is no part of a team either.
+        let lent = |l: &Login| !crate::keys::is_keyed(l) || crate::switch::spare_on(&d.settings.account_spares, &l.key());
+        let logins = d.has.iter().filter_map(|name| providers::parse(name).ok()).filter(lent);
         // Without any agent, the background program is one from before and can give nothing to them.
         let models = self.chats.logins.iter().flatten().filter(|l| !d.has.is_empty() && l.provider.is_local());
         let here = logins.chain(models.cloned()).map(|l| Member::here(l, own));
         here.chain(d.helpers.iter().map(|h| Member::of(h, room))).collect()
     }
 
-    fn device(&self) -> String {
+    pub(super) fn device(&self) -> String {
         self.brain.data.as_ref().map(|d| d.device.clone()).unwrap_or_default()
     }
 
@@ -407,14 +468,15 @@ impl Shell {
         if !lines.iter().any(|l| l.member.key == team.lead) {
             team.lead.clear();
         }
-        self.front = Some(Front::Team(Setup { team, lines, all: false }));
+        self.front = Some(Front::Team(Setup { team, keeps: None, lines, all: false }));
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    fn setup_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Front::Team(Setup { mut team, lines, .. })) = self.front.take() else { return };
-        for line in &lines {
+    /// What is chosen in the dialog, with what was written there.
+    fn team_of(setup: &Setup, cx: &mut Context<Self>) -> Team {
+        let mut team = setup.team.clone();
+        for line in &setup.lines {
             let text = if line.own { line.field.read(cx).value().trim().replace('\n', " ") } else { String::new() };
             let Some(part) = team.parts.get(&line.member.key).cloned().or(line.own.then(String::new)) else { continue };
             if part != OUT && (part != FREE || line.own) {
@@ -422,6 +484,36 @@ impl Shell {
             }
         }
         team.parts.retain(|_, part| !part.is_empty());
+        team
+    }
+
+    /// Keeps what is chosen as a preset. At first this only asks for its name.
+    fn keep_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Front::Team(setup)) = &mut self.front else { return };
+        let Some(field) = &setup.keeps else {
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the preset"));
+            cx.subscribe_in(&field, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.keep_setup(window, cx);
+                }
+            })
+            .detach();
+            field.update(cx, |field, cx| field.focus(window, cx));
+            setup.keeps = Some(field);
+            return cx.notify();
+        };
+        let (name, team) = (field.read(cx).value().to_string(), Self::team_of(setup, cx));
+        if self.keep_preset(&name, team, cx)
+            && let Some(Front::Team(setup)) = &mut self.front
+        {
+            setup.keeps = None;
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn setup_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Front::Team(setup)) = self.front.take() else { return };
+        let (team, lines) = (Self::team_of(&setup, cx), setup.lines);
         let members: Vec<Member> = lines.into_iter().map(|l| l.member).collect();
         self.use_team(team, &members, cx);
         self.focus_back(window, cx);
@@ -457,8 +549,12 @@ impl Shell {
         let (members, mut team) = (self.everyone_here(), self.team().clone());
         match change_role(&mut team, &members, n, role) {
             Ok(()) => {
+                let lead = members.iter().find(|m| m.key == team.lead).map(|m| m.name.clone());
+                let changed = team.lead != self.team().lead;
                 self.use_team(team, &members, cx);
-                if matches!(self.place, Place::Talk(_)) {
+                if let (true, Some(lead)) = (changed && role != Role::Lead, lead) {
+                    self.say(true, format!("{lead} leads this session now"));
+                } else if matches!(self.place, Place::Talk(_)) {
                     self.say(true, "Its agent hears of it with your next message".into());
                 }
             }
@@ -493,28 +589,45 @@ impl Shell {
         }
     }
 
-    /// Below where one writes: who works on it, each with its roles, and a way to add others.
-    pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Div {
+    /// Below where one writes: who works on it, each with its roles. Nothing while it works alone.
+    pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (members, team) = (self.everyone_here(), self.team().clone());
-        let (on, off): (Vec<_>, Vec<_>) = members.iter().enumerate().partition(|(n, m)| *n == 0 || !team.is_out(m));
-        let row = div().flex().flex_wrap().items_center().gap_1().pt_1().pl_2();
+        let on: Vec<usize> = (0..members.len()).filter(|n| *n == 0 || !team.is_out(&members[*n])).collect();
         // Alone, it needs no role.
         let on = if on.len() > 1 { on } else { Vec::new() };
-        let on: Vec<Div> = on
+        let on: Vec<AnyElement> = on.into_iter().map(|n| self.role_menu(&team, &members, n, false, true, cx)).collect();
+        let this = cx.weak_entity();
+        let used: Vec<_> = self
+            .servers_of(&team)
             .into_iter()
-            .map(|(n, m)| {
-                let sign = match &m.agent {
-                    Some(login) => parts::agent_icon(login.provider.icon),
-                    None => parts::lead(parts::icon(IconName::Monitor)),
-                };
-                div().flex().items_center().pl_1().child(sign).child(self.role_menu(&team, &members, n, false, true, cx))
+            .map(|s| {
+                let this = this.clone();
+                let (id, sign) = (SharedString::from(format!("uses-{}", s.name)), parts::small_sign(IconName::Server));
+                let menu = parts::sign_button(id, sign, s.name.clone(), true).dropdown_menu(move |menu, _, _| {
+                    let (this, name) = (this.clone(), s.name.clone());
+                    let item = PopupMenuItem::new("Not part of it").icon(IconName::X);
+                    menu.item(item.on_click(move |_, _, cx| drop(this.update(cx, |this, cx| this.toggle_servers(&name, cx)))))
+                });
+                menu.into_any_element()
             })
             .collect();
-        let off: Vec<(usize, Member)> = off.into_iter().map(|(n, m)| (n, m.clone())).collect();
+        let row = div().flex().flex_wrap().items_center().gap_1();
+        (!on.is_empty() || !used.is_empty()).then(|| row.children(on).children(used))
+    }
+
+    /// Ways to add others. They always stand at the same place, however many there are already.
+    pub(super) fn team_actions(&self, cx: &mut Context<Self>) -> Div {
+        let (members, team) = (self.everyone_here(), self.team().clone());
         let (this, more) = (cx.weak_entity(), members.len() > 1);
+        let off = members.into_iter().enumerate().filter(|(n, m)| *n > 0 && team.is_out(m));
+        let off: Vec<(usize, Member)> = off.collect();
+        let servers: Vec<String> =
+            self.chats.servers.iter().map(|s| s.name.clone()).filter(|n| !team.servers.contains(n)).collect();
+        let clusters = self.brain.data.iter().flat_map(|d| &d.clusters).filter(|c| !c.computers.is_empty());
+        let clusters: Vec<String> = clusters.map(|c| c.name.clone()).collect();
+        let presets = (more || !self.chats.presets.is_empty()).then(|| self.presets_button(cx));
         let old = self.is_behind();
-        let add = parts::text_button("add-agent", "Add agent")
-            .icon(IconName::Plus)
+        let add = parts::sign_button("add-agent", parts::small_sign(IconName::Plus), "Add agent", false)
             .tooltip("Another agent or computer works on it too");
         let add = add.dropdown_menu(move |mut menu, _, _| {
             if old {
@@ -531,11 +644,24 @@ impl Shell {
                 let item = PopupMenuItem::new(m.name.clone());
                 let item = match &m.agent {
                     Some(login) => item.agent(login.provider.icon),
-                    None => item.icon(IconName::Monitor),
+                    None => item.icon(IconName::Laptop),
                 };
                 menu = menu.item(item.on_click(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.set_role_here(n, Role::Auto, window, cx));
                 }));
+            }
+            if !clusters.is_empty() || !servers.is_empty() {
+                menu = menu.separator();
+            }
+            for name in &clusters {
+                let (this, to) = (this.clone(), name.clone());
+                let item = PopupMenuItem::new(format!("Cluster {name}")).icon(IconName::Boxes);
+                menu = menu.item(item.on_click(move |_, _, cx| drop(this.update(cx, |this, cx| this.use_cluster(&to, cx)))));
+            }
+            for name in &servers {
+                let (this, to) = (this.clone(), name.clone());
+                let item = PopupMenuItem::new(format!("Servers {name}")).icon(IconName::Server);
+                menu = menu.item(item.on_click(move |_, _, cx| drop(this.update(cx, |this, cx| this.toggle_servers(&to, cx)))));
             }
             let (all, set_up) = (this.clone(), this.clone());
             let menu = menu.separator();
@@ -549,7 +675,7 @@ impl Shell {
                 let _ = set_up.update(cx, |this, cx| this.open_settings_at(super::settings::AGENTS, window, cx));
             }))
         });
-        row.children(on).child(add)
+        div().flex().flex_none().items_center().gap_1().children(presets).child(add)
     }
 
     /// `own` is whether it has words of its own, and `page` whether this stands on the page of a new session.
@@ -568,9 +694,12 @@ impl Shell {
         let icon = chosen.first().map_or(IconName::WandSparkles, |(.., icon)| *icon);
         let this = cx.weak_entity();
         let id = if page { format!("on-{key}") } else { format!("role-{key}") };
-        let button = parts::text_button(SharedString::from(id), label).dropdown_caret(true);
-        // On the page its logo stands there already.
-        let button = if page { button } else { button.icon(icon) };
+        let id = SharedString::from(id);
+        let button = match (page, &members[n].agent) {
+            (true, Some(login)) => parts::sign_button(id, parts::agent_icon(login.provider.icon), label, true),
+            (true, None) => parts::sign_button(id, parts::small_sign(IconName::Laptop), label, true),
+            _ => parts::text_button(id, label).dropdown_caret(true).icon(icon),
+        };
         let button = button.accessibility_label(format!("Roles of {name}"));
         let menu = button.dropdown_menu(move |menu, _, _| {
             all.iter().enumerate().fold(menu, |menu, (at, (role, label, icon))| {
@@ -629,7 +758,7 @@ impl Shell {
     pub(super) fn setup_dialog(&self, setup: &Setup, cx: &mut Context<Self>) -> Div {
         let head = |icon: AnyElement, name: String, about: String| {
             let words = div().flex().flex_col().flex_1().min_w_0().child(name);
-            let words = words.child(parts::muted(about).text_size(px(12.0)).line_height(px(17.0)));
+            let words = words.child(parts::muted(about).text_size(theme::letters(12.0)).line_height(theme::letters(17.0)));
             div().flex().items_center().gap_2().py(px(6.0)).child(icon).child(words)
         };
         let sign = |icon: IconName| parts::lead(parts::icon(icon)).into_any_element();
@@ -650,18 +779,13 @@ impl Shell {
             };
             let icon = match &m.agent {
                 Some(login) => parts::agent_icon(login.provider.icon).into_any_element(),
-                None => sign(IconName::Monitor),
+                None => sign(IconName::Laptop),
             };
             let field = Input::new(&line.field).id(SharedString::from(format!("part-{}", m.key)));
             let field = div().pl(px(24.0)).pb_2().child(field.aria_label(format!("What {} does", m.name)).small());
-            let top = head(icon, m.name.clone(), about).children(self.agent_menu(setup, m, cx)).child(self.role_menu(
-                &setup.team,
-                &members,
-                n,
-                line.own,
-                false,
-                cx,
-            ));
+            let top = head(icon, m.name.clone(), about)
+                .children(self.agent_menu(setup, m, cx))
+                .child(super::settings::at_end(self.role_menu(&setup.team, &members, n, line.own, false, cx)));
             div().flex().flex_col().child(top).when(line.own, |row| row.child(field))
         });
         let rows: Vec<Div> = rows.collect();
@@ -678,8 +802,13 @@ impl Shell {
         let done = parts::primary_button("team-done", "Use this")
             .on_click(cx.listener(|this, _, window, cx| this.setup_done(window, cx)));
         let more = (rest > 0).then(|| {
-            let button = parts::text_button("more-members", format!("{rest} more on this computer")).icon(IconName::ChevronDown);
-            div().flex().ml(px(-6.0)).child(button.on_click(cx.listener(|this, _, _, cx| {
+            let button = parts::sign_button(
+                "more-members",
+                parts::small_sign(IconName::ChevronRight),
+                format!("{rest} more on this computer"),
+                false,
+            );
+            div().flex().ml(px(-parts::INSET)).child(button.on_click(cx.listener(|this, _, _, cx| {
                 if let Some(Front::Team(setup)) = &mut this.front {
                     setup.all = true;
                 }
@@ -692,7 +821,32 @@ impl Shell {
             .children(rows)
             .children(more)
             .children(others.then_some(idle))
-            .child(div().flex().justify_end().pt_4().child(done))
+            .children(self.preset_lines(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pt_4()
+                    .ml(px(-parts::INSET))
+                    .children(setup.keeps.as_ref().map(|field| {
+                        div()
+                            .w(px(200.0))
+                            .pl(px(parts::INSET))
+                            .child(Input::new(field).id("preset-name").aria_label("Name of the preset").small())
+                    }))
+                    .child(
+                        parts::sign_button(
+                            "keep-preset",
+                            parts::small_sign(IconName::Bookmark),
+                            if setup.keeps.is_some() { "Keep" } else { "Keep as a preset…" },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.keep_setup(window, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(done),
+            )
     }
 
     /// What the agent is told beside the message, if something about the computers is new to it.
@@ -704,10 +858,11 @@ impl Shell {
         let talk = self.chats.talk(id)?;
         let room = self.room_of(&talk.thread.folder).unwrap_or_default();
         let own = providers::parse(&talk.thread.login).ok()?;
+        let servers = self.servers_of(&talk.thread.team);
         let (members, device) = (self.members(&own, &room), self.device());
         let talk = self.chats.talk_mut(id)?;
         let team = talk.thread.team.clone();
-        let others = !team.free(&members).is_empty() || team.given(&members).next().is_some() || team.idle;
+        let others = !team.free(&members).is_empty() || team.given(&members).next().is_some() || team.idle || !servers.is_empty();
         // One that was added or connected since then has to be told of as well, but not each time a computer comes and goes.
         let all = team.free(&members).into_iter().chain(team.given(&members).map(|(m, _)| m)).map(|m| m.key.clone());
         let new: Vec<String> = all.filter(|key| !talk.thread.knows.contains(key)).collect();
@@ -727,7 +882,7 @@ impl Shell {
         Some(match (team.lead.is_empty(), others) {
             (false, _) => handover(&team.lead),
             (_, false) => format!("{FROM}\nYou work on this alone from now on, so hand out nothing more."),
-            _ => brief(&team, &members, mine),
+            _ => brief(&team, &members, mine, &servers),
         })
     }
 
@@ -757,7 +912,7 @@ impl Shell {
             });
         }
         let members: Vec<Member> = others.iter().map(|h| Member::of(h, &room)).collect();
-        let text = format!("{}\n\n{}", words.text, brief(&team, &members, team.part(&team.lead)));
+        let text = format!("{}\n\n{}", words.text, brief(&team, &members, team.part(&team.lead), &[]));
         let with = team.with.get(&team.lead).cloned().unwrap_or_default();
         self.hand_work(None, (team.lead.clone(), with), text, room, window, cx);
         self.chats.draft.words = Words::default();
@@ -1085,7 +1240,7 @@ mod tests {
             helper("tower", true),
             helper("away", false),
         ];
-        let text = brief(&team, &all, Some("Build it"));
+        let text = brief(&team, &all, Some("Build it"), &[]);
         for wanted in [
             "You lead",
             "do this yourself: Build it.",

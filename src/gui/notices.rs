@@ -246,8 +246,8 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .child(div().truncate().when(!n.read, |title| title.font_medium()).child(n.title.clone()))
-            .child(parts::muted(n.body.clone()).text_size(px(12.0)).line_height(px(17.0)).truncate());
-        let time = (!card).then(|| parts::muted(view::ago(n.at)).flex_none().text_size(px(12.0)));
+            .child(parts::muted(n.body.clone()).text_size(theme::letters(12.0)).line_height(theme::letters(17.0)).truncate());
+        let time = (!card).then(|| parts::muted(view::ago(n.at)).flex_none().text_size(theme::letters(12.0)));
         let name = if card { format!("new-notice-{id}") } else { format!("notice-{id}") };
         parts::row(SharedString::from(name), false)
             .aria_label(n.title.clone())
@@ -286,7 +286,7 @@ impl Shell {
                 this.notices.open = false;
                 cx.notify();
             }));
-            let head = div().flex().flex_none().items_center().justify_between().pl_2().pb_1();
+            let head = div().flex().flex_none().items_center().justify_between().min_h(px(28.0)).pl_2().pb_1();
             let head = head.child(div().font_medium().child("Notifications")).when(some, |head| head.child(clear));
             let pane = div()
                 .id("notices")
@@ -297,13 +297,14 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .p_2()
-                .rounded(px(12.0))
+                .rounded(theme::corner(12.0))
                 .bg(theme::floating())
                 .shadow(theme::shadow())
                 .child(head)
-                .when(!some, |pane| pane.child(parts::muted("Nothing new").px_2().pb_2()))
+                .when(!some, |pane| pane.child(parts::muted("Nothing new").px_2().pb_1()))
                 .children(rows);
-            let place = div().absolute().top(px(30.0)).left(px(-(parts::SIDEBAR - 2.0 * SIDE_EDGE - 24.0)));
+            let left = if parts::side_shown() { -(parts::SIDEBAR - 2.0 * SIDE_EDGE - 24.0) } else { 0.0 };
+            let place = div().absolute().top(px(30.0)).left(px(left));
             deferred(place.child(motion::come(pane, "notices-come", 0))).with_priority(2)
         });
         div().relative().child(button).children(dot).children(list).into_any_element()
@@ -320,7 +321,7 @@ impl Shell {
             let card = div()
                 .w(px(320.0))
                 .p_1()
-                .rounded(px(12.0))
+                .rounded(theme::corner(12.0))
                 .bg(theme::floating())
                 .shadow(theme::shadow())
                 .child(self.notice_row(n, true, cx));

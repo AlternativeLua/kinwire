@@ -105,6 +105,7 @@ pub fn quietly(home: &Home, login: &Login) -> Result<(Command, Option<String>)> 
             note = Some(format!("{first}{second}"));
         }
     }
+    crate::keys::hand_over(login, &mut agent)?;
     Ok((agent, note))
 }
 

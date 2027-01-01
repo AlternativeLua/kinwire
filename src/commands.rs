@@ -1,4 +1,4 @@
-use super::{CoauthorCmd, IssuesCmd, PeerCmd, RoomCmd, TestsCmd, confirm};
+use super::{ClusterCmd, CoauthorCmd, IssuesCmd, PeerCmd, RoomCmd, TestsCmd, confirm};
 use anyhow::{Context, Result, bail, ensure};
 use kinwire::claude;
 use kinwire::connect;
@@ -354,6 +354,7 @@ fn start(home: &Home, login: &Login, args: Vec<OsString>) -> Result<()> {
         }
         Kind::Single => take_part(login)?,
     }
+    kinwire::keys::hand_over(login, &mut agent)?;
     Err(agent.args(args).exec()).with_context(|| format!("cannot start {}", provider.program))
 }
 
@@ -568,7 +569,40 @@ pub async fn invite(home: &Home, mine: bool, room: Vec<String>, minutes: i64, lo
     Ok(())
 }
 
-pub async fn join(home: &Home, code: String) -> Result<()> {
+pub async fn cluster(home: &Home, command: ClusterCmd) -> Result<()> {
+    match command {
+        ClusterCmd::Set { name, computers } => {
+            tell(home, Request::SaveCluster { name: name.clone(), computers: computers.clone() }).await?;
+            let all = if computers.is_empty() { "no computers yet".into() } else { computers.join(", ") };
+            println!("The cluster {name} has {all}.");
+        }
+        ClusterCmd::Remove { name } => {
+            tell(home, Request::RemoveCluster { name: name.clone() }).await?;
+            println!("The cluster {name} is gone. Its computers stay paired.");
+        }
+        ClusterCmd::Invite { name, count, minutes } => {
+            named(home).await?;
+            let code: ipc::Code = ipc::call(home, &Request::InviteToCluster { name: name.clone(), count, minutes }).await?;
+            println!("This code makes up to {count} computers YOURS. Each can reach every session here.");
+            println!("Run this on each of them:\n");
+            println!("kinwire join {} --take-work\n", code.short.unwrap_or(code.long));
+            println!("It works {count} times, for {minutes} minutes. Pass it on to nobody else.");
+        }
+        ClusterCmd::List => {
+            let data: kinwire::node::Overview = ipc::call(home, &Request::Overview).await?;
+            if data.clusters.is_empty() {
+                println!("There is no cluster. Make one with: kinwire cluster set <name> <computers>");
+            }
+            for c in data.clusters {
+                let all = if c.computers.is_empty() { "no computers yet".into() } else { c.computers.join(", ") };
+                println!("{}: {all}", c.name);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn join(home: &Home, code: String, take_work: bool) -> Result<()> {
     named(home).await?;
     let code = match short::parse(&code) {
         Some(short) => {
@@ -590,6 +624,12 @@ pub async fn join(home: &Home, code: String) -> Result<()> {
     }
     let paired: ipc::Joined = ipc::call(home, &Request::Join { code }).await?;
     println!("Paired with {} ({}).", paired.name, paired.person);
+    if take_work && invite.mine {
+        tell(home, Request::Configure { key: "help".into(), value: "idle".into() }).await?;
+        println!(
+            "This computer now takes work from your others while it is idle, as long as the window of Kinwire is open on it."
+        );
+    }
     for room in paired.unlinked_rooms {
         println!("Link a folder to #{room}: kinwire room add {room} <folder>");
     }

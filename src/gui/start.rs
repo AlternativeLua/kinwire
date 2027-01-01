@@ -129,12 +129,9 @@ impl Shell {
     pub(super) fn session_page(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         let Some(s) = self.sessions.iter().find(|s| s.id == id) else { return div().into_any_element() };
         let place = short(&s.launch.folder);
-        let title = div()
-            .flex()
-            .items_baseline()
-            .gap_2()
-            .child(div().flex_none().child(s.name.clone()))
-            .child(parts::muted(place).min_w_0().truncate().font_weight(gpui_kit::FontWeight::NORMAL).text_size(px(13.0)));
+        let title = div().flex().items_baseline().gap_2().child(div().flex_none().child(s.name.clone())).child(
+            parts::muted(place).min_w_0().truncate().font_weight(gpui_kit::FontWeight::NORMAL).text_size(theme::letters(13.0)),
+        );
         let close = parts::icon_button("close-session", IconName::X, "Close this session")
             .on_click(cx.listener(move |this, _, window, cx| this.close_session(id, window, cx)));
         let over = s.over.clone().map(|why| {
@@ -165,7 +162,7 @@ impl Shell {
                 // Programs choose their own greys, which count on a calm ground.
                 true => {
                     let well = div().flex().flex_col().flex_1().min_h_0().mx(px(parts::EDGE - 12.0)).mb_3().px(px(12.0));
-                    well.py_2().rounded(px(12.0)).bg(theme::well()).child(s.view.clone())
+                    well.py_2().rounded(theme::corner(12.0)).bg(theme::well()).child(s.view.clone())
                 }
                 false => div().flex_1().min_h_0().px(px(parts::EDGE)).pb_3().child(s.view.clone()),
             })

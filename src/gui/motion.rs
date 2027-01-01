@@ -2,8 +2,8 @@
 //! another never swings past it. GPUI leaves all of this out for people who want less motion.
 
 use gpui_kit::{
-    Animation, AnimationExt as _, ElementId, IntoElement, SpringAnimation, SpringConfig, Styled, Svg, TimedTransformation,
-    Transformation, assets::IconName, px, svg,
+    Animation, AnimationExt as _, Div, Easing, ElementId, Hsla, IntoElement, ParentElement as _, SpringAnimation, SpringConfig,
+    Styled, TimedTransformation, Transformation, div, px, svg,
 };
 use std::time::{Duration, Instant};
 
@@ -68,10 +68,20 @@ pub fn is_new(since: Instant) -> bool {
     since.elapsed() < Duration::from_millis(400)
 }
 
-/// Turns for as long as something goes on. The window moves it without drawing anything else again.
-pub fn turning() -> Svg {
-    let turn = TimedTransformation::rotation(Duration::from_millis(1100), Transformation::default()).with_max_fps(30.0);
-    svg().path(IconName::LoaderCircle.path()).with_timed_transformation(turn)
+pub const BEAD: &str = "icons/kinwire-bead.svg";
+pub const CORE: &str = "icons/kinwire-core.svg";
+
+/// Something goes on: two arcs go around a core that breathes. The window moves it without drawing anything else again.
+pub fn works(size: f32, color: Hsla) -> Div {
+    let turn = TimedTransformation::rotation(Duration::from_millis(1500), Transformation::default());
+    let turn = turn.with_easing(Easing::EaseInOut).with_max_fps(40.0);
+    let small = Transformation::scale(gpui_kit::size(0.55, 0.55)).with_alpha(0.35);
+    let breathe = TimedTransformation::new(Duration::from_millis(1500)).from(small).to(Transformation::default());
+    let breathe = breathe.alternate().with_easing(Easing::EaseInOut).with_max_fps(40.0);
+    let layer = |path: &'static str, moves| {
+        svg().path(path).absolute().inset_0().size(px(size)).text_color(color).with_timed_transformation(moves)
+    };
+    div().relative().flex_none().size(px(size)).child(layer(CORE, breathe)).child(layer(BEAD, turn))
 }
 
 #[cfg(test)]

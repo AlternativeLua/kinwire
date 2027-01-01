@@ -6,8 +6,8 @@ use super::parts;
 use super::theme::Tone;
 use super::{motion, theme};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Anchor, AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, anchored,
     assets::IconName,
     component::{Icon, Selectable as _, button::Button},
@@ -174,7 +174,7 @@ fn pane(state: &Entity<State>, menu: PopupMenu, cx: &mut App) -> AnyElement {
         .max_h(px(380.0))
         .overflow_y_scroll()
         .p_1()
-        .rounded(px(12.0))
+        .rounded(theme::corner(12.0))
         .bg(theme::floating())
         .shadow(theme::shadow())
         .children(lines)
@@ -211,6 +211,21 @@ fn pane(state: &Entity<State>, menu: PopupMenu, cx: &mut App) -> AnyElement {
     motion::come(pane, "menu-comes", 0).into_any_element()
 }
 
+/// Above or below a button that is its parent, and towards the left or the right of it. Where the window ends before that, it
+/// moves as far as it has to.
+pub fn beside(up: bool, left: bool, away: f32, pane: impl IntoElement) -> Div {
+    let corner = match (up, left) {
+        (true, true) => Anchor::BottomRight,
+        (true, false) => Anchor::BottomLeft,
+        (false, true) => Anchor::TopRight,
+        (false, false) => Anchor::TopLeft,
+    };
+    let place = div().absolute().size_0();
+    let place = if up { place.bottom(px(away)) } else { place.top(px(away)) };
+    let place = if left { place.right_0() } else { place.left_0() };
+    place.child(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(pane))
+}
+
 /// A button with its menu, which opens towards where there is more room.
 #[derive(gpui_kit::IntoElement)]
 pub struct DropButton {
@@ -231,10 +246,8 @@ impl RenderOnce for DropButton {
         let menu = at.map(|at| {
             let menu = (self.build)(PopupMenu::default(), window, cx);
             let size = window.viewport_size();
-            let place = div().absolute();
-            let place = if at.y > size.height * 0.5 { place.bottom(px(28.0)) } else { place.top(px(28.0)) };
-            let place = if at.x > size.width * 0.6 { place.right_0() } else { place.left_0() };
-            deferred(place.child(pane(&state, menu, cx))).with_priority(3)
+            let (up, left) = (at.y > size.height * 0.5, at.x > size.width * 0.6);
+            deferred(beside(up, left, 28.0, pane(&state, menu, cx))).with_priority(3)
         });
         div().relative().flex_none().child(button).children(menu)
     }

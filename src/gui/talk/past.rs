@@ -2,7 +2,7 @@
 //! on with them here.
 
 use super::claude::Claude;
-use super::{Item, News, Talk, Talks as _, title_of};
+use super::{Item, News, Spent, Talk, Talks as _, title_of};
 use crate::claude::{login_folder, logins};
 use serde_json::Value;
 use std::fs::File;
@@ -26,6 +26,28 @@ pub struct Past {
     pub title: String,
     pub used: i64,
     pub file: PathBuf,
+}
+
+impl Past {
+    /// What belongs to it: what was said, and beside that what its helpers did.
+    pub fn files(&self) -> Vec<PathBuf> {
+        vec![self.file.clone(), self.file.with_extension("")]
+    }
+}
+
+/// The same for a session of an account that is only known by its name.
+pub fn files_of(login: &str, session: &str) -> Vec<PathBuf> {
+    login_folder(login).map(|home| files_in(&home, session)).unwrap_or_default()
+}
+
+fn files_in(home: &Path, session: &str) -> Vec<PathBuf> {
+    // It becomes a part of a path, so it has to be nothing but a name.
+    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Vec::new();
+    }
+    let projects = std::fs::read_dir(home.join("projects")).into_iter().flatten().flatten().map(|p| p.path());
+    let found = projects.flat_map(|p| [p.join(format!("{session}.jsonl")), p.join(session)]);
+    found.filter(|path| path.exists()).collect()
 }
 
 /// What Claude Code calls the folder for a project.
@@ -137,7 +159,7 @@ pub fn read(past: &Past) -> std::io::Result<Vec<Item>> {
     // A turn is over when the next one begins, as nothing in the file says so.
     let end = |talk: &mut Talk, began: &mut Option<i64>, last: i64| {
         if let Some(began) = began.take() {
-            talk.thread.items.push(Item::End { ms: (last - began).max(0), at: last });
+            talk.thread.items.push(Item::End { ms: (last - began).max(0), at: last, spent: Spent::default() });
         }
     };
     while lines.read_until(b'\n', &mut line)? > 0 {
@@ -223,6 +245,10 @@ mod tests {
         found.sort_by(|a, b| a.session.cmp(&b.session));
         assert_eq!(found.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Fix the lobby", "Port?"]);
         assert_eq!((found[0].login.as_str(), &found[1].folder), ("work", &inside));
+
+        let home = dir.path().join(".claude");
+        assert_eq!(files_in(&home, "aaaa-1111"), [found[0].file.clone()]);
+        assert!(["", "..", "*", "a/b", "eeee"].iter().all(|name| files_in(&home, name).is_empty()));
 
         let items = read(&found[0]).unwrap();
         assert!(matches!(&items[0], Item::You { text, .. } if text.starts_with("Fix the lobby")), "{items:#?}");

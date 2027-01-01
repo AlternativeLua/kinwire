@@ -5090,7 +5090,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kinwire"
-version = "1.0.0-alpha"
+version = "1.0.0-alphaA1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5102,8 +5102,12 @@ dependencies = [
  "gpui_platform",
  "image",
  "iroh",
+ "jiff 1.1.1",
+ "memchr",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "portable-pty",
  "postcard",

@@ -1,7 +1,7 @@
 //! Grok Build, through the Agent Client Protocol that `grok agent stdio` speaks. Written from the published protocol and the
 //! documentation of Grok Build.
 
-use super::{Ask, Change, Command, Mode, Model, News, Options, Order, Reply, State, Step, Talks, Wants, Words, claude};
+use super::{Ask, Change, Command, Mode, Model, News, Options, Order, Reply, Server, State, Step, Talks, Wants, Words, claude};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,6 +27,7 @@ pub struct Grok {
     count: u64,
     /// Steps as they were told so far, as later news only has what changed.
     steps: HashMap<String, Step>,
+    servers: Vec<Server>,
 }
 
 pub fn arguments(options: &Options) -> Vec<String> {
@@ -61,7 +62,12 @@ fn difference(path: String, old: Option<&str>, new: &str) -> Change {
 impl Grok {
     pub fn new(place: PathBuf, options: Options, session: Option<String>) -> Self {
         let (waiting, steps) = (Vec::new(), HashMap::new());
-        Self { place, options, session, open: false, waiting, count: SAID, steps }
+        Self { place, options, session, open: false, waiting, count: SAID, steps, servers: Vec::new() }
+    }
+
+    /// Something it can use besides what it has: a program, and what that is started with.
+    pub fn with_servers(self, servers: Vec<Server>) -> Self {
+        Self { servers, ..self }
     }
 
     fn near(&self, path: &str) -> String {
@@ -73,7 +79,9 @@ impl Grok {
     }
 
     fn begin(&self) -> Value {
-        let mut params = json!({ "cwd": self.place, "mcpServers": [] });
+        let servers =
+            self.servers.iter().map(|(name, program, args)| json!({ "name": name, "command": program, "args": args, "env": [] }));
+        let mut params = json!({ "cwd": self.place, "mcpServers": servers.collect::<Vec<_>>() });
         match &self.session {
             Some(id) => {
                 params["sessionId"] = id.clone().into();

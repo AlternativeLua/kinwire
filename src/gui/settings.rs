@@ -44,17 +44,21 @@ struct Line {
 
 type Kind = (&'static str, IconName, Vec<Line>);
 
-const WINDOW: &str = "Window";
+pub const WINDOW: &str = "Window";
+const LOOK: &str = "Appearance";
 const COMPUTERS: &str = "Computers";
-const ENVIRONMENTS: &str = "Environments";
+const ENVIRONMENTS: &str = "Projects";
 pub const AGENTS: &str = "Agents";
+pub const ACCOUNTS: &str = "Accounts";
+pub const PLUGINS: &str = "Plugins";
+pub const CLUSTERS: &str = "Clusters";
 const NOTIFICATIONS: &str = "Notifications";
 
 /// The kind a setting belongs to. The overview in the terminal has them all below each other.
 fn kind_of(set: &Set) -> (&'static str, IconName) {
     match set {
         Set::Device | Set::Person | Set::Network => ("This computer", IconName::Laptop),
-        Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares | Set::AccountModels => ("Accounts", IconName::Gauge),
+        Set::Remote | Set::Limits | Set::AccountSwitch | Set::AccountSpares | Set::AccountModels => (ACCOUNTS, IconName::Gauge),
         Set::Room(_) | Set::AddRoom => (ENVIRONMENTS, IconName::Folder),
         Set::Help | Set::HelpAfter => (COMPUTERS, IconName::Network),
         Set::Level | Set::Locks | Set::LockMinutes | Set::LockScope => (AGENTS, IconName::Bot),
@@ -72,10 +76,17 @@ pub(super) fn setting_line(
     value: impl IntoElement,
 ) -> Stateful<Div> {
     let words = div().flex().flex_col().flex_1().min_w_0().child(label.to_string());
-    let words = words.when(!about.is_empty(), |w| w.child(parts::muted(about).text_size(px(12.0)).line_height(px(17.0))));
+    let words = words.when(!about.is_empty(), |w| {
+        w.child(parts::muted(about).text_size(theme::letters(12.0)).line_height(theme::letters(17.0)))
+    });
     // The icon stands beside the label, also where more lines are below that.
     let sign = parts::lead(parts::icon(icon)).h(px(20.0)).when(!about.is_empty(), |sign| sign.self_start());
     row.py_2().child(sign).child(words).child(div().flex_none().pl_4().child(value))
+}
+
+/// A menu at the right of a line, whose words and arrow end where everything else there does.
+pub(super) fn at_end(button: impl IntoElement) -> gpui_kit::Div {
+    div().mr(px(-parts::INSET)).child(button)
 }
 
 impl Sheet {
@@ -107,6 +118,7 @@ impl Shell {
         search.update(cx, |search, cx| search.focus(window, cx));
         self.look_at_agents(cx);
         self.look_for_logins(cx);
+        self.look_at_github(cx);
         if self.brain.usage.is_none() {
             self.act(|_| vec![Act::Usage], window, cx);
         }
@@ -124,6 +136,9 @@ impl Shell {
         if let Some(Front::Settings(sheet)) = &mut self.front {
             (sheet.kind, sheet.room) = (kind, None);
         }
+        if kind == CLUSTERS {
+            self.look_at_clusters(window, cx);
+        }
         cx.notify();
     }
 
@@ -133,33 +148,13 @@ impl Shell {
             words: format!("{label} {about}"),
             element: setting_line(parts::row(id, false), icon, label, about, value).into_any_element(),
         };
-        let (this, look) = (cx.weak_entity(), self.look);
-        let shade = Button::new("set-light").ghost().small().label(look.shade.name()).dropdown_caret(true).dropdown_menu(
-            move |menu, _, _| {
-                theme::Shade::ALL.into_iter().fold(menu, |menu, shade| {
-                    let this = this.clone();
-                    let set = move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                        let _ = this.update(cx, |this, cx| this.set_look(theme::Look { shade, ..this.look }, cx));
-                    };
-                    menu.item(PopupMenuItem::new(shade.name()).checked(shade == look.shade).on_click(set))
-                })
-            },
-        );
-        let switch =
-            |id: &'static str, label: &'static str, on: bool, set: fn(&mut theme::Look, bool), cx: &mut Context<Self>| {
-                let press = cx.listener(move |this, on: &bool, _: &mut Window, cx| {
-                    let mut look = this.look;
-                    set(&mut look, *on);
-                    this.set_look(look, cx);
-                });
-                Switch::new(id).small().checked(on).accessibility_label(label).on_click(press).into_any_element()
-            };
-        let colored = switch("set-colored", "Colours in terminals", look.colored, |l, on| l.colored = on, cx);
-        let color = switch("set-color", "Colours", look.color, |l, on| l.color = on, cx);
-        let remote = switch("set-remote", "Remote Control in chats", look.remote, |l, on| l.remote = on, cx);
-        let details = switch("set-details", "Commands and thinking", look.details, |l, on| l.details = on, cx);
+        let look = self.look;
+        let remote = self.look_switch("remote", "Remote Control in chats", look.remote, |l, on| l.remote = on, cx);
+        let browser = self.look_switch("browser", "Browser for agents", look.browser, |l, on| l.browser = on, cx);
+        let clear = super::browser::clear_button(cx);
+        let browser = div().flex().items_center().gap_2().child(clear).child(browser).into_any_element();
+        let details = self.look_switch("details", "Commands and thinking", look.details, |l, on| l.details = on, cx);
         let mut lines = vec![
-            line("look-light", IconName::SunMoon, "Look", "", shade.into_any_element()),
             line(
                 "look-details",
                 IconName::Brain,
@@ -175,25 +170,29 @@ impl Shell {
                 remote,
             ),
             line(
-                "look-color",
-                IconName::Palette,
-                "Colours",
-                "For code, errors, and the signs that say how something stands.",
-                color,
-            ),
-            line(
-                "look-colored",
-                IconName::SquareTerminal,
-                "Colours in terminals",
-                "Shows what agents draw in a terminal in their own colours. Off, it is grey.",
-                colored,
+                "look-browser",
+                IconName::Globe,
+                "Browser for agents",
+                "Agents can open and use pages in a browser beside their session. It is apart from your own, and needs Chrome, Chromium, \
+                 Edge or Brave on this computer.",
+                browser,
             ),
         ];
-        if theme::HAS_GLASS {
-            let glass = switch("set-glass", "Glass", look.glass, |l, on| l.glass = on, cx);
-            let about = "What is behind the window shows through, blurred. The Mac’s “Reduce transparency” turns it off too.";
-            lines.push(line("look-glass", IconName::Sparkles, "Glass", about, glass));
+        if super::desk::THERE {
+            let switch = self.look_switch("computer", "Computer use", look.computer, |l, on| l.computer = on, cx);
+            lines.push(line(
+                "look-computer",
+                IconName::MousePointer2,
+                "Computer use",
+                "Agents can ask to use apps on this Mac with your mouse and keyboard. You are asked for each app in each session, they see \
+                 only its windows, and they stop as soon as you touch the mouse. It counts for sessions that start from now on.",
+                switch,
+            ));
+            lines.extend(
+                self.desk_leave(cx).map(|element| Line { words: "Computer use Mac allows screen accessibility".into(), element }),
+            );
         }
+        lines.extend(self.habit_lines(cx).into_iter().map(|(words, element)| Line { words, element }));
         lines
     }
 
@@ -234,7 +233,7 @@ impl Shell {
             this.focus_front(window, cx);
             cx.notify();
         }));
-        let line = div().flex().pt_1().ml(px(-6.0)).child(add);
+        let line = div().flex().pt_1().ml(px(-parts::INSET)).child(add);
         lines.push(Line { words: "add pair another computer code".into(), element: line.into_any_element() });
         lines
     }
@@ -269,14 +268,14 @@ impl Shell {
                         }))
                     })
                 });
-                setting_line(line, icon, &label, about, button)
+                setting_line(line, icon, &label, about, at_end(button))
             }
             _ => {
                 let shown = div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .max_w(px(240.0))
+                    .max_w(px(320.0))
                     .text_color(theme::muted())
                     .child(div().min_w_0().truncate().child(value.clone()))
                     .child(small_icon(IconName::ChevronRight));
@@ -327,7 +326,7 @@ impl Shell {
     fn spare_lines(&self, spares: &str, cx: &mut Context<Self>) -> Vec<Line> {
         let mut lines = Vec::new();
         let about = view::about_setting(&Set::AccountSpares);
-        let head = parts::heading("May take over").pt_2().into_any_element();
+        let head = parts::section("May take over").into_any_element();
         lines.push(Line { words: format!("spare accounts may take over {about}"), element: head });
         if self.chats.agents.is_none() {
             let line = parts::muted("Looking for accounts…").py_2().into_any_element();
@@ -392,7 +391,14 @@ impl Shell {
     }
 
     fn kinds(&self, cx: &mut Context<Self>) -> Vec<Kind> {
-        let mut kinds: Vec<Kind> = vec![(WINDOW, IconName::LayoutDashboard, self.window_lines(cx))];
+        let mut kinds: Vec<Kind> = vec![
+            (WINDOW, IconName::LayoutDashboard, self.window_lines(cx)),
+            (
+                LOOK,
+                IconName::Palette,
+                self.appearance_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect(),
+            ),
+        ];
         let Some(data) = self.brain.data.clone() else { return kinds };
         let d = &data;
         let spares = d.settings.account_spares.clone();
@@ -402,7 +408,7 @@ impl Shell {
             let extra = match &set {
                 Set::Room(room) => self
                     .room_line(room, cx)
-                    .map(|element| Line { words: format!("{room} environment room folder"), element })
+                    .map(|element| Line { words: format!("{room} project environment room folder"), element })
                     .into_iter()
                     .collect(),
                 Set::AccountSpares => self.spare_lines(&spares, cx),
@@ -432,23 +438,36 @@ impl Shell {
             IconName::MessageCircle,
             "Agent for messages",
             about,
-            self.contact_menu(cx),
+            at_end(self.contact_menu(cx)),
         );
         let contact = Line { words: format!("Agent for messages {about} contact"), element: contact.into_any_element() };
         let mode = (d.settings.help == "asked" || d.settings.help == "idle" || !d.settings.contact.is_empty())
             .then(|| Line { words: format!("What they may do without asking {about}"), element: mode.into_any_element() });
         let lines = self.computer_lines(d, cx).into_iter().chain(Some(contact)).chain(sets).chain(mode).collect();
-        kinds.insert(2.min(kinds.len()), (COMPUTERS, IconName::Network, lines));
+        kinds.insert(3.min(kinds.len()), (COMPUTERS, IconName::Network, lines));
+        let clusters = self.cluster_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+        kinds.insert(4.min(kinds.len()), (CLUSTERS, IconName::Boxes, clusters));
         // First who can work here, and below that what counts for all of them.
         if let Some((.., rules)) = kinds.iter_mut().find(|(name, ..)| *name == AGENTS) {
             let mut lines: Vec<Line> = self.agent_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
-            let head = parts::heading("How they work together").pt_2().into_any_element();
+            let head = parts::section("How they work together").into_any_element();
             lines.push(Line { words: String::new(), element: head });
             lines.append(rules);
             *rules = lines;
         }
+        if let Some((.., lines)) = kinds.iter_mut().find(|(name, ..)| *name == ACCOUNTS) {
+            let keys = self.key_lines(cx).into_iter().map(|(words, element)| Line { words, element });
+            let head = parts::section("Plans").into_any_element();
+            // First, as the rest is long.
+            lines.splice(0..0, keys.chain([Line { words: String::new(), element: head }]));
+        }
+        let hub = self.github_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+        kinds.push(("GitHub", IconName::GitPullRequest, hub));
+        let tools = self.tool_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
+        let at = kinds.iter().position(|(name, ..)| *name == AGENTS).map_or(kinds.len(), |at| at + 1);
+        kinds.insert(at, (PLUGINS, IconName::Plug, tools));
         let tells = self.tell_lines(cx).into_iter().map(|(words, element)| Line { words, element }).collect();
-        kinds.insert(1, (NOTIFICATIONS, IconName::Bell, tells));
+        kinds.insert(2, (NOTIFICATIONS, IconName::Bell, tells));
         kinds
     }
 
@@ -467,14 +486,20 @@ impl Shell {
                         sheet.scroll.set_offset(point(px(0.0), px(0.0)));
                         sheet.search.clone().update(cx, |search, cx| search.set_value("", window, cx));
                     }
+                    if name == PLUGINS {
+                        this.look_at_tools(window, cx);
+                    }
+                    if name == CLUSTERS {
+                        this.look_at_clusters(window, cx);
+                    }
                     cx.notify();
                 });
                 parts::side_row(SharedString::from(format!("kind-{name}")), parts::icon(*icon), name, false, press).test_support()
             })
             .collect();
         let at = kinds.iter().position(|(name, ..)| *name == sheet.kind).unwrap_or_default() as f32;
-        let ground = div().absolute().left_0().right_0().h(px(30.0)).rounded(px(8.0)).bg(theme::selected());
-        let ground = motion::follow(ground, "kind-ground", at, None, |g, at| g.top(px(at * 30.0)));
+        let ground = div().absolute().left_0().right_0().h(theme::high(30.0)).rounded(theme::corner(8.0)).bg(theme::selected());
+        let ground = motion::follow(ground, "kind-ground", at, None, |g, at| g.top(theme::high(30.0) * at));
         let tabs = div().relative().flex().flex_col().when(!searches, |tabs| tabs.child(ground)).children(tabs);
 
         let fits = |line: &Line| {
@@ -497,7 +522,7 @@ impl Shell {
             };
             if !lines.is_empty() {
                 let first = shown.is_empty();
-                let head = parts::heading(name).text_size(px(15.0)).when(!first, |head| head.mt_4());
+                let head = parts::heading(name).text_size(theme::letters(15.0)).when(!first, |head| head.mt_4());
                 let id = SharedString::from(format!("lines-{name}-{searches}"));
                 shown.push(motion::come(div().flex().flex_none().flex_col().child(head).children(lines), id, 0));
             }
@@ -510,7 +535,7 @@ impl Shell {
             .h(px(32.0))
             .pl_2()
             .mb_2()
-            .rounded(px(8.0))
+            .rounded(theme::corner(8.0))
             .bg(theme::raised())
             .child(small_icon(IconName::Search))
             .child(Input::new(&sheet.search).id("search-settings").aria_label("Search settings").small().appearance(false));
@@ -524,11 +549,14 @@ impl Shell {
             .flex()
             .w((size.width - px(64.0)).min(px(880.0)))
             .h((size.height - px(64.0)).min(px(620.0)))
-            .rounded(px(14.0))
+            .rounded(theme::corner(14.0))
             .bg(theme::pane())
             .shadow(theme::shadow())
             .overflow_hidden()
-            .child(div().flex().flex_none().flex_col().w(px(208.0)).p_3().child(field).child(tabs))
+            .child(div().flex().flex_none().flex_col().w(px(208.0)).p_3().child(field).child(
+                // With large text there are more of them than fit.
+                div().id("settings-kinds").flex_1().min_h_0().overflow_y_scroll().child(tabs),
+            ))
             .child(
                 div()
                     .id("settings-list")
@@ -545,7 +573,7 @@ impl Shell {
                     .when(nothing, |list| list.child(parts::empty(IconName::Search, "No setting is called that", None)))
                     .children(shown),
             )
-            .child(div().absolute().top(px(12.0)).right(px(12.0)).child(close))
+            .child(div().absolute().top(px(17.0)).right(px(24.0 - parts::ICON_INSET)).child(close))
             .test_support()
             .into_any_element()
     }

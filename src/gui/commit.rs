@@ -41,7 +41,7 @@ impl Committing {
 }
 
 /// Reviews are asked for on a branch of its own.
-fn is_main(branch: &str) -> bool {
+pub fn is_main(branch: &str) -> bool {
     matches!(branch, "main" | "master" | "trunk" | "")
 }
 
@@ -70,7 +70,8 @@ impl Shell {
     }
 
     pub(super) fn toggle_changes(&mut self, cx: &mut Context<Self>) {
-        self.chats.changes = !self.chats.changes;
+        // Where the browser stands, they are out of sight and come back in its place.
+        self.chats.changes = self.hide_web() || !self.chats.changes;
         if self.chats.changes {
             self.look_at_changes(cx);
         }
@@ -149,7 +150,7 @@ impl Shell {
                     Ok(done) => {
                         this.front = None;
                         if let Some(link) = &done.link {
-                            cx.open_url(link);
+                            parts::open_page(link, cx);
                         }
                         this.say(true, done.words);
                     }
@@ -226,7 +227,7 @@ impl Shell {
                     1 => "1 file".to_string(),
                     all => format!("{chosen} of {all} files"),
                 })
-                .text_size(px(12.0))
+                .text_size(theme::letters(12.0))
                 .pt_4()
                 .pb_1(),
             )
@@ -252,6 +253,11 @@ impl Shell {
         let Place::Talk(id) = self.place.clone() else { return };
         if !self.chats.drawers.remove(&id) {
             self.chats.drawers.insert(id.clone());
+            // It would open unseen behind what takes the place of the conversation in a narrow window.
+            if self.wide(window).0 < super::chat_view::ROOM {
+                self.chats.web_open.remove(&id);
+                self.chats.changes = false;
+            }
             self.open_shell(&id, window, cx);
         } else {
             self.focus_back(window, cx);

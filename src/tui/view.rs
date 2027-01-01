@@ -204,7 +204,7 @@ pub fn locks_name(mode: &str) -> &'static str {
 pub fn coauthor_name(mode: &str) -> &'static str {
     match mode {
         "helped" => "People who helped",
-        "everyone" => "Everyone in the room",
+        "everyone" => "Everyone in the project",
         _ => "Off",
     }
 }
@@ -459,9 +459,9 @@ fn header(app: &App, look: Look<'_>, frame: &mut Frame, area: Rect) {
     let (only, all) = (app.only(), app.every_room().len());
     let room = match &only[..] {
         [room] => format!("#{room}"),
-        [] if all > 1 => "All rooms".into(),
+        [] if all > 1 => "All projects".into(),
         [] => String::new(),
-        some => format!("{} of {all} rooms", some.len()),
+        some => format!("{} of {all} projects", some.len()),
     };
     let who = format!("{} · {}", d.device, d.person);
     let gap = if room.is_empty() { "" } else { "    " };
@@ -531,7 +531,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         row if app.tab == Tab::Usage => {
             let mut hints: Vec<_> = row.map(|_| ("enter", "Open")).into_iter().collect();
             hints.extend((app.limits == Ok(false)).then_some(("l", "Show plan limits")));
-            hints.extend((app.every_room().len() > 1).then_some(("f", "Rooms")));
+            hints.extend((app.every_room().len() > 1).then_some(("f", "Projects")));
             hints.extend([("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]);
             hints
         }
@@ -540,7 +540,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             let open = if row == Some(&Row::Here) { "Settings" } else { "Open" };
             let mut hints = vec![("enter", open), ("m", "Write")];
             hints.extend(matches!(row, Some(Row::Agent(address)) if app.readable(address)).then_some(("v", "Read session")));
-            hints.extend((app.every_room().len() > 1).then_some(("f", "Rooms")));
+            hints.extend((app.every_room().len() > 1).then_some(("f", "Projects")));
             hints.extend([("a", "Add computer"), ("tab", "Next page"), ("?", "Keys"), ("esc", "Quit")]);
             hints
         }
@@ -847,7 +847,7 @@ fn issues(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect
     let at = (width * 3 / 5).max(number + 12);
     let mut items: Vec<Item> = Vec::new();
     if rooms.is_empty() {
-        frame.render_widget(quiet("This room has no folder here, so its issues are not known"), area);
+        frame.render_widget(quiet("This project has no folder here, so its issues are not known"), area);
         return;
     }
     for room in &rooms {
@@ -1132,7 +1132,7 @@ fn usage(app: &App, d: &Overview, look: Look<'_>, frame: &mut Frame, area: Rect)
         }
         items.push(Item {
             row: None,
-            left: cells(context_at.saturating_sub(17), vec![(INDENT, quiet("Session")), (room_at, quiet("Room"))]),
+            left: cells(context_at.saturating_sub(17), vec![(INDENT, quiet("Session")), (room_at, quiet("Project"))]),
             right: Some(numbers("Context".into(), "New".into(), "Cached".into(), "Written".into(), QUIET)),
         });
         for (address, s) in sessions {
@@ -1210,9 +1210,9 @@ pub(crate) fn setting(app: &App, d: &Overview, set: &Set, width: usize) -> Optio
                 own.push_str(", own lock settings");
             }
             let path = middle(&path, width.saturating_sub(VALUE + own.width() + 2));
-            (first.then_some("Rooms"), format!("#{name}"), format!("{path}{own}"), false)
+            (first.then_some("Projects"), format!("#{name}"), format!("{path}{own}"), false)
         }
-        Set::AddRoom => (d.rooms.is_empty().then_some("Rooms"), "Link a project folder".into(), String::new(), false),
+        Set::AddRoom => (d.rooms.is_empty().then_some("Projects"), "Link a project folder".into(), String::new(), false),
         Set::Help => (Some("Agents"), "Work from my computers".into(), help_name(&s.help).into(), true),
         Set::HelpAfter => (None, "Idle after".into(), span(s.help_after), true),
         Set::Level => (None, "New sessions start as".into(), s.level.name().into(), true),
@@ -1265,8 +1265,8 @@ pub(crate) fn about_setting(set: &Set) -> &'static str {
         Set::AccountModels => {
             "When a model has reached its own limit, the next of these is used. Empty means fable, then opus, sonnet and haiku."
         }
-        Set::Room(_) => "Sessions opened in this folder are in the room, with everyone who shares it.",
-        Set::AddRoom => "A room is one project folder that you can share with other people.",
+        Set::Room(_) => "Sessions opened in this folder belong to the project, with everyone who shares it.",
+        Set::AddRoom => "A project is a folder that you can share with other people.",
         Set::Help => {
             "Agents on your other computers can begin sessions here, in folders that are linked. It needs Kinwire’s window open here."
         }
@@ -1415,7 +1415,7 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
                 ("d", "Delete a message"),
                 ("a", "Add a computer"),
                 ("n", "Start a test run, on the page Tests"),
-                ("f", "Choose which rooms are shown"),
+                ("f", "Choose which projects are shown"),
                 ("v", "Read the whole session of an agent"),
                 ("esc", "Go back, or quit"),
                 ("q", "Quit"),
@@ -1490,8 +1490,8 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
         }
         Layer::Rooms { items, at, peer } => {
             let mut lines = text(match peer {
-                Some(_) => "Tick the rooms their agents can reach.",
-                None => "Which rooms may they reach? They see nothing else on this computer.",
+                Some(_) => "Tick the projects their agents can reach.",
+                None => "Which projects may they reach? They see nothing else on this computer.",
             });
             lines.push(blank());
             lines.extend(items.iter().enumerate().map(|(n, (name, on))| Said {
@@ -1503,7 +1503,7 @@ fn content(layer: &Layer, app: &App, look: Look<'_>, width: usize, cursor: &mut 
                 lines
                     .push(Said { hit: Some(Hit::Item(items.len())), ..option("Link another folder", *at == items.len(), false) });
             }
-            (peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}")), lines, 0)
+            (peer.as_ref().map_or("Share projects".into(), |p| format!("Projects shared with {p}")), lines, 0)
         }
         Layer::Spares { items, at } => {
             let mut lines = text("Tick the accounts that may take the work. Leave them all on to use every other account here.");

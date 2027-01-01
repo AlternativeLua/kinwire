@@ -25,10 +25,14 @@ fn begin(text: &str, whole: bool) -> (String, usize) {
 
 pub(super) fn piece(n: usize, p: &Piece, whole: bool) -> AnyElement {
     let text = p.text.replace('\t', "    ");
-    let code = |text: String| div().font_family(theme::MONO).text_size(px(12.5)).min_w_0().child(text);
+    let code = |text: String| {
+        div().font_family(theme::mono()).text_size(theme::letters(12.5)).min_w_0().child(parts::text(("piece", n), text))
+    };
     let line = div().w_full().max_w(px(parts::READING)).py_2();
     match p.who.as_str() {
-        "you" => line.child(div().rounded(px(10.0)).bg(theme::raised()).px_4().py_3().child(text)).into_any_element(),
+        "you" => line
+            .child(div().rounded(theme::corner(10.0)).bg(theme::raised()).px_4().py_3().child(parts::text(("piece", n), text)))
+            .into_any_element(),
         "tool" => {
             let (text, more) = begin(&text, whole);
             line.flex()

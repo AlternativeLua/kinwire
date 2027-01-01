@@ -15,6 +15,11 @@ fn go(window: &mut Preview, steps: &[&str]) {
     }
 }
 
+/// So that the environments are in sight right below the computers.
+fn hide_total(window: &mut Preview) {
+    go(window, &["press:cmd-,", "type:total usage", "click:set-total", "press:cmd-,"]);
+}
+
 const PAGES: [&str; 2] = ["Overview", "Usage"];
 
 fn everything_is_grey() {
@@ -24,9 +29,11 @@ fn everything_is_grey() {
             go(&mut window, &[&format!("click:page-{page}")]);
             assert_eq!(window.colour().unwrap(), 0, "{page}, light {light}");
         }
+        go(&mut window, &["click:page-Overview", "click:graphs"]);
+        assert_eq!(window.colour().unwrap(), 0, "graphs, light {light}");
         go(&mut window, &["click:page-Overview", "click:agent-api@studio"]);
         assert_eq!(window.colour().unwrap(), 0, "a dialog, light {light}");
-        for kind in ["Window", "Computers", "Agents"] {
+        for kind in ["Window", "Appearance", "Computers", "Clusters", "Agents"] {
             go(&mut window, &["press:escape", "press:cmd-,", &format!("click:kind-{kind}")]);
             assert_eq!(window.colour().unwrap(), 0, "settings, {kind}, light {light}");
         }
@@ -68,7 +75,7 @@ fn a_terminal_keeps_its_colours_only_when_asked() {
     // Code and signs have some as well, until the person wants none.
     go(&mut window, &["click:t-done"]);
     assert!(window.colour().unwrap() > 30);
-    go(&mut window, &["press:cmd-,", "click:set-color", "press:escape"]);
+    go(&mut window, &["press:cmd-,", "click:kind-Appearance", "click:set-color", "press:escape"]);
     assert_eq!(window.colour().unwrap(), 0);
 }
 
@@ -102,6 +109,28 @@ fn writing_answers_what_it_asks() {
     go(&mut window, &["type:make a plan", "press:enter", "wait:Go on with this plan?", "type:Smaller", "press:enter"]);
     go(&mut window, &["wait:leave the file as it is"]);
     has(&mut window, "You { text: \"Smaller\"");
+}
+
+fn a_question_stays_in_sight_in_a_small_window() {
+    let mut window = Preview::new(820.0, 520.0, false, false, false).unwrap();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:changes", "click:allow"]);
+    go(&mut window, &["wait:14 passed", "type:Once more"]);
+    // The terminal comes in front of what was there, as one writes into it at once.
+    go(&mut window, &["press:cmd-j", "wait:drawers: 1", "click:close-drawer"]);
+}
+
+fn what_comes_from_the_settings_goes_back_to_them() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Clusters", "click:remove-servers-lab", "click:no"]);
+    go(&mut window, &["click:remove-servers-lab", "click:drop-it"]);
+    assert!(window.step("click:remove-servers-lab").is_err());
+    go(&mut window, &["click:kind-Plugins", "click:new-server", "press:escape", "click:new-server"]);
+}
+
+fn a_session_begins_only_with_a_project() {
+    let mut window = Preview::new(1180.0, 760.0, false, false, true).unwrap();
+    go(&mut window, &["press:cmd-n", "type:Hello", "press:enter"]);
+    has(&mut window, "Choose a project first");
 }
 
 fn messages_wait_while_it_works_and_come_back_when_it_is_stopped() {
@@ -155,6 +184,151 @@ fn a_choice_counts_for_the_next_message() {
     go(&mut window, &["type:Again", "press:enter", "wait:Needs you"]);
 }
 
+fn the_context_is_shown_and_its_size_chosen() {
+    let mut window = window();
+    // For a session that is yet to begin, and what is not chosen stays as it is.
+    go(&mut window, &["press:cmd-n", "click:model", "hover:window", "click:window-500"]);
+    go(&mut window, &["type:Hide the lag", "press:enter", "wait:Needs you"]);
+    has(&mut window, "window: Some(500000)");
+    go(&mut window, &["click:allow", "wait:14 passed", "wait:runs: false", "click:context"]);
+    let shown = |window: &mut Preview, id: &str| window.step(&format!("hover:{id}")).is_ok();
+    assert!(shown(&mut window, "mind-pane") && shown(&mut window, "mind-5"));
+    go(&mut window, &["press:escape"]);
+    assert!(!shown(&mut window, "mind-pane"));
+    // The press that opened it closes it as well, and another menu takes its place.
+    go(&mut window, &["click:context", "click:context"]);
+    assert!(!shown(&mut window, "mind-pane"));
+    go(&mut window, &["click:context", "click:summarise", "wait:/compact"]);
+    assert!(!shown(&mut window, "mind-pane"));
+}
+
+fn graphs_of_computers_are_there_only_when_asked() {
+    let mut window = window();
+    let shown = |window: &mut Preview, id: &str| window.step(&format!("hover:{id}")).is_ok();
+    assert!(!shown(&mut window, "graph-card-studio-0") && shown(&mut window, "busy-studio"));
+    go(&mut window, &["click:graphs"]);
+    for id in ["graph-card-studio-0", "graph-card-studio-1", "graph-card-studio-2", "graph-card-desk-0", "disk-studio"] {
+        assert!(shown(&mut window, id), "{id}");
+    }
+    assert!(!shown(&mut window, "busy-studio"));
+    // The view of one computer has them as well, and turns them off for both.
+    go(&mut window, &["click:this-computer", "click:dialog-graphs"]);
+    assert!(!shown(&mut window, "graph-dialog-studio-0"));
+    go(&mut window, &["click:dialog-graphs", "hover:graph-dialog-studio-0", "click:dialog-graphs", "press:escape"]);
+    assert!(!shown(&mut window, "graph-card-studio-0") && shown(&mut window, "busy-studio"));
+}
+
+fn roles_and_computers_are_kept_as_a_preset() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:presets", "click:Make or change presets…"]);
+    go(&mut window, &["click:role-desk", "click:Test", "press:escape"]);
+    go(&mut window, &["click:keep-preset", "press:enter"]);
+    has(&mut window, "Give it a name first");
+    go(&mut window, &["type:Release", "press:enter"]);
+    has(&mut window, "The preset “Release” is kept");
+    // Left without using it, nothing is chosen for the session.
+    go(&mut window, &["press:escape"]);
+    has_not(&mut window, "Test what is done");
+    go(&mut window, &["click:presets", "click:Release"]);
+    has(&mut window, "\"desk\": \"Test what is done\"");
+    // For a session that runs as well, and it can go again.
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    go(&mut window, &["click:presets", "click:Release"]);
+    has(&mut window, "hears of it with your next message");
+    go(&mut window, &["click:presets", "click:Make or change presets…", "click:drop-preset-Release"]);
+    has(&mut window, "is gone");
+    assert!(window.step("hover:preset-Release").is_err());
+}
+
+fn clusters_are_made_and_servers_added_to_a_session() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Clusters", "click:new-cluster", "type:Not a name!", "click:save-cluster"]);
+    has(&mut window, "The name can use");
+    go(&mut window, &["press:cmd-a", "type:rack", "click:in-cluster-desk", "click:save-cluster"]);
+    has(&mut window, "settings: Clusters");
+    go(&mut window, &["wait:rack is kept", "click:invite-to-home", "click:make-code"]);
+    go(&mut window, &["wait:kinwire join k7f2-9qxm-4wtr --take-work", "press:escape"]);
+    has(&mut window, "settings: Clusters");
+    // What would reach a shell is refused.
+    go(&mut window, &["click:new-servers", "click:slurm", "click:servers-name", "type:big"]);
+    go(&mut window, &["click:servers-place", "type:-oProxyCommand=x", "click:add-servers"]);
+    has(&mut window, "Write the computer as in ssh");
+    go(&mut window, &["click:servers-place", "press:cmd-a", "type:ann@big", "click:add-servers"]);
+    has(&mut window, "settings: Clusters");
+    go(&mut window, &["press:escape", "press:cmd-n", "click:add-agent", "click:Servers big"]);
+    has(&mut window, "servers: [\"big\"]");
+    go(&mut window, &["type:Hide the lag", "press:enter", "wait:Jobs can run on big"]);
+}
+
+fn the_window_looks_as_the_person_wants_it() {
+    let mut window = Preview::new(1180.0, 760.0, false, true, false).unwrap();
+    go(&mut window, &["press:cmd-,", "click:kind-Appearance"]);
+    let before = window.colour().unwrap();
+    go(&mut window, &["click:set-accent", "click:Teal", "click:set-black"]);
+    assert!(window.colour().unwrap() > before);
+    // The later ones are further down, and the search finds them.
+    for (words, menu, one) in [
+        ("size of text", "letters", "Largest"),
+        ("size of code", "code-letters", "Small"),
+        ("corners", "corners", "Sharp"),
+        ("lines of lists", "lines", "Far apart"),
+        ("width of", "column", "As wide as the window"),
+        ("movement", "motion", "None"),
+        ("font", "face", "That of the system"),
+    ] {
+        go(&mut window, &["click:search-settings", "press:cmd-a", &format!("type:{words}")]);
+        go(&mut window, &[&format!("click:set-{menu}"), &format!("click:{one}")]);
+    }
+    for (words, switch) in [("enter sends", "enter"), ("tokens in", "tokens"), ("automations in", "side-plans")] {
+        go(&mut window, &["click:search-settings", "press:cmd-a", &format!("type:{words}"), &format!("click:set-{switch}")]);
+    }
+    go(&mut window, &["press:cmd-,"]);
+    assert!(window.step("hover:automations").is_err());
+    // Enter is a new line now, and with Cmd it sends.
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "type:please"]);
+    has(&mut window, "new, \"Hide the lag\\nplease\"");
+    go(&mut window, &["press:cmd-enter", "wait:Needs you", "click:allow", "wait:14 passed", "wait:runs: false"]);
+    assert!(window.step("hover:used-up").is_err());
+    // Every page can be drawn like this, and everything goes back.
+    go(&mut window, &["click:page-Overview", "click:graphs", "click:page-Usage", "press:cmd-,", "type:usual look"]);
+    go(&mut window, &["click:plain-look", "click:kind-Window", "click:set-enter", "click:set-side-plans", "press:escape"]);
+    go(&mut window, &["hover:automations", "press:cmd-n", "type:Again", "press:enter", "wait:talk \"Again\""]);
+}
+
+fn an_app_is_used_only_with_leave_and_until_it_is_taken_back() {
+    let mut window = window();
+    let ask = r#"computer:use_app {"app":"Notes","why":"To write the plan"}"#;
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    // Off until the person turns it on.
+    go(&mut window, &[ask, "press:cmd-n"]);
+    has_not(&mut window, "Let it use Notes?");
+    go(&mut window, &["press:cmd-,", "click:search-settings", "type:computer use"]);
+    if window.step("hover:set-computer").is_err() {
+        // There is no way to do it on this system yet, and nothing offers it.
+        return;
+    }
+    go(&mut window, &["click:set-computer", "press:cmd-,", "type:Write it down", "press:enter", "wait:Needs you"]);
+    go(&mut window, &["click:allow", "wait:14 passed", "wait:runs: false", ask, "wait:Let it use Notes?"]);
+    assert!(window.step("hover:uses-computer").is_err());
+    go(&mut window, &["click:allow", "wait:asks: []", "hover:uses-computer", "click:stop-computer"]);
+    assert!(window.step("hover:uses-computer").is_err());
+    go(&mut window, &[ask, "wait:Let it use Notes?", "click:decline", "wait:asks: []"]);
+    assert!(window.step("hover:uses-computer").is_err());
+}
+
+fn everything_used_is_on_the_overview_until_it_is_turned_off() {
+    let mut window = window();
+    let shown = |window: &mut Preview, id: &str| window.step(&format!("hover:{id}")).is_ok();
+    for what in ["tokens", "cost", "time", "model", "lines", "commits", "pulls"] {
+        assert!(shown(&mut window, &format!("total-{what}")), "{what}");
+    }
+    // The newest and the oldest day, and one that is pressed twice.
+    go(&mut window, &["hover:day-0", "hover:day-360", "click:day-9", "click:day-9"]);
+    go(&mut window, &["click:total-span", "click:All time", "click:total-money", "click:total-money"]);
+    hide_total(&mut window);
+    assert!(!shown(&mut window, "total-tokens"));
+}
+
 fn a_terminal_runs_ends_and_starts_again() {
     let mut window = window();
     go(&mut window, &["click:t-tree", "click:talk-more", "click:Go on in a terminal"]);
@@ -195,6 +369,7 @@ fn quitting_asks_while_an_agent_works() {
 
 fn messages_are_read_and_answered() {
     let mut window = window();
+    hide_total(&mut window);
     has(&mut window, "unread: [\"net@arch\"]");
     // They are in a place like any session, and looking at them is reading them.
     go(&mut window, &["click:side-net@arch"]);
@@ -249,7 +424,7 @@ fn settings_change_where_they_stand() {
     // What deletes something asks first.
     has(&mut window, "Older ones are deleted from this computer now");
     // Solid instead of glass, and back.
-    go(&mut window, &["press:escape", "click:kind-Window"]);
+    go(&mut window, &["press:escape", "click:kind-Appearance"]);
     if cfg!(target_os = "macos") {
         for _ in 0..2 {
             go(&mut window, &["click:set-glass"]);
@@ -269,6 +444,8 @@ fn everything_can_be_done_with_the_keyboard() {
     let mut window = window();
     // Down to the first agent, open it, and choose the second thing there.
     go(&mut window, &["press:down", "press:enter"]);
+    has(&mut window, "front: computer studio");
+    go(&mut window, &["press:escape", "press:down", "press:enter"]);
     has(&mut window, "front: computer arch");
     go(&mut window, &["press:escape", "press:down", "press:down", "press:enter"]);
     has(&mut window, "Agent { address: \"api@studio\"");
@@ -559,15 +736,15 @@ fn other_agents_are_connected_and_work_here() {
 
 fn an_environment_has_a_page_of_settings() {
     let mut window = window();
-    go(&mut window, &["press:cmd-,", "click:kind-Environments", "click:room-game"]);
-    has(&mut window, "front: settings: Environments #game");
+    go(&mut window, &["press:cmd-,", "click:kind-Projects", "click:room-game"]);
+    has(&mut window, "front: settings: Projects #game");
     go(&mut window, &["click:room-set-1", "click:Off"]);
     has(&mut window, "File locks in #game: off");
     go(&mut window, &["click:reach-arch"]);
     has(&mut window, "arch no longer reaches #game");
     // Hushed, its sessions say nothing any more.
     go(&mut window, &["click:room-tells", "press:escape"]);
-    has(&mut window, "front: settings: Environments, None");
+    has(&mut window, "front: settings: Projects, None");
     go(
         &mut window,
         &["press:escape", "press:cmd-n", "type:Hide the lag", "press:enter", "press:cmd-1", "wait:\"Hide the lag\" Needs you"],
@@ -631,6 +808,7 @@ fn lines_come_one_after_the_other_and_stay() {
 
 fn an_issue_begins_a_session() {
     let mut window = window();
+    hide_total(&mut window);
     go(&mut window, &["click:page-Overview"]);
     let ids = window.ids().unwrap();
     let start = ids.iter().find(|id| id.starts_with("start-")).and_then(|id| id.split(' ').next()).expect("no free issue");
@@ -653,9 +831,9 @@ fn two_sessions_are_open_side_by_side() {
     has(&mut window, "place: talk \"Rewrite the quickstart guide\"");
     has(&mut window, "beside: Some(Talk(");
     // What is written goes to the side it is written in, and the other one goes on by itself.
-    go(&mut window, &["type:On the right", "at:480,690"]);
+    go(&mut window, &["type:On the right", "at:480,590"]);
     has(&mut window, "place: talk \"Hide the lag\"");
-    go(&mut window, &["click:allow", "wait:14 passed", "type:On the left", "at:940,690"]);
+    go(&mut window, &["click:allow", "wait:14 passed", "type:On the left", "at:940,590"]);
     has(&mut window, "place: talk \"Rewrite the quickstart guide\"");
     go(&mut window, &["press:cmd-w"]);
     has(&mut window, "beside: None");
@@ -681,8 +859,234 @@ fn environments_fold_and_stay_folded() {
     has(&mut window, "place: new");
 }
 
+fn text_is_marked_and_copied() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    let mut copies = |steps: &[&str], words: &[&str]| {
+        go(&mut window, steps);
+        go(&mut window, &["press:cmd-c"]);
+        let copied = window.copied();
+        words.iter().for_each(|w| assert!(copied.contains(w), "{steps:?}: {w:?} is not in {copied:?}"));
+    };
+    copies(&["mark:row-you-0"], &["Hide the lag"]);
+    copies(&["mark:row-said-7"], &["guess"]);
+    // Marking an open thought does not fold it, and lines stay lines.
+    copies(&["click:thought-2", "mark:thought-2"], &["The jump comes from", "I should look"]);
+    copies(&["click:step-6", "mark:row-step-6"], &["cargo test net", "running 14 tests\ntest result: ok. 14 passed"]);
+    // What changed, in the panel beside it.
+    copies(&["click:changes", "mark:change-src/net/predict.rs"], &["fn step(&mut self) {\n", "self.place = self.guess();"]);
+}
+
+fn a_command_of_an_answer_runs_in_the_terminal() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Please sign me in", "press:enter", "wait:runs: false"]);
+    // Only what is a command can be run.
+    let runs = window.runs().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    go(&mut window, &[&format!("click:{}", runs[0]), "wait:signed in as 42"]);
+    has(&mut window, "drawers: 1");
+    // What came of it goes into the message, for the person to send.
+    go(&mut window, &["click:add-output"]);
+    go(&mut window, &["press:enter", "wait:From the terminal:"]);
+    has(&mut window, "signed in as 42\\n");
+}
+
+fn files_are_dropped_anywhere_on_the_page() {
+    let mut window = window();
+    window.write("two words.txt", "x");
+    go(&mut window, &["press:cmd-n", "holds:README.md,two words.txt", "lets-go"]);
+    has(&mut window, "place: new, \"@README.md @\\\"two words.txt\\\" \"");
+    go(&mut window, &["click:t-done", "holds:README.md", "lets-go"]);
+    go(&mut window, &["press:enter", "wait:/game/README.md\""]);
+    // A folder is where the next one works.
+    let other = tempfile::tempdir().unwrap();
+    let (place, name) = (other.path().display(), other.path().file_name().unwrap().to_string_lossy());
+    go(&mut window, &["press:cmd-n", &format!("holds:{place}"), "lets-go"]);
+    has(&mut window, "place: new");
+    let named = format!("project {name:?}");
+    assert!(window.ids().unwrap().iter().any(|id| id.starts_with(&named)), "{:?}", window.ids());
+}
+
+fn favourites_stand_above_everything() {
+    let mut window = window();
+    go(&mut window, &["click:star-t-tree"]);
+    has(&mut window, "\"Cache search results\"  favourite");
+    go(&mut window, &["click:favourites"]);
+    assert!(!window.ids().unwrap().iter().any(|id| id.starts_with("t-tree ")), "folded away");
+    go(&mut window, &["click:favourites", "click:t-tree", "click:talk-more", "click:Remove from favourites"]);
+    has_not(&mut window, "favourite");
+}
+
+fn history_is_deleted() {
+    let mut window = window();
+    // What Claude Code keeps itself.
+    go(&mut window, &["click:earlier-game", "click:forget-s-past"]);
+    has(&mut window, "front: forget [\"Why does the lobby flicker?\"]?");
+    go(&mut window, &["click:forget-it"]);
+    has(&mut window, "front: search: [] at 0");
+    // A session goes with it, unless the person wants that part to stay.
+    go(&mut window, &["press:escape", "click:t-tree", "click:talk-more", "click:Delete…"]);
+    has(&mut window, "front: delete t-tree? everywhere");
+    go(&mut window, &["click:also-kept"]);
+    has_not(&mut window, "everywhere");
+    go(&mut window, &["click:delete-it"]);
+    has_not(&mut window, "Cache search results");
+    // Everything that was settled at once.
+    go(&mut window, &["right:env-#game", "click:Delete settled sessions…"]);
+    has(&mut window, "front: clear 1 of game?");
+    go(&mut window, &["click:clear-them"]);
+    has_not(&mut window, "Upgrade to Rust");
+}
+
+fn a_key_is_asked_for_and_never_shown() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:kind-Accounts", "click:new-key"]);
+    has(&mut window, "front: key for claude");
+    go(&mut window, &["click:key-for-grok"]);
+    has(&mut window, "front: key for grok");
+    go(&mut window, &["click:key-itself", "type:xai-very-secret-0123456789", "press:enter", "wait:Nothing is kept in a preview"]);
+    has_not(&mut window, "very-secret");
+    go(&mut window, &["press:escape"]);
+    has(&mut window, "front: settings: Accounts");
+}
+
+fn a_pull_request_is_shown_and_handed_to_the_agent() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Please sign me in", "press:enter", "wait:runs: false", "click:pull"]);
+    go(&mut window, &["click:fix-checks", "press:enter", "wait:These checks of pull request #12 failed"]);
+    // What others wrote stands in the message first, and is only sent by the person.
+    go(&mut window, &["wait:runs: false", "click:fix-remarks"]);
+    has_not(&mut window, "A name would say it");
+    go(&mut window, &["press:enter", "wait:> Why is this `3`? A name would say it."]);
+    go(&mut window, &["click:own-changes", "click:pull-side", "click:close-changes"]);
+}
+
+fn a_project_comes_from_github() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "click:project", "click:From GitHub…"]);
+    has(&mut window, "front: clone into");
+    go(&mut window, &["type:site", "click:repo-ann/site", "wait:Nothing is fetched in a preview"]);
+    go(&mut window, &["press:escape", "press:cmd-,", "click:kind-GitHub", "click:clone"]);
+    has(&mut window, "front: clone into");
+}
+
+fn servers_and_plugins_are_looked_after_in_the_settings() {
+    let mut window = window();
+    go(
+        &mut window,
+        &["press:cmd-,", "click:kind-Plugins", "click:new-server", "type:docs", "click:server-token", "type:very-secret"],
+    );
+    go(&mut window, &["press:enter", "wait:Nothing is changed in a preview"]);
+    has_not(&mut window, "very-secret");
+    go(&mut window, &["press:escape", "click:remove-server-docs"]);
+    has(&mut window, "front: remove docs?");
+    // What belongs to the account on claude.ai cannot be removed here.
+    go(&mut window, &["press:escape"]);
+    let ids = window.ids().unwrap();
+    assert!(!ids.iter().any(|id| id.starts_with("remove-server-claude.ai")), "{ids:#?}");
+    // What a plugin may do is said before it is there.
+    go(&mut window, &["type:find install", "click:new-plugin", "type:style", "click:offer-formatter@official"]);
+    has(&mut window, "front: new plugin Some(\"formatter@official\")");
+    go(&mut window, &["click:install", "wait:Nothing is changed in a preview"]);
+}
+
+/// A page with a field and a button, as a small server gives it.
+fn a_site() -> u16 {
+    use std::io::{Read as _, Write as _};
+    const PAGE: &str = r#"<title>Fruit</title><style>body{margin:0;font:20px sans-serif}input,button{display:block;width:100%;height:100px}</style>
+        <input autofocus oninput="document.title = 'Typed ' + value"><button onclick="document.title = 'Pressed'">Order</button>"#;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n";
+            let _ = write!(stream, "{head}Content-Length: {}\r\n\r\n{PAGE}", PAGE.len());
+        }
+    });
+    port
+}
+
+fn a_browser_is_used_by_the_agent_and_the_person() {
+    if !kinwire::gui::has_browser() {
+        return println!("no browser here, so this is not tried");
+    }
+    let site = format!("http://localhost:{}/", a_site());
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Please sign me in", "press:enter", "wait:runs: false"]);
+    // It opens by itself once the agent uses it.
+    go(&mut window, &[&format!("agent:open {{\"url\":\"{site}\"}}"), "wait:browser: \"Fruit\" at", "wait:drawn: true"]);
+    // The person clicks and types in the same page.
+    go(&mut window, &["in:web-page,40,40", "press:x", "wait:\"Typed x\"", "in:web-page,40,150", "wait:\"Pressed\""]);
+    go(&mut window, &["press:cmd-b"]);
+    has(&mut window, "browser: \n");
+    // Hidden by the person, it stays so while the agent goes on.
+    go(&mut window, &["agent:read {}"]);
+    has(&mut window, "browser: \n");
+    go(&mut window, &["click:browser", "wait:\"Pressed\" at", "click:changes"]);
+    has(&mut window, "browser: \n");
+    // By its address, which has to be one of the web.
+    go(&mut window, &["click:browser", "click:web-address", "press:cmd-a", "type:file:///etc/hosts", "press:enter"]);
+    go(&mut window, &["wait:Only addresses with http"]);
+    go(&mut window, &["click:web-address", "press:cmd-a", &format!("type:{site}"), "press:enter", "wait:\"Fruit\" at"]);
+    // Its page goes with the session.
+    go(&mut window, &["click:talk-more", "click:Delete…", "click:delete-it"]);
+    has(&mut window, "browser: \n");
+}
+
+fn the_browser_is_turned_off_and_forgets() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:set-browser", "click:clear-web"]);
+    has(&mut window, "front: forget the browser?");
+    go(&mut window, &["click:forget-web", "wait:The browser has forgotten everything"]);
+}
+
+fn automations_begin_sessions_by_themselves() {
+    let mut window = window();
+    go(&mut window, &["click:automations", "click:first-plan", "click:plan-save"]);
+    has(&mut window, "Say what the agent should do");
+    go(&mut window, &["click:plan-name", "type:Look around", "click:plan-text", "type:Please sign me in"]);
+    go(
+        &mut window,
+        &["click:plan-kind", "click:Again and again", "click:plan-every", "click:Every 30 minutes", "click:plan-save"],
+    );
+    has(&mut window, "place: automations\nfront: None");
+    has(&mut window, "\"Look around\" on: true, Every { minutes: 30 }, runs: 0");
+    // Not before its time, and then once.
+    go(&mut window, &["later:29"]);
+    has(&mut window, "runs: 0");
+    go(&mut window, &["later:1", "wait:\"Look around\" Done"]);
+    has(&mut window, "runs: 1");
+    go(&mut window, &["later:300", "wait:runs: 2"]);
+    // The run before it is out of the way then.
+    has(&mut window, "\"Look around\" Done settled");
+    let plan = window.ids().unwrap().into_iter().find_map(|id| Some(id.split(' ').next()?.strip_prefix("plan-on-")?.to_string()));
+    let plan = plan.expect("its switch is there");
+    go(&mut window, &[&format!("click:plan-on-{plan}"), "later:600"]);
+    has(&mut window, "on: false, Every { minutes: 30 }, runs: 2");
+    // Its last run is one press away, and it can be changed and deleted.
+    // The notice of the last run can still lie over the page.
+    go(&mut window, &["click:automations", &format!("click:plan-last-{plan}"), "wait:place: talk \"Look around\""]);
+    has(&mut window, "This run of “Look around” began by itself");
+    go(&mut window, &["press:cmd-k", "type:automations", "press:enter", &format!("click:plan-{plan}")]);
+    go(
+        &mut window,
+        &["click:plan-kind", "click:On days at a time", "click:plan-time", "press:cmd-a", "type:25:00", "press:enter"],
+    );
+    has(&mut window, "Write the time as 09:00");
+    go(&mut window, &["click:plan-time", "press:cmd-a", "type:7:15", "press:enter"]);
+    has(&mut window, "At { hour: 7, minute: 15, days: 31 }");
+    go(&mut window, &[&format!("click:plan-{plan}"), "click:plan-delete"]);
+    has(&mut window, "automations: ");
+    go(&mut window, &["click:drop-it"]);
+    has(&mut window, "automations: \n");
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
+        ("a_question_stays_in_sight_in_a_small_window", a_question_stays_in_sight_in_a_small_window),
+        ("what_comes_from_the_settings_goes_back_to_them", what_comes_from_the_settings_goes_back_to_them),
+        ("a_session_begins_only_with_a_project", a_session_begins_only_with_a_project),
         ("everything_is_grey", everything_is_grey),
         ("a_terminal_keeps_its_colours_only_when_asked", a_terminal_keeps_its_colours_only_when_asked),
         ("a_session_works_asks_and_shows_what_it_changed", a_session_works_asks_and_shows_what_it_changed),
@@ -695,6 +1099,13 @@ fn main() {
         ("what_goes_wrong_is_said_where_it_happened", what_goes_wrong_is_said_where_it_happened),
         ("sessions_are_settled_renamed_and_deleted", sessions_are_settled_renamed_and_deleted),
         ("a_choice_counts_for_the_next_message", a_choice_counts_for_the_next_message),
+        ("the_context_is_shown_and_its_size_chosen", the_context_is_shown_and_its_size_chosen),
+        ("graphs_of_computers_are_there_only_when_asked", graphs_of_computers_are_there_only_when_asked),
+        ("roles_and_computers_are_kept_as_a_preset", roles_and_computers_are_kept_as_a_preset),
+        ("clusters_are_made_and_servers_added_to_a_session", clusters_are_made_and_servers_added_to_a_session),
+        ("everything_used_is_on_the_overview_until_it_is_turned_off", everything_used_is_on_the_overview_until_it_is_turned_off),
+        ("the_window_looks_as_the_person_wants_it", the_window_looks_as_the_person_wants_it),
+        ("an_app_is_used_only_with_leave_and_until_it_is_taken_back", an_app_is_used_only_with_leave_and_until_it_is_taken_back),
         ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),
         ("what_was_begun_is_not_lost", what_was_begun_is_not_lost),
         ("quitting_asks_while_an_agent_works", quitting_asks_while_an_agent_works),
@@ -730,6 +1141,18 @@ fn main() {
         ("environments_fold_and_stay_folded", environments_fold_and_stay_folded),
         ("lines_come_one_after_the_other_and_stay", lines_come_one_after_the_other_and_stay),
         ("an_issue_begins_a_session", an_issue_begins_a_session),
+        ("text_is_marked_and_copied", text_is_marked_and_copied),
+        ("a_command_of_an_answer_runs_in_the_terminal", a_command_of_an_answer_runs_in_the_terminal),
+        ("files_are_dropped_anywhere_on_the_page", files_are_dropped_anywhere_on_the_page),
+        ("favourites_stand_above_everything", favourites_stand_above_everything),
+        ("history_is_deleted", history_is_deleted),
+        ("a_key_is_asked_for_and_never_shown", a_key_is_asked_for_and_never_shown),
+        ("a_pull_request_is_shown_and_handed_to_the_agent", a_pull_request_is_shown_and_handed_to_the_agent),
+        ("a_project_comes_from_github", a_project_comes_from_github),
+        ("a_browser_is_used_by_the_agent_and_the_person", a_browser_is_used_by_the_agent_and_the_person),
+        ("the_browser_is_turned_off_and_forgets", the_browser_is_turned_off_and_forgets),
+        ("automations_begin_sessions_by_themselves", automations_begin_sessions_by_themselves),
+        ("servers_and_plugins_are_looked_after_in_the_settings", servers_and_plugins_are_looked_after_in_the_settings),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let mut failed = 0;

@@ -161,8 +161,8 @@ struct HandOutInput {
     /// of the other computer does it.
     #[serde(default)]
     agent: String,
-    /// The name of one of your user's other computers, as `who` lists them, or `any` for the first one that is idle. Leave it out for an
-    /// agent on this computer.
+    /// The name of one of your user's other computers, as `who` lists them, a cluster of them, or `any` for the first one that is idle.
+    /// Leave it out for an agent on this computer.
     #[serde(default, alias = "computer")]
     to: String,
     /// Only for the agent that answers for this computer: the project here that it is about, by the name of its room.
@@ -452,6 +452,10 @@ impl Server {
                 let has = if h.has.len() > 1 { format!("; its agents: {}", h.has.join(", ")) } else { String::new() };
                 write!(out, "\n- {}{specs} {now}{has}", h.name)?;
             }
+        }
+        for c in who.clusters.iter().filter(|c| who.me.room.is_some() && !c.computers.is_empty()) {
+            let all = c.computers.join(", ");
+            write!(out, "\nCluster `{}` of your user ({all}): `hand_out` to it goes to the one with the least to do", c.name)?;
         }
         if who.has.len() > 1 {
             write!(out, "\nAgents on this computer that take tasks with `hand_out`: {}", who.has.join(", "))?;

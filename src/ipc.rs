@@ -141,6 +141,18 @@ pub enum Request {
     Join {
         code: String,
     },
+    SaveCluster {
+        name: String,
+        computers: Vec<String>,
+    },
+    RemoveCluster {
+        name: String,
+    },
+    InviteToCluster {
+        name: String,
+        count: usize,
+        minutes: i64,
+    },
     /// The long code behind a short one.
     OpenCode {
         code: String,
@@ -305,6 +317,12 @@ async fn run(node: &Node, request: Request, stop: &Notify) -> Result<Value> {
         Request::Configure { key, value } => json(node.configure(&key, &value)?),
         Request::Invite { mine, rooms, minutes } => {
             let invite = node.invite(mine, rooms, minutes).await?;
+            json(Code { short: node.shorten(&invite).await?, long: invite.encode()? })
+        }
+        Request::SaveCluster { name, computers } => json(node.save_cluster(&name, &computers)?),
+        Request::RemoveCluster { name } => json(node.remove_cluster(&name)?),
+        Request::InviteToCluster { name, count, minutes } => {
+            let invite = node.invite_to_cluster(&name, count, minutes).await?;
             json(Code { short: node.shorten(&invite).await?, long: invite.encode()? })
         }
         Request::OpenCode { code } => json(node.open_code(&code).await?.encode()?),
@@ -513,8 +531,17 @@ mod tests {
         assert!(!is_newer("0.10.0", "0.10.0") && !is_newer("0.9.0", "0.10.0") && !is_newer("x", "0.1.0"));
         assert!(is_newer("0.10.0", "what"));
         // In the order in which they are made.
-        let all =
-            ["0.10.0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta", "1.0.0", "1.0.1-alpha"];
+        let all = [
+            "0.10.0",
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.10",
+            "1.0.0-alphaA1",
+            "1.0.0-beta",
+            "1.0.0",
+            "1.0.1-alpha",
+        ];
         for (n, version) in all.iter().enumerate() {
             for (m, than) in all.iter().enumerate() {
                 assert_eq!(is_newer(version, than), n > m, "{version} and {than}");

@@ -24,14 +24,18 @@ pub fn is_slug(text: &str) -> bool {
     !text.is_empty() && slug(text) == text
 }
 
+/// Characters that a person would not see.
+static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{fe00}-\x{fe0f}\x{e0100}-\x{e01ef}\x{115f}\x{1160}\x{3164}\x{ffa0}[\p{Cc}--[\n\t]]]")
+        .unwrap()
+});
+
+pub fn has_hidden(text: &str) -> bool {
+    HIDDEN.is_match(text)
+}
+
 /// Removes characters a person would not see, and disarms tags that Claude Code itself uses for framing.
 pub fn clean(text: &str) -> String {
-    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"[\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{fe00}-\x{fe0f}\x{e0100}-\x{e01ef}\x{115f}\x{1160}\x{3164}\x{ffa0}[\p{Cc}--[\n\t]]]",
-        )
-        .unwrap()
-    });
     static TAGS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"<([\s/\p{M}]*(?:(?i:cross-session-|system-|agent-message|teammate-message|task-notification|local-command|persisted-|user-prompt|bash-|ide_|tool_|function_|command-|untrusted|antml)|(?:user|system|human|assistant|channel|function|invoke|parameter|hook)(?:[\s>/_:-]|$)))",

@@ -1,5 +1,6 @@
 //! What computers are made of, and how busy they are right now.
 
+use super::graphs::{KEPT, Sample};
 use super::parts;
 use super::theme::{self, Tone};
 use super::{Front, Place, Shell};
@@ -9,8 +10,9 @@ use crate::tui::{Row, Tab};
 use crate::wire::Machine;
 use anyhow::Result;
 use gpui_kit::{
-    Context, Div, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName, component::Icon, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::parts::Tipped as _;
@@ -19,7 +21,7 @@ use super::parts::Tipped as _;
 const PAST: usize = 40;
 const HIGH: f32 = 16.0;
 
-fn tone(part: f32) -> Tone {
+pub(super) fn tone(part: f32) -> Tone {
     match part {
         p if p >= 0.9 => Tone::Bad,
         p if p >= 0.7 => Tone::Waits,
@@ -28,7 +30,7 @@ fn tone(part: f32) -> Tone {
 }
 
 /// How much of something is used: its name, a bar, and the number.
-fn meter(id: SharedString, name: &'static str, part: f32, value: String, about: String) -> gpui_kit::Stateful<Div> {
+fn meter(id: SharedString, name: &'static str, part: f32, value: String, about: String) -> AnyElement {
     let part = part.clamp(0.0, 1.0);
     let bar = div().flex_none().w(px(56.0)).h(px(4.0)).rounded_full().bg(theme::line());
     let bar = bar.child(div().h_full().rounded_full().w(px(56.0 * part.max(0.02))).bg(theme::sign(tone(part))));
@@ -37,10 +39,12 @@ fn meter(id: SharedString, name: &'static str, part: f32, value: String, about: 
         .flex()
         .items_center()
         .gap_2()
-        .child(parts::muted(name).text_size(px(12.0)))
+        .child(parts::muted(name).text_size(theme::letters(12.0)))
         .child(bar)
-        .child(parts::figures(parts::muted(value).text_size(px(12.0))))
+        .child(parts::figures(parts::muted(value).text_size(theme::letters(12.0))))
         .tipped(about)
+        .test_support()
+        .into_any_element()
 }
 
 fn part(used: u64, all: u64) -> f32 {
@@ -60,7 +64,12 @@ impl Shell {
     /// Asks often while the person looks at them, and else only now and then.
     pub(super) fn measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let looks = self.shows(&Place::Page) && self.brain.tab == Tab::Overview || matches!(self.front, Some(Front::Computer(_)));
-        let every = if looks { 4 } else { 120 };
+        let every = match looks {
+            true => 4,
+            // A graph has something to show when one comes back to it.
+            false if self.look.graphs => 30,
+            false => 120,
+        };
         if !self.beat.is_multiple_of(every) || self.measuring {
             return;
         }
@@ -75,11 +84,15 @@ impl Shell {
     }
 
     pub(super) fn measured(&mut self, found: Vec<(String, Machine)>, cx: &mut Context<Self>) {
+        self.measured_at(crate::wire::now(), found, cx);
+    }
+
+    pub(super) fn measured_at(&mut self, at: i64, found: Vec<(String, Machine)>, cx: &mut Context<Self>) {
         for (name, m) in &found {
             let past = self.busy.entry(name.clone()).or_default();
             let card = m.cards.iter().map(|c| c.busy).fold(0.0, f32::max);
-            past.push_back([m.busy / 100.0, part(m.memory_used, m.memory), card / 100.0]);
-            if past.len() > PAST {
+            past.push_back(Sample { at, parts: [m.busy / 100.0, part(m.memory_used, m.memory), card / 100.0] });
+            while past.front().is_some_and(|first| at - first.at > KEPT && past.len() > PAST) {
                 past.pop_front();
             }
         }
@@ -91,11 +104,29 @@ impl Shell {
         self.machines.iter().find(|(n, _)| n == name).map(|(_, m)| m)
     }
 
+    /// How full the battery of a laptop is, and whether it is on charge.
+    pub(super) fn battery_sign(&self, name: &str) -> Option<AnyElement> {
+        let b = self.machine(name)?.battery?;
+        let (icon, low) = match (b.plugged, b.percent) {
+            (true, _) if b.charging => (IconName::BatteryCharging, None),
+            (true, _) => (IconName::BatteryPlus, None),
+            (_, 0..=10) => (IconName::BatteryWarning, Some(Tone::Bad)),
+            (_, 11..=25) => (IconName::BatteryLow, Some(Tone::Waits)),
+            (_, 26..=70) => (IconName::BatteryMedium, None),
+            _ => (IconName::BatteryFull, None),
+        };
+        let color = low.map_or(theme::muted(), theme::sign);
+        let sign = Icon::new(icon).size(px(16.0)).text_color(color);
+        let words = parts::figures(parts::muted(format!("{}%", b.percent)).text_size(theme::letters(12.0)));
+        let line = div().flex().flex_none().items_center().gap_1().child(sign).child(words);
+        Some(parts::told(SharedString::from(format!("battery-{name}")), line, b.words()).test_support().into_any_element())
+    }
+
     /// How busy one part of it was lately, as small bars.
     fn past_bars(&self, name: &str, which: usize, high: f32) -> Option<Div> {
         let past = self.busy.get(name).filter(|p| p.len() > 1)?;
-        let bars = past.iter().map(|all| {
-            let part = all[which].clamp(0.0, 1.0);
+        let bars = past.iter().skip(past.len().saturating_sub(PAST)).map(|look| {
+            let part = look.parts[which].clamp(0.0, 1.0);
             div().flex_none().w(px(2.0)).h(px((part * high).max(1.0))).rounded(px(1.0)).bg(theme::sign(tone(part)))
         });
         Some(div().flex().flex_none().items_end().gap(px(1.0)).h(px(high)).children(bars))
@@ -125,10 +156,10 @@ impl Shell {
     }
 
     /// The line below a computer: what it is, and how much of it is used.
-    pub(super) fn machine_line(&self, name: &str) -> Option<Div> {
+    pub(super) fn machine_line(&self, name: &str, cx: &mut Context<Self>) -> Option<Div> {
         let place = div().flex().flex_col().gap_1().pl(px(24.0)).pb_2();
         let Some(m) = self.machine(name) else {
-            return self.not_measured(name).map(|why| place.child(parts::muted(why).text_size(px(12.0))));
+            return self.not_measured(name).map(|why| place.child(parts::muted(why).text_size(theme::letters(12.0))));
         };
         let id = |what: &str| SharedString::from(format!("{what}-{name}"));
         let disk = m.disk.saturating_sub(m.disk_free);
@@ -139,6 +170,20 @@ impl Shell {
             };
             meter(id(&format!("card-{n}")), "Graphics", c.busy / 100.0, format!("{:.0}%", c.busy), about)
         });
+        let disk = meter(
+            id("disk"),
+            "Disk",
+            part(disk, m.disk),
+            format!("{} free", size(m.disk_free, false)),
+            format!("{} of {} used", size(disk, false), size(m.disk, false)),
+        );
+        let specs = [m.specs(), m.system.clone(), format!("on for {}", lasted(m.up_seconds))];
+        let specs = specs.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        let place = place.child(parts::muted(specs).text_size(theme::letters(12.0)));
+        if self.look.graphs {
+            let graphs = self.graphs("card", name, m, cx);
+            return Some(place.child(graphs.py_1()).child(div().flex().child(disk)));
+        }
         let meters = div()
             .flex()
             .flex_wrap()
@@ -160,17 +205,9 @@ impl Shell {
                 format!("{} of {}", size(m.memory_used, true), size(m.memory, true)),
                 "What programs use of it right now".into(),
             ))
-            .child(meter(
-                id("disk"),
-                "Disk",
-                part(disk, m.disk),
-                format!("{} free", size(m.disk_free, false)),
-                format!("{} of {} used", size(disk, false), size(m.disk, false)),
-            ))
+            .child(disk)
             .children(self.past_bars(name, 0, HIGH));
-        let specs = [m.specs(), m.system.clone(), format!("on for {}", lasted(m.up_seconds))];
-        let specs = specs.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
-        Some(place.child(parts::muted(specs).text_size(px(12.0))).child(meters))
+        Some(place.child(meters))
     }
 
     /// Everything about one computer, for its dialog: what it is, how much is used and was lately, and what runs on it.
@@ -184,7 +221,7 @@ impl Shell {
         let used = |label: &'static str, part: f32, value: String, which: Option<usize>| {
             let bar = div().flex_1().h(px(6.0)).rounded_full().bg(theme::line()).overflow_hidden();
             let filled = div().h_full().rounded_full().w(gpui_kit::relative(part.clamp(0.01, 1.0))).bg(theme::sign(tone(part)));
-            let past = which.and_then(|w| self.past_bars(name, w, 20.0));
+            let past = which.filter(|_| !self.look.graphs).and_then(|w| self.past_bars(name, w, 20.0));
             div()
                 .flex()
                 .items_center()
@@ -193,7 +230,9 @@ impl Shell {
                 .child(parts::muted(label).flex_none().w(px(100.0)))
                 .child(bar.child(filled))
                 .child(parts::figures(div().flex_none().w(px(132.0)).child(value)))
-                .child(div().flex().flex_none().justify_end().w(px(PAST as f32 * 3.0)).children(past))
+                .when(!self.look.graphs, |line| {
+                    line.child(div().flex().flex_none().justify_end().w(px(PAST as f32 * 3.0)).children(past))
+                })
         };
         let peer = d.peers.iter().find(|p| p.name == name);
         let state = peer.map(|p| {
@@ -226,7 +265,11 @@ impl Shell {
                     .child(fact("Disk", size(m.disk, false)))
                     .child(fact("System", m.system.clone()))
                     .child(fact("On for", lasted(m.up_seconds)))
-                    .child(parts::heading("In use").pt_2())
+                    .children(m.battery.map(|b| fact("Battery", format!("{}%. {}", b.percent, b.words()))))
+                    .child(
+                        parts::section("In use").items_center().justify_between().child(self.graphs_button("dialog-graphs", cx)),
+                    )
+                    .children(self.look.graphs.then(|| self.graphs("dialog", name, m, cx).pt_1().pb_3()))
                     .child(used("Processor", m.busy / 100.0, format!("{:.0}%", m.busy), Some(0)));
                 for c in &m.cards {
                     body = body.child(used("Graphics", c.busy / 100.0, format!("{:.0}%", c.busy), Some(2)));
@@ -264,7 +307,7 @@ impl Shell {
             })
             .collect();
         if !agents.is_empty() {
-            body = body.child(parts::heading("Sessions").pt_2()).children(agents);
+            body = body.child(parts::section("Sessions")).children(agents);
         }
         let more = (!here).then(|| {
             let to = name.to_string();
@@ -291,7 +334,8 @@ impl Shell {
         let words = self.machine(name).map(|m| {
             let free = m.memory.saturating_sub(m.memory_used);
             let cards = m.cards.iter().map(|c| format!("graphics {:.0}%, ", c.busy)).collect::<String>();
-            format!("{}\nProcessor {:.0}%, {cards}{} of memory free", m.specs(), m.busy, size(free, true))
+            let battery = m.battery.map(|b| format!("\nBattery {}%. {}", b.percent, b.words())).unwrap_or_default();
+            format!("{}\nProcessor {:.0}%, {cards}{} of memory free{battery}", m.specs(), m.busy, size(free, true))
         });
         words.or_else(|| self.not_measured(name)).map(|w| format!("\n{w}")).unwrap_or_default()
     }

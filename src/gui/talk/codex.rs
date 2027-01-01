@@ -1,6 +1,6 @@
 //! Codex, through `codex app-server`. Written from its published schema.
 
-use super::{Ask, Change, Mode, Model, News, Options, Order, Reply, State, Step, Talks, Wants, Words};
+use super::{Ask, Change, Mode, Model, News, Options, Order, Reply, Spent, State, Step, Talks, Wants, Words};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -18,6 +18,8 @@ pub struct Codex {
     began: u64,
     /// Nothing is wanted but to know the models.
     only_asks: bool,
+    /// What it should know of where it runs.
+    hint: String,
 }
 
 const HELLO: u64 = 1;
@@ -36,7 +38,12 @@ impl Codex {
             count: 10,
             began: 0,
             only_asks: false,
+            hint: String::new(),
         }
+    }
+
+    pub fn told(self, hint: String) -> Self {
+        Self { hint, ..self }
     }
 
     pub fn only_asks() -> Self {
@@ -117,6 +124,12 @@ impl Codex {
                 let mut params = json!({ "cwd": self.place, "approvalPolicy": when, "sandbox": reach });
                 if !self.options.model.is_empty() {
                     params["model"] = self.options.model.clone().into();
+                }
+                if let Some(window) = self.options.window {
+                    params["config"] = json!({ "model_context_window": window });
+                }
+                if !self.hint.is_empty() {
+                    params["developerInstructions"] = self.hint.clone().into();
                 }
                 let method = match &self.thread {
                     Some(id) => {
@@ -211,7 +224,12 @@ impl Talks for Codex {
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
                 let size = usage["modelContextWindow"].as_u64();
-                usage["last"]["totalTokens"].as_u64().map(|used| News::Context { used, size }).into_iter().collect()
+                let context = usage["last"]["totalTokens"].as_u64().map(|used| News::Context { used, size });
+                let count = |key: &str| usage["total"][key].as_u64().unwrap_or_default();
+                let cached = count("cachedInputTokens");
+                let input = count("inputTokens").saturating_sub(cached);
+                let spent = Spent { input, cached, output: count("outputTokens"), dollars: 0.0 };
+                context.into_iter().chain((!spent.is_nothing()).then_some(News::Spent(spent))).collect()
             }
             "serverRequest/resolved" => vec![News::Gone(params["requestId"].clone())],
             "turn/completed" => {
@@ -268,6 +286,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_chosen_size_counts_for_new_and_older_conversations() {
+        for session in [None, Some("t-1".to_string())] {
+            for window in [None, Some(200_000)] {
+                let mut codex = Codex::new("/work".into(), Options { window, ..Options::default() }, session.clone());
+                let (_, back) = codex.heard(&json!({ "id": HELLO, "result": {} }));
+                let begin = back.iter().find(|b| b["id"] == THREAD).unwrap();
+                assert_eq!(begin["params"]["config"]["model_context_window"].as_u64(), window);
+            }
+        }
+    }
+
+    #[test]
     fn a_conversation_begins_and_what_was_said_early_waits() {
         let asks = Options { mode: Mode::Supervised, ..Options::default() };
         let mut codex = Codex::new("/work".into(), asks, None);
@@ -278,8 +308,11 @@ mod tests {
         let (news, back) = codex.heard(&json!({ "id": THREAD, "result": { "thread": { "id": "t-1" } } }));
         assert_eq!(news, [News::Session("t-1".into())]);
         assert_eq!((&back[0]["method"], &back[0]["params"]["input"][0]["text"]), (&json!("turn/start"), &json!("Hello")));
-        let mut again = Codex::new("/work".into(), Options::default(), Some("t-1".into()));
+        assert!(back[0]["params"]["developerInstructions"].is_null());
+        let mut again = Codex::new("/work".into(), Options::default(), Some("t-1".into())).told("Be kind".into());
         assert_eq!(again.heard(&json!({ "id": HELLO, "result": {} })).1[2]["method"], "thread/resume");
+        let mut new = Codex::new("/work".into(), Options::default(), None).told("Be kind".into());
+        assert_eq!(new.heard(&json!({ "id": HELLO, "result": {} })).1[2]["params"]["developerInstructions"], "Be kind");
     }
 
     #[test]
