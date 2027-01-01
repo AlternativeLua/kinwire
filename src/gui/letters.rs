@@ -147,7 +147,7 @@ impl Shell {
                 (Mark::of_state(&a.agent.status.state), waits.or(doing).unwrap_or(word))
             }
             (_, Some(p)) => super::overview::computer_state(p),
-            _ if address.starts_with('#') => (Mark::None, "Everyone in this room gets it".into()),
+            _ if address.starts_with('#') => (Mark::None, "Everyone in this project gets it".into()),
             _ => (Mark::Empty, "Not open any more, so a message waits for it".into()),
         };
         let title = div()

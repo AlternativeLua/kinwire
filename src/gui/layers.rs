@@ -378,8 +378,8 @@ impl Shell {
             }
             Layer::Rooms { items, at, peer } => {
                 let text = match peer {
-                    Some(_) => "Tick the rooms their agents can reach.",
-                    None => "Which rooms may they reach? They see nothing else on this computer.",
+                    Some(_) => "Tick the projects their agents can reach.",
+                    None => "Which projects may they reach? They see nothing else on this computer.",
                 };
                 let rows = items.iter().enumerate().map(|(n, (name, on))| {
                     let press = cx.listener(move |this, _, window: &mut Window, cx| {
@@ -403,7 +403,7 @@ impl Shell {
                 };
                 let foot = div().flex().justify_between().pt_6();
                 let foot = foot.child(if peer.is_none() { more.into_any_element() } else { div().into_any_element() }).child(go);
-                let title = peer.as_ref().map_or("Share rooms".into(), |p| format!("Rooms shared with {p}"));
+                let title = peer.as_ref().map_or("Share projects".into(), |p| format!("Projects shared with {p}"));
                 let list = div().flex().flex_col().pt_3().children(rows).into_any_element();
                 Card { title, body: vec![quiet(text.into()), list, foot.into_any_element()], wide: 480.0 }
             }
@@ -582,6 +582,6 @@ mod tests {
     fn ticks_are_read_from_their_labels() {
         assert_eq!(ticked("[x] #game"), Some((true, "#game")));
         assert_eq!(ticked("[ ] #game"), Some((false, "#game")));
-        assert_eq!(ticked("All rooms"), None);
+        assert_eq!(ticked("All projects"), None);
     }
 }

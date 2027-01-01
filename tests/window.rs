@@ -736,15 +736,15 @@ fn other_agents_are_connected_and_work_here() {
 
 fn an_environment_has_a_page_of_settings() {
     let mut window = window();
-    go(&mut window, &["press:cmd-,", "click:kind-Environments", "click:room-game"]);
-    has(&mut window, "front: settings: Environments #game");
+    go(&mut window, &["press:cmd-,", "click:kind-Projects", "click:room-game"]);
+    has(&mut window, "front: settings: Projects #game");
     go(&mut window, &["click:room-set-1", "click:Off"]);
     has(&mut window, "File locks in #game: off");
     go(&mut window, &["click:reach-arch"]);
     has(&mut window, "arch no longer reaches #game");
     // Hushed, its sessions say nothing any more.
     go(&mut window, &["click:room-tells", "press:escape"]);
-    has(&mut window, "front: settings: Environments, None");
+    has(&mut window, "front: settings: Projects, None");
     go(
         &mut window,
         &["press:escape", "press:cmd-n", "type:Hide the lag", "press:enter", "press:cmd-1", "wait:\"Hide the lag\" Needs you"],

@@ -82,7 +82,7 @@ impl Shell {
         let Some((_, folder)) = d.rooms.iter().find(|(name, _)| name == room) else {
             return vec![parts::muted("This folder is not linked any more").into_any_element()];
         };
-        let back = parts::icon_button("rooms-back", IconName::ChevronLeft, "All environments");
+        let back = parts::icon_button("rooms-back", IconName::ChevronLeft, "All projects");
         let back = back.on_click(cx.listener(|this, _, window, cx| {
             if let Some(Front::Settings(sheet)) = &mut this.front {
                 sheet.show_room(None);
@@ -216,7 +216,7 @@ impl Shell {
         let unlink = unlink.on_click(cx.listener(move |this, _, window, cx| {
             let layer = Layer::Menu {
                 title: format!("Unlink #{gone}?"),
-                text: "Sessions in this folder are then in no room, and other people can no longer reach them. The files stay."
+                text: "Sessions in this folder then belong to no project, and other people can no longer reach them. The files stay."
                     .into(),
                 items: vec![("Keep it".into(), Choice::Close), ("Unlink".into(), Choice::Do(Act::RemoveRoom(gone.clone())))],
                 at: 0,
@@ -281,7 +281,7 @@ impl Shell {
                 let link: Does = Box::new(|this, window, cx| {
                     this.open_row(crate::tui::Row::Set(crate::tui::Set::AddRoom), window, cx);
                 });
-                menu.separator().item(item("Link it to a room…", IconName::FolderPlus, link))
+                menu.separator().item(item("Link it as a project…", IconName::FolderPlus, link))
             }
             _ => menu,
         }

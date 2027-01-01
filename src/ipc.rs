@@ -531,8 +531,17 @@ mod tests {
         assert!(!is_newer("0.10.0", "0.10.0") && !is_newer("0.9.0", "0.10.0") && !is_newer("x", "0.1.0"));
         assert!(is_newer("0.10.0", "what"));
         // In the order in which they are made.
-        let all =
-            ["0.10.0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta", "1.0.0", "1.0.1-alpha"];
+        let all = [
+            "0.10.0",
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.10",
+            "1.0.0-alphaA1",
+            "1.0.0-beta",
+            "1.0.0",
+            "1.0.1-alpha",
+        ];
         for (n, version) in all.iter().enumerate() {
             for (m, than) in all.iter().enumerate() {
                 assert_eq!(is_newer(version, than), n > m, "{version} and {than}");

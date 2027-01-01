@@ -1245,8 +1245,8 @@ fn only_the_chosen_rooms_are_shown() {
     let size = (130, 40);
     let mut app = app(busy_room());
     app.on(github());
-    assert!(screen(&app, 130, 40).contains("All rooms"));
-    click(&mut app, size, "All rooms");
+    assert!(screen(&app, 130, 40).contains("All projects"));
+    click(&mut app, size, "All projects");
     let kept = press(&mut app, &[Down, Down, Enter]);
     assert!(matches!(&kept[..], [Act::Call(Request::Configure { key, value }, _)] if key == "show-rooms" && value == "site"));
     assert!(screen(&app, 130, 40).contains("[x] #site"), "it stays open for more");
@@ -1276,13 +1276,13 @@ fn only_the_chosen_rooms_are_shown() {
     app.on(Event::Data(Ok(Box::new(busy_room()))));
     assert_eq!(app.only(), ["game"]);
     press(&mut app, &[Char('f'), Enter, Esc]);
-    assert!(screen(&app, 130, 40).contains("All rooms"));
+    assert!(screen(&app, 130, 40).contains("All projects"));
 
     // Opened again, it is as it was left, and a room that came since is counted.
     let mut kept = busy_room();
     kept.rooms.push(("tools".into(), "/work/tools".into()));
     kept.settings.show_rooms = vec!["game".into(), "site".into()];
-    assert!(screen(&self::app(kept), 130, 40).contains("2 of 3 rooms"));
+    assert!(screen(&self::app(kept), 130, 40).contains("2 of 3 projects"));
 }
 
 #[test]
@@ -1498,5 +1498,5 @@ fn settings_can_reach_account_switch() {
     press(&mut app, &[Esc]);
     select(&mut app, Row::Set(Set::Room("game".into())));
     press(&mut app, &[Enter]);
-    assert!(screen(&app, 130, 50).contains("Account switch: as in the other rooms"));
+    assert!(screen(&app, 130, 50).contains("Account switch: as in the other projects"));
 }

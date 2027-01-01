@@ -397,7 +397,7 @@ impl Shell {
             if envs.is_empty() {
                 let start = parts::text_button("first-session", "Start a session").icon(IconName::SquarePen);
                 let start = start.on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx)));
-                let words = "No environments yet. Each project you open a session in gets its own place here.";
+                let words = "No projects yet. Each one you open a session in gets its own place here.";
                 cards.push(parts::empty(IconName::Folder, words, Some(start)));
             }
         } else if self.brain.problem.is_none() {

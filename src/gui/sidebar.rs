@@ -214,7 +214,7 @@ impl Shell {
             ))
         });
         let gear = env.room.clone().filter(|_| env.folder.is_some()).map(|room| {
-            let button = parts::icon_button(format!("set-room-{room}"), IconName::Settings, "Settings of this environment");
+            let button = parts::icon_button(format!("set-room-{room}"), IconName::Settings, "Settings of this project");
             button.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_room(&room, window, cx);

@@ -257,7 +257,7 @@ impl Shell {
                 "side-earlier",
                 IconName::Clock,
                 "Earlier sessions in the sidebar",
-                "A line below each environment. The search finds them as well.",
+                "A line below each project. The search finds them as well.",
                 self.look_switch(
                     "side-earlier",
                     "Earlier sessions in the sidebar",

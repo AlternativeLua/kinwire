@@ -47,7 +47,7 @@ type Kind = (&'static str, IconName, Vec<Line>);
 pub const WINDOW: &str = "Window";
 const LOOK: &str = "Appearance";
 const COMPUTERS: &str = "Computers";
-const ENVIRONMENTS: &str = "Environments";
+const ENVIRONMENTS: &str = "Projects";
 pub const AGENTS: &str = "Agents";
 pub const ACCOUNTS: &str = "Accounts";
 pub const PLUGINS: &str = "Plugins";
@@ -408,7 +408,7 @@ impl Shell {
             let extra = match &set {
                 Set::Room(room) => self
                     .room_line(room, cx)
-                    .map(|element| Line { words: format!("{room} environment room folder"), element })
+                    .map(|element| Line { words: format!("{room} project environment room folder"), element })
                     .into_iter()
                     .collect(),
                 Set::AccountSpares => self.spare_lines(&spares, cx),

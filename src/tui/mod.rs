@@ -739,18 +739,18 @@ impl App {
         let rooms = self.every_room();
         if rooms.is_empty() {
             return Layer::Note {
-                title: "Show rooms".into(),
-                text: "There is no room yet. Link a project folder first, under Settings.".into(),
+                title: "Show projects".into(),
+                text: "There is no project yet. Link its folder first, under Settings.".into(),
             };
         }
         let only = self.only();
-        let mut items = vec![("All rooms".to_string(), Choice::Filter(None))];
+        let mut items = vec![("All projects".to_string(), Choice::Filter(None))];
         items.extend(rooms.into_iter().map(|room| {
             let tick = if only.contains(&room) { "x" } else { " " };
             (format!("[{tick}] #{room}"), Choice::Filter(Some(room)))
         }));
         let chosen = only.is_empty().then_some(0);
-        Layer::Menu { title: "Show rooms".into(), text: String::new(), at: at.min(items.len() - 1), items, chosen }
+        Layer::Menu { title: "Show projects".into(), text: String::new(), at: at.min(items.len() - 1), items, chosen }
     }
 
     pub(crate) fn view_session(&mut self, address: String) -> Vec<Act> {
@@ -1267,7 +1267,7 @@ impl App {
             text: String::new(),
             items: vec![
                 ("One of mine: it can reach every session here".into(), Choice::Do(Act::Invite { mine: true, rooms: vec![] })),
-                ("Someone else’s: it can reach the rooms I pick".into(), Choice::Open(Box::new(share))),
+                ("Someone else’s: it can reach the projects I pick".into(), Choice::Open(Box::new(share))),
                 (
                     "I was sent a code".into(),
                     Choice::Open(Box::new(ask(
@@ -1321,7 +1321,7 @@ impl App {
                     let mut rooms: Vec<(String, bool)> = d.rooms.iter().map(|(r, _)| (r.clone(), p.rooms.contains(r))).collect();
                     rooms.extend(p.rooms.iter().filter(|r| !d.rooms.iter().any(|(n, _)| n == *r)).map(|r| (r.clone(), true)));
                     items.push((
-                        "Choose shared rooms".into(),
+                        "Choose shared projects".into(),
                         Choice::Open(Box::new(Layer::Rooms { items: rooms, at: 0, peer: Some(name.clone()) })),
                     ));
                 }
@@ -1451,14 +1451,14 @@ impl App {
         let Some((room, folder)) = d.rooms.first() else {
             return Some(Layer::Note {
                 title: "Start a test run".into(),
-                text: "A test run belongs to a room. Link a project folder first, under Settings.".into(),
+                text: "A test run belongs to a project. Link its folder first, with “Link folder” or in the settings.".into(),
             });
         };
         Some(ask(
             Form::NewRun,
             "Start a test run",
             "The file is a Markdown list with one check per line, such as “- mac: The app opens”. A line can begin with any, every, mac, linux, wsl or @computer.",
-            vec![Field::new("Room", room), Field::new("File", &folder.join("TESTS.md").display().to_string())],
+            vec![Field::new("Project", room), Field::new("File", &folder.join("TESTS.md").display().to_string())],
         ))
     }
 
@@ -1802,7 +1802,7 @@ impl App {
                     let act = match peer {
                         Some(name) => Act::Call(
                             Request::ChangePeer { name: name.clone(), change: PeerChange::Rooms(rooms) },
-                            format!("The rooms shared with {name} are changed"),
+                            format!("The projects shared with {name} are changed"),
                         ),
                         // Enter on a room with nothing ticked means that room.
                         None => {
@@ -1993,13 +1993,13 @@ fn room_form(invite: Option<Vec<String>>) -> Layer {
     ask(
         Form::Room { invite },
         "Link a project folder",
-        "A room is one project. Whoever shares it reaches only the sessions opened in its folder.",
-        vec![Field::new("Room", &name), Field::new("Folder", &folder.display().to_string())],
+        "Whoever shares a project reaches only the sessions opened in its folder.",
+        vec![Field::new("Project", &name), Field::new("Folder", &folder.display().to_string())],
     )
 }
 
 fn folder_for(room: String) -> Layer {
-    let hint = format!("Where is your copy of #{room}? Sessions opened there join the room.");
+    let hint = format!("Where is your copy of #{room}? Sessions opened there join the project.");
     ask(Form::FolderFor(room), "Link your folder", &hint, vec![Field::new("Folder", &here().display().to_string())])
 }
 
@@ -2099,7 +2099,7 @@ fn check_menu(d: &Overview, id: &str, number: u32) -> Option<Layer> {
     let mut items: Vec<(String, Choice)> = Vec::new();
     if v.run.allows(number, HUMAN, "passed") {
         let form = Form::Failed { room: room.clone(), run: run.clone(), check: number };
-        let failed = ask(form, "What went wrong?", "Everyone in the room sees this.", vec![Field::new("In a few words", "")]);
+        let failed = ask(form, "What went wrong?", "Everyone in the project sees this.", vec![Field::new("In a few words", "")]);
         items.push((format!("It passed on {}", d.device), said("pass")));
         items.push((format!("It failed on {}", d.device), Choice::Open(Box::new(failed))));
     }
@@ -2279,7 +2279,7 @@ fn switch_menu(current: &str, room: Option<&str>) -> Layer {
     let pick = |value: Option<&str>, shown: &str| Choice::Do(set_switch(room, value.map(String::from), shown));
     let mut items = Vec::new();
     if room.is_some() {
-        items.push(("As in the other rooms".into(), pick(None, "as in the other rooms")));
+        items.push(("As in the other projects".into(), pick(None, "as in the other projects")));
     }
     items.extend([
         ("Off".into(), pick(Some("off"), "off")),
@@ -2306,7 +2306,7 @@ fn switch_in_room(d: &Overview, room: &str) -> (String, Choice) {
     let own = d.room_settings.iter().find(|(r, key, _)| r == room && key == "account-switch").map(|(.., v)| v.as_str());
     let shown = match own {
         Some(mode) => crate::switch::mode_name(mode),
-        None => "as in the other rooms".into(),
+        None => "as in the other projects".into(),
     };
     let current = own.unwrap_or("");
     (format!("Account switch: {}", shown.to_lowercase()), Choice::Open(Box::new(switch_menu(current, Some(room)))))
@@ -2322,7 +2322,7 @@ pub(crate) fn room_menu(d: &Overview, room: &str) -> Layer {
             Choice::Do(Act::Call(request, format!("{title} in #{room}: {}", shown.to_lowercase())))
         };
         let at = own.as_ref().and_then(|v| options.iter().position(|(value, _)| value == v)).map_or(0, |at| at + 1);
-        let mut items = vec![("As in the other rooms".to_string(), set(None, "as in the other rooms"))];
+        let mut items = vec![("As in the other projects".to_string(), set(None, "as in the other projects"))];
         items.extend(options.into_iter().map(|(value, label)| (label.clone(), set(Some(value), &label))));
         let now = items[at].0.clone();
         let layer = Layer::Menu { title: format!("{title} in #{room}"), text: String::new(), items, at, chosen: Some(at) };

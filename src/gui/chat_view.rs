@@ -927,7 +927,7 @@ impl Shell {
         };
         let note = match (self.chats.draft.making, private) {
             (true, _) => Some("Making its worktree…".to_string()),
-            (_, true) => Some("This folder is in no room, so only your own computers can reach the session.".into()),
+            (_, true) => Some("This folder is not linked as a project, so only your own computers can reach the session.".into()),
             _ => self.lead_note(),
         };
         let logo = div().flex().justify_center().pb_5().child(Icon::default().path(super::LOGO).size(px(44.0)));

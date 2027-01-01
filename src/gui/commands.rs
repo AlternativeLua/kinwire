@@ -39,7 +39,7 @@ pub const ALL: [Own; 19] = [
     own("remote", "Go on with this session in the Claude app", IconName::Radio, false, true),
     own("dictate", "Write by speaking", IconName::Mic, false, false),
     own("usage", "See tokens and plan limits", IconName::Gauge, false, false),
-    own("overview", "See every environment", IconName::LayoutDashboard, false, false),
+    own("overview", "See every project", IconName::LayoutDashboard, false, false),
     own("settings", "Open the settings", IconName::Settings, false, false),
 ];
 

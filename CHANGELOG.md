@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-alphaA1
 
 ### Features
 - Everything in a session can be marked and copied: your own messages, answers, thoughts, commands, their output and changes.
 - A command that an agent gives you has a button that runs it in the terminal of the session, and “Add output to message” sends back what it wrote.
 - Files can be dropped anywhere on a session or on the page for a new one, where a folder becomes the project.
 - A sign that moves says what an agent does right now: thinking, writing, reading, changing files or running a command.
-- Favourite sessions stand above all environments in the sidebar.
-- Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an environment at once. What Claude Code kept goes to the trash.
+- Favourite sessions stand above all projects in the sidebar.
+- Earlier sessions of Claude Code can be deleted, one or all that are listed, and settled sessions of an project at once. What Claude Code kept goes to the trash.
 - Use an API key instead of a plan: add one for Claude Code, Codex or Grok Build in the settings under Accounts. Each gets an account of its own, and switching never goes there by itself unless you turn that on.
 - See how many tokens each message and session used, and with an API key what that costs.
 - See what fills the context of a session by pressing the percentage below the message: the conversation, tools, MCP servers, memory and skills, and when older messages are summarised. “Summarise now” makes room at once. What it is made of is known for Claude Code.
@@ -31,6 +31,12 @@
 ### Fixes
 - Files that were dropped right after typing were ignored.
 - Links in conversations open only pages of the web, and no files or other programs.
+- What was called an environment or a room is called a project everywhere in the window and in the overview of the terminal. Commands such as `kinwire room add` keep their names.
+- The question whether an agent may change a file shows the lines that would change, for Claude Code.
+- In a small window, the question of an agent stays in sight beside changes and the browser, and menus are no longer cut off.
+- An edit that you declined no longer says that it was made.
+- Deleting an automation, a cluster or servers asks first, and so does doing a test run again.
+- Closing a dialog that was opened from the settings goes back to them.
 - Lists, menus and buttons stand in line with each other, and what belongs together stands closer than what does not.
 
 ## 1.0.0-alpha

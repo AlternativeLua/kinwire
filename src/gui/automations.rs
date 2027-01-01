@@ -8,7 +8,7 @@ use super::plan::{self, Automation, When};
 use super::settings::at_end;
 use super::talk::store;
 use super::talk::{Item, Mode, Options, Talk, Thread, Words, git, hub};
-use super::{Front, Place, Shell, pages, reach, signs, start, theme};
+use super::{Front, Place, Shell, reach, signs, start, theme};
 use crate::providers::{self, Login};
 use crate::wire::{new_id, now};
 use gpui_kit::{
@@ -677,7 +677,7 @@ impl Shell {
     #[cfg(feature = "gui-preview")]
     pub(super) fn plans_state(&self) -> String {
         let one = |a: &Automation| format!("{:?} on: {}, {:?}, runs: {}", a.name, a.on, a.when, a.runs.len());
-        pages::sentence(&self.chats.plans.all.iter().map(one).collect::<Vec<_>>().join("; "))
+        super::pages::sentence(&self.chats.plans.all.iter().map(one).collect::<Vec<_>>().join("; "))
     }
 
     /// As if it was this long ago that each of them was made.

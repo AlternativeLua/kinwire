@@ -1,6 +1,6 @@
 [package]
 name = "kinwire"
-version = "1.0.0-alpha"
+version = "1.0.0-alphaA1"
 edition = "2024"
 rust-version = "1.91"
 publish = false
