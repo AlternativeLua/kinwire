@@ -44,7 +44,7 @@ fn linux(folder: &Path) -> Option<Battery> {
         };
         let (now, full, rate) = of("energy", "power_now").or_else(|| of("charge", "current_now"))?;
         let left = if charging { full - now } else { now };
-        (rate > 0.0 && left > 0.0).then(|| (left / rate * 60.0) as u32)
+        (rate > 0.0 && left > 0.0).then_some((left / rate * 60.0) as u32)
     };
     let minutes = own.first().filter(|_| own.len() == 1 && (charging || !plugged)).and_then(|p| time(p));
     (!all.is_empty()).then(|| Battery { percent: percent.round().clamp(0.0, 100.0) as u8, plugged, charging, minutes })
