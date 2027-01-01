@@ -720,9 +720,15 @@ impl Preview {
                         anyhow::ensure!(shell.paste(&ClipboardItem::new_image(&picture), window, cx), "it was not taken");
                         anyhow::Ok(())
                     })?,
-                    // Written as on a Mac. Elsewhere the same things are done with the other key.
+                    // Written as on a Mac. Elsewhere it is the other key, with shift where a terminal needs that one itself.
                     "press" if cfg!(target_os = "macos") => window.press(&rest, cx),
-                    "press" => window.press(&rest.replace("cmd-", "ctrl-"), cx),
+                    "press" => {
+                        let in_terminal = window.context_stack().iter().any(|c| c.contains(super::terminal::CONTEXT));
+                        let letter =
+                            rest.strip_prefix("cmd-").is_some_and(|key| key.len() == 1 && key.chars().all(char::is_alphabetic));
+                        let shift = letter && (in_terminal || rest == "cmd-w");
+                        window.press(&rest.replace("cmd-", if shift { "ctrl-shift-" } else { "ctrl-" }), cx)
+                    }
                     // As if another computer of the person asked for something here.
                     "job" => shell.update(cx, |shell, cx| {
                         let (by, room, at) = ("ui@desk".into(), "game".into(), now());

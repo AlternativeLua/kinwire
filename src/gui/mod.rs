@@ -1401,6 +1401,18 @@ fn init(look: Look, cx: &mut App) {
     parts::time_tooltips(cx);
     look.show(cx);
     let bound = Some(CONTEXT);
+    // Elsewhere, programs in a terminal use ctrl with a letter themselves, and ctrl-w deletes a word in any text. With shift, the
+    // window has them everywhere. First, so that tooltips name the shorter ones.
+    if !cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-n", NewSession, bound),
+            KeyBinding::new("ctrl-shift-k", search::Search, bound),
+            KeyBinding::new("ctrl-shift-j", Drawer, bound),
+            KeyBinding::new("ctrl-shift-d", Changes, bound),
+            KeyBinding::new("ctrl-shift-q", Quit, bound),
+            KeyBinding::new("ctrl-shift-w", CloseSession, bound),
+        ]);
+    }
     cx.bind_keys([
         KeyBinding::new("escape", Back, bound),
         KeyBinding::new(held!("n"), NewSession, bound),
@@ -1414,7 +1426,6 @@ fn init(look: Look, cx: &mut App) {
         KeyBinding::new(held!("1"), Overview, bound),
         KeyBinding::new(held!("2"), Usage, bound),
     ]);
-    // Elsewhere, ctrl-w deletes a word in the terminal.
     if cfg!(target_os = "macos") {
         cx.bind_keys([
             KeyBinding::new("cmd-w", CloseSession, bound),

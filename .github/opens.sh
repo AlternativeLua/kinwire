@@ -6,23 +6,27 @@ mkdir -p shots
 program=$PWD/target/debug/kinwire
 shots=$PWD/shots
 open_it() {
-    local name=$1
+    local name=$1 picture=$2
     export KINWIRE_HOME
     KINWIRE_HOME=$(mktemp -d)
-    ( sleep 12; echo "screenshot $shots/$name.png"; sleep 2; echo quit; sleep 2 ) |
-        GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1180x760 timeout 60 "$program" app > "shots/$name.log" 2>&1 || echo "it ended with $?" >> "shots/$name.log"
-    "$program" stop > /dev/null 2>&1 || true
+    timeout 40 "$program" app > "shots/$name.log" 2>&1 &
+    local app=$!
+    sleep 15
+    # It still runs, so it did not give up on the way.
+    kill -0 "$app"
+    (cd "$shots" && eval "$picture") || true
+    kill "$app" 2>/dev/null || true
+    wait "$app" 2>/dev/null || true
     cat "shots/$name.log"
     test -s "shots/$name.png"
 }
 xvfb=$(mktemp -d)
 Xvfb :99 -screen 0 1400x900x24 > "$xvfb/log" 2>&1 &
 sleep 2
-env -u WAYLAND_DISPLAY true
-( unset WAYLAND_DISPLAY; DISPLAY=:99 open_it x11 )
+( unset WAYLAND_DISPLAY; export DISPLAY=:99; open_it x11 "import -window root x11.png" )
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 chmod 700 "$XDG_RUNTIME_DIR"
-weston --backend=headless --width=1400 --height=900 --socket=kinwire --idle-time=0 > shots/weston.log 2>&1 &
+weston --debug --backend=headless --width=1400 --height=900 --socket=kinwire --idle-time=0 --renderer=pixman > shots/weston.log 2>&1 &
 sleep 3
-( unset DISPLAY; WAYLAND_DISPLAY=kinwire open_it wayland )
+( unset DISPLAY; export WAYLAND_DISPLAY=kinwire; open_it wayland "weston-screenshooter && mv wayland-screenshot-*.png wayland.png" )

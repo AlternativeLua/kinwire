@@ -22,7 +22,7 @@ use pty::{Grid, Launch, Pty};
 use std::ops::Range;
 use std::sync::LazyLock;
 
-const CONTEXT: &str = "KinwireTerminal";
+pub const CONTEXT: &str = "KinwireTerminal";
 
 pub enum Told {
     Title(String),
@@ -42,7 +42,10 @@ pub enum Told {
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(["tab", "shift-tab", "escape"].map(|key| KeyBinding::new(key, NoAction, Some(CONTEXT))));
     if !cfg!(target_os = "macos") {
-        cx.bind_keys(["ctrl-n", "ctrl-q"].map(|key| KeyBinding::new(key, NoAction, Some(CONTEXT))));
+        cx.bind_keys(
+            ["ctrl-n", "ctrl-q", "ctrl-k", "ctrl-j", "ctrl-d", "ctrl-\\"]
+                .map(|key| KeyBinding::new(key, NoAction, Some(CONTEXT))),
+        );
     }
 }
 

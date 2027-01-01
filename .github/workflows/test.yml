@@ -47,14 +47,14 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       - name: What the window is built and drawn with
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers xvfb weston
+        run: sudo apt-get update -q && sudo apt-get install -qy libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers xvfb weston imagemagick
       - run: cargo clippy --locked --features gui-preview --all-targets -- -D warnings
       - run: "cargo test --locked --features gui-preview --lib gui::"
       - run: cargo test --locked --features gui-preview --test window
       - name: It opens on Linux, with and without a frame of the system
         if: runner.os == 'Linux' && !cancelled()
         run: |
-          cargo build --locked --features gui,gpui-kit/driver
+          cargo build --locked --features gui
           .github/opens.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && runner.os == 'Linux'
