@@ -203,6 +203,8 @@ pub struct Look {
     pub remote: bool,
     /// Whether agents may use the browser of this window.
     pub browser: bool,
+    /// Whether agents may use apps of this computer, each with leave.
+    pub computer: bool,
     /// Whether the use of computers is shown as graphs over time.
     pub graphs: bool,
     /// What sessions may do here that another computer of the person began.
@@ -235,6 +237,7 @@ impl Default for Look {
             details: true,
             remote: true,
             browser: true,
+            computer: false,
             graphs: false,
             help_mode: Mode::default(),
             tells: Tells::default(),
@@ -337,12 +340,26 @@ pub fn mono() -> &'static str {
 impl Look {
     /// How everything looked at first. What the window does stays as it was chosen.
     pub fn plain(self) -> Self {
-        let Self { details, remote, browser, graphs, help_mode, tells, first, enter, tokens, side_plans, side_earlier, .. } =
-            self;
+        let Self {
+            details,
+            remote,
+            browser,
+            computer,
+            graphs,
+            help_mode,
+            tells,
+            first,
+            enter,
+            tokens,
+            side_plans,
+            side_earlier,
+            ..
+        } = self;
         Self {
             details,
             remote,
             browser,
+            computer,
             graphs,
             help_mode,
             tells,

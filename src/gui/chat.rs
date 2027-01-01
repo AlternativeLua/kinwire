@@ -287,6 +287,8 @@ pub struct Chats {
     pub clusters: super::clusters::Found,
     /// The browser, those pages of it that are drawn here, and for which sessions it is open.
     pub web: super::web::Web,
+    /// The apps of this computer, and which session may use which.
+    pub desk: super::desk::Desk,
     pub screens: HashMap<String, (Entity<super::browser::Screen>, Subscription)>,
     pub web_open: HashSet<String>,
     /// Sessions whose agent has used it, so that it only opens by itself the first time.
@@ -319,7 +321,7 @@ pub struct Chats {
 }
 
 impl Chats {
-    pub fn new(engine: Engine, store: Store, web: super::web::Web) -> Self {
+    pub fn new(engine: Engine, store: Store, web: super::web::Web, desk: super::desk::Desk) -> Self {
         let last = store.last();
         let mut options = last.options;
         // Going on without ever being asked is something to choose each time.
@@ -354,6 +356,7 @@ impl Chats {
             github: None,
             plans,
             web,
+            desk,
             screens: HashMap::new(),
             web_open: HashSet::new(),
             seen_web: HashSet::new(),
@@ -504,7 +507,7 @@ impl Shell {
     }
 
     /// Tells the person through the system, if they are in another program, that a session needs them or is done.
-    fn notify_away(&mut self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
+    pub(super) fn notify_away(&mut self, id: &str, ended: bool, asked: usize, cx: &mut Context<Self>) {
         let Some(talk) = self.chats.talk(id) else { return };
         let asks = talk.asks.len() > asked;
         if !(asks || ended && talk.queue.is_empty()) {
@@ -1186,7 +1189,7 @@ impl Shell {
         let (engine, path) = (self.chats.engine.clone(), self.path.clone());
         let Some(talk) = self.chats.talk(id) else { return };
         let model = self.using_model(&talk.thread.login, &talk.thread.options.model, &talk.using);
-        let browser = self.chats.web.is_on();
+        let (browser, computer) = (self.chats.web.is_on(), self.chats.desk.is_on());
         let Some(talk) = self.chats.talk_mut(id) else { return };
         talk.run += 1;
         let (orders, received) = process::orders();
@@ -1227,7 +1230,8 @@ impl Shell {
                 }
             }
             let first = thread.session.is_none();
-            let prepared = tokio::task::spawn_blocking(move || prepare(&engine, &thread, &key, path.as_deref(), browser));
+            let prepared =
+                tokio::task::spawn_blocking(move || prepare(&engine, &thread, &key, path.as_deref(), browser, computer));
             match prepared.await.unwrap_or_else(|_| Err(anyhow::anyhow!("The agent could not be started"))) {
                 Ok((command, talks, note)) => {
                     note.filter(|_| first).into_iter().for_each(|text| tell(News::Note { text, bad: false }));
@@ -1243,6 +1247,8 @@ impl Shell {
         let Place::Talk(id) = self.place.clone() else { return };
         let Some(talk) = self.chats.talk_mut(&id) else { return };
         talk.stop();
+        self.chats.desk.stop(&id);
+        let Some(talk) = self.chats.talk_mut(&id) else { return };
         let waiting = std::mem::take(&mut talk.queue);
         if !waiting.is_empty() {
             let draft = std::mem::take(&mut talk.thread.draft);
@@ -1259,8 +1265,13 @@ impl Shell {
     pub(super) fn reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let Place::Talk(id) = self.place.clone() else { return };
         self.chats.shown.picks.clear();
+        let desk = self.chats.desk.clone();
         if let Some(talk) = self.chats.talk_mut(&id) {
-            talk.answer(reply);
+            match talk.asks.first().is_some_and(|ask| super::desk::asked_for(ask).is_some()) {
+                // This one is from Kinwire, and its agent only hears what came of it.
+                true => desk.answer(&id, &talk.asks.remove(0), &reply),
+                false => talk.answer(reply),
+            }
         }
         self.save(&id);
         self.draw_again();
@@ -1356,6 +1367,7 @@ impl Shell {
         }
         if self.chats.talk(id).is_some_and(|t| t.thread.settled) {
             self.close_web(id);
+            self.chats.desk.stop(id);
         }
         self.save(id);
         cx.notify();
@@ -1365,6 +1377,7 @@ impl Shell {
         let Some(at) = self.chats.talks.iter().position(|t| t.thread.id == id) else { return };
         let talk = self.chats.talks.remove(at);
         self.close_web(id);
+        self.chats.desk.stop(id);
         self.chats.drawers.remove(id);
         self.chats.shells.remove(id);
         let sent = talk.thread.items.iter().filter_map(|i| if let Item::You { images, .. } = i { Some(images) } else { None });
@@ -1509,20 +1522,29 @@ pub(in crate::gui) fn with_own(path: std::ffi::OsString, own: Option<&Path>) -> 
 
 type Prepared = (std::process::Command, Box<dyn Talks>, Option<String>);
 
-fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>, browser: bool) -> anyhow::Result<Prepared> {
+fn prepare(
+    engine: &Engine,
+    thread: &Thread,
+    key: &str,
+    path: Option<&str>,
+    browser: bool,
+    computer: bool,
+) -> anyhow::Result<Prepared> {
     let login = providers::parse(key)?;
     let folder = thread.place().to_path_buf();
     anyhow::ensure!(folder.is_dir(), "The folder {} is not there any more", folder.display());
     let (mut command, note) = engine.command(&login)?;
     let session = thread.session.as_deref();
     // The one that answers for this computer needs none.
-    let home = engine.home.as_ref().filter(|_| browser && !thread.contact);
-    let web = home.and_then(|home| Shell::web_tools(home.path(), &thread.id));
+    let home = engine.home.as_ref().filter(|_| !thread.contact);
+    // Whoever sits at another computer cannot see what happens on this one.
+    let computer = computer && !thread.helps;
+    let servers = home.map(|home| Shell::window_tools(home.path(), &thread.id, browser, computer)).unwrap_or_default();
     let hint = super::run::hint(&std::env::var("SHELL").unwrap_or_else(|_| "sh".into()));
     let talks: Box<dyn Talks> = match login.provider.kind {
         _ if login.provider.id == "grok" => {
             command.args(grok::arguments(&thread.options));
-            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()).with_server(web))
+            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()).with_servers(servers))
         }
         Kind::Single => {
             command.args(antigravity::arguments(&thread.options, session));
@@ -1530,18 +1552,21 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>, brow
         }
         Kind::Folder { .. } => {
             command.arg("app-server");
-            if let Some((program, args)) = web {
+            for (name, program, args) in servers {
                 // Texts and lists are written the same there as in JSON.
-                let name = format!("mcp_servers.{}", crate::browse::NAME);
+                let name = format!("mcp_servers.{name}");
                 command.args(["-c", &format!("{name}.command={}", serde_json::json!(program))]);
                 command.args(["-c", &format!("{name}.args={}", serde_json::json!(args))]);
             }
             Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()).told(hint))
         }
         _ => {
-            if let Some((program, args)) = web {
-                let server = serde_json::json!({ "type": "stdio", "command": program, "args": args });
-                let servers = serde_json::json!({ "mcpServers": { crate::browse::NAME: server } });
+            if !servers.is_empty() {
+                let one = |(name, program, args): &super::talk::Server| {
+                    (name.to_string(), serde_json::json!({ "type": "stdio", "command": program, "args": args }))
+                };
+                let all: serde_json::Map<String, serde_json::Value> = servers.iter().map(one).collect();
+                let servers = serde_json::json!({ "mcpServers": all });
                 // First, as it takes everything up to the next one that begins with dashes.
                 command.args(["--mcp-config", &servers.to_string()]);
             }

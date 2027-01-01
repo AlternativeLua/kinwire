@@ -546,11 +546,15 @@ impl Shell {
         button.on_click(cx.listener(|this, _, window, cx| this.toggle_web(window, cx)))
     }
 
-    /// What an agent needs to reach it: the program that hands on what it wants, and what that is told.
-    pub(super) fn web_tools(home: &std::path::Path, talk: &str) -> Option<(String, [String; 3])> {
-        let program = std::env::current_exe().ok()?.to_str()?.to_string();
-        let socket = home.join(format!("browser-{}.sock", std::process::id())).to_str()?.to_string();
-        Some((program, ["browser".into(), socket, talk.into()]))
+    /// What an agent needs to reach the browser and the apps of this computer: the program that hands on what it wants, and what that
+    /// is told.
+    pub(super) fn window_tools(home: &std::path::Path, talk: &str, browser: bool, computer: bool) -> Vec<super::talk::Server> {
+        let program = std::env::current_exe().ok().and_then(|p| Some(p.to_str()?.to_string()));
+        let socket = home.join(format!("browser-{}.sock", std::process::id())).to_str().map(String::from);
+        let Some((program, socket)) = program.zip(socket) else { return Vec::new() };
+        let all = [(browser, crate::browse::NAME, "browser"), (computer, crate::operate::NAME, "computer")];
+        let wanted = all.into_iter().filter(|(on, ..)| *on);
+        wanted.map(|(_, name, way)| (name, program.clone(), [way.into(), socket.clone(), talk.into()])).collect()
     }
 }
 

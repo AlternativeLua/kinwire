@@ -178,6 +178,20 @@ impl Shell {
                 browser,
             ),
         ];
+        if super::desk::THERE {
+            let switch = self.look_switch("computer", "Computer use", look.computer, |l, on| l.computer = on, cx);
+            lines.push(line(
+                "look-computer",
+                IconName::MousePointer2,
+                "Computer use",
+                "Agents can ask to use apps on this Mac with your mouse and keyboard. You are asked for each app in each session, they see \
+                 only its windows, and they stop as soon as you touch the mouse. It counts for sessions that start from now on.",
+                switch,
+            ));
+            lines.extend(
+                self.desk_leave(cx).map(|element| Line { words: "Computer use Mac allows screen accessibility".into(), element }),
+            );
+        }
         lines.extend(self.habit_lines(cx).into_iter().map(|(words, element)| Line { words, element }));
         lines
     }

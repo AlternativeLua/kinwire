@@ -529,7 +529,8 @@ impl Preview {
         }
         let (tell, told) = tokio::sync::mpsc::unbounded_channel();
         let web = crate::gui::web::Web::new(folder.join("browser"), true, tell);
-        let mut chats = Chats::new(engine, store, web.clone());
+        let (say, used) = tokio::sync::mpsc::unbounded_channel();
+        let mut chats = Chats::new(engine, store, web.clone(), crate::gui::desk::Desk::stage(say));
         let agent = |key: &str, stands| (crate::providers::parse(key).expect("it is known"), stands);
         chats.agents = Some(vec![
             agent("", Standing::Connected),
@@ -590,6 +591,7 @@ impl Preview {
                 window.focus(&shell.focus, cx);
                 shell.hear(heard, window, cx);
                 shell.hear_web(told, window, cx);
+                shell.hear_desk(used, window, cx);
                 let mut data = sample();
                 data.rooms[0].1 = game.clone();
                 if empty {
@@ -738,6 +740,17 @@ impl Preview {
             }
             "ids" => self.ids()?.iter().for_each(|line| println!("{line}")),
             "wait" => self.wait_for(&rest)?,
+            // The same for an app of this computer. The person is asked in the meantime, so nobody waits for it here.
+            "computer" => {
+                let (tool, with) = rest.split_once(' ').unwrap_or((&rest, "{}"));
+                let (desk, talk) = self.cx.update(|cx| match &shell.read(cx).place {
+                    super::Place::Talk(id) => (shell.read(cx).chats.desk.clone(), id.clone()),
+                    _ => (shell.read(cx).chats.desk.clone(), String::new()),
+                });
+                let tool = format!("{}{tool}", crate::operate::WAY);
+                let wanted = crate::browse::Wanted { talk, tool, with: serde_json::from_str(with)? };
+                self._tokio.spawn(async move { desk.call(&wanted).await });
+            }
             // As if the agent of the open session wanted something of the browser: a tool, and what it is given as JSON.
             "agent" => {
                 let (tool, with) = rest.split_once(' ').unwrap_or((&rest, "{}"));

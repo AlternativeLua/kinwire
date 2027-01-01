@@ -17,6 +17,7 @@ mod code;
 mod commands;
 mod commit;
 mod context;
+mod desk;
 mod dictate;
 mod env;
 mod github;
@@ -127,6 +128,7 @@ icon_assets!(
         MessageCircle,
         Gauge,
         Layers,
+        MousePointer2,
         Bookmark,
         Boxes,
         Server,
@@ -969,6 +971,7 @@ impl Shell {
         // For sessions that start from now on.
         self.chats.engine.remote = look.remote;
         self.chats.web.set_on(look.browser);
+        self.chats.desk.set_on(look.computer);
         look.show(cx);
         self.on_each_side(|this| {
             if let Some(area) = this.chats.composer.as_ref().map(|c| c.area.clone()) {
@@ -1600,16 +1603,19 @@ pub async fn open(home: Home) -> Result<()> {
     let (tell, told) = unbounded_channel();
     let web = web::Web::new(home.path().join("browser"), false, tell);
     web.set_on(look.browser);
+    let (say, used) = unbounded_channel();
+    let desk = desk::Desk::new(say);
+    desk.set_on(look.computer);
     tokio::spawn({
-        let (web, socket) = (web.clone(), web::socket(home.path()));
+        let (web, desk, socket) = (web.clone(), desk.clone(), web::socket(home.path()));
         async move {
-            if let Err(error) = web::serve(web, socket).await {
+            if let Err(error) = web::serve(web, desk, socket).await {
                 tracing::warn!("agents cannot reach the browser: {error:#}");
             }
         }
     });
-    let chats = chat::Chats::new(engine, talk::store::Store::new(&home), web.clone());
-    let window = move || show(link, chats, look, program, received, heard, told);
+    let chats = chat::Chats::new(engine, talk::store::Store::new(&home), web.clone(), desk);
+    let window = move || show(link, chats, look, program, (received, heard, told, used));
     at_length(window).await;
     web.end().await;
     let _ = std::fs::remove_file(web::socket(home.path()));
@@ -1624,16 +1630,16 @@ async fn at_length<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::unconstrained(async { work() }).await
 }
 
+/// What comes from the background program, from the agents, from the browser, and from those who use apps.
+type Hears = (
+    UnboundedReceiver<Event>,
+    UnboundedReceiver<chat::Heard>,
+    UnboundedReceiver<(String, web::Told)>,
+    UnboundedReceiver<(String, desk::Told)>,
+);
+
 /// Shows the window until the person quits.
-fn show(
-    link: Link,
-    chats: chat::Chats,
-    look: Look,
-    program: PathBuf,
-    received: UnboundedReceiver<Event>,
-    heard: UnboundedReceiver<chat::Heard>,
-    told: UnboundedReceiver<(String, web::Told)>,
-) {
+fn show(link: Link, chats: chat::Chats, look: Look, program: PathBuf, (received, heard, told, used): Hears) {
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         cx.set_app_identity("kinwire", "Kinwire");
         init(look, cx);
@@ -1653,6 +1659,7 @@ fn show(
                 shell.listen(received, window, cx);
                 shell.hear(heard, window, cx);
                 shell.hear_web(told, window, cx);
+                shell.hear_desk(used, window, cx);
                 window.focus(&shell.focus, cx);
                 shell.begin_here(window, cx);
                 shell.open_first(window, cx);

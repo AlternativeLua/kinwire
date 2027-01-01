@@ -213,6 +213,9 @@ enum Cmd {
     /// The browser of the window, for an agent in it.
     #[command(hide = true)]
     Browser { socket: std::path::PathBuf, talk: String },
+    /// The apps of this computer, for an agent in the window.
+    #[command(hide = true)]
+    Computer { socket: std::path::PathBuf, talk: String },
     #[command(hide = true)]
     Statusline,
     #[command(hide = true)]
@@ -452,6 +455,7 @@ async fn run(command: Cmd) -> Result<()> {
             return ipc::serve(node, &home).await;
         }
         Cmd::Mcp => return mcp::serve(home).await,
+        Cmd::Computer { socket, talk } => return kinwire::operate::serve(socket, talk).await,
         Cmd::Browser { socket, talk } => return kinwire::browse::serve(socket, talk).await,
         #[cfg(feature = "gui")]
         Cmd::App => {
@@ -526,6 +530,8 @@ async fn run(command: Cmd) -> Result<()> {
         }
         #[cfg(feature = "gui")]
         Cmd::App => unreachable!(),
-        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Browser { .. } | Cmd::Statusline | Cmd::Hook { .. } => unreachable!(),
+        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Browser { .. } | Cmd::Computer { .. } | Cmd::Statusline | Cmd::Hook { .. } => {
+            unreachable!()
+        }
     }
 }

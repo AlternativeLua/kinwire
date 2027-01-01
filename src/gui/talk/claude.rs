@@ -90,6 +90,10 @@ impl Claude {
                 let (verb, what) = browsed(other.rsplit("__").next().unwrap_or_default(), input);
                 return (verb.into(), what);
             }
+            other if other.strip_prefix("mcp__").is_some_and(|rest| rest.starts_with(crate::operate::NAME)) => {
+                let (verb, what) = operated(other.rsplit("__").next().unwrap_or_default(), input);
+                return (verb.into(), what);
+            }
             other => match other.strip_prefix("mcp__").and_then(|rest| rest.rsplit_once("__")) {
                 Some((server, tool)) => {
                     let server = server.rsplit('_').next().unwrap_or(server);
@@ -133,6 +137,20 @@ impl Claude {
                     "script" => "Run this in the page?",
                     "read" | "picture" | "console" | "wait" => "Look at the page in the browser?",
                     _ => "Use the browser?",
+                };
+                (title.into(), what, Wants::Leave { always })
+            }
+            _ if tool.starts_with("mcp__") && tool.contains(crate::operate::NAME) => {
+                let title = match tool.rsplit("__").next().unwrap_or_default() {
+                    "apps" => "See which apps are open?",
+                    "use_app" => "Ask you for this app?",
+                    "look" => "Look at this app?",
+                    "click" => "Click this on your computer?",
+                    "drag" => "Drag this on your computer?",
+                    "scroll" => "Scroll there on your computer?",
+                    "type" => "Type this on your computer?",
+                    "press" => "Press this key on your computer?",
+                    _ => "Use your computer?",
                 };
                 (title.into(), what, Wants::Leave { always })
             }
@@ -185,6 +203,23 @@ fn browsed(tool: &str, input: &Value) -> (&'static str, String) {
             ("Resized the page", some("width").zip(some("height")).map_or("to fit".into(), |(w, h)| format!("to {w} by {h}")))
         }
         _ => ("Used the browser", String::new()),
+    }
+}
+
+/// What was done with the apps of this computer, in words.
+fn operated(tool: &str, input: &Value) -> (&'static str, String) {
+    let get = |key: &str| input[key].as_str().unwrap_or_default().to_string();
+    let place = || format!("at {}, {}", input["x"].as_f64().unwrap_or_default(), input["y"].as_f64().unwrap_or_default());
+    match tool {
+        "apps" => ("Looked which apps are open", String::new()),
+        "use_app" => ("Asked to use", get("app")),
+        "look" => ("Looked at", get("app")),
+        "click" => ("Clicked", Some(get("what")).filter(|w| !w.is_empty()).unwrap_or_else(place)),
+        "drag" => ("Dragged", place()),
+        "scroll" => ("Scrolled", String::new()),
+        "type" => ("Typed", get("text")),
+        "press" => ("Pressed", get("key")),
+        _ => ("Used the computer", String::new()),
     }
 }
 
@@ -553,6 +588,17 @@ mod tests {
         let asked = json!({ "tool_name": "mcp__kinwire_browser__open", "input": { "url": "https://example.com" } });
         let ask = claude.asks(&json!("1"), &asked);
         assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Open this page?", "https://example.com"));
+    }
+
+    #[test]
+    fn what_it_does_with_apps_is_said_in_words() {
+        let claude = Claude::new("/work".into());
+        let words = |tool: &str, input: Value| claude.words(&format!("mcp__kinwire_computer__{tool}"), &input);
+        assert_eq!(words("look", json!({ "app": "Notes" })), ("Looked at".into(), "Notes".into()));
+        assert_eq!(words("click", json!({ "x": 5, "y": 6 })).1, "at 5, 6");
+        let asked = json!({ "tool_name": "mcp__kinwire_computer__type", "input": { "text": "Hi" } });
+        let ask = claude.asks(&json!("1"), &asked);
+        assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Type this on your computer?", "Hi"));
     }
 
     #[test]

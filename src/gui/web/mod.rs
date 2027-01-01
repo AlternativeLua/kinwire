@@ -6,6 +6,7 @@ pub mod keys;
 
 use crate::browse::{Answer, Wanted};
 use crate::guard;
+use crate::gui::desk::Desk;
 use anyhow::{Context, Result, bail, ensure};
 use chrome::{Chrome, Event};
 use serde_json::{Value, json};
@@ -775,14 +776,14 @@ pub fn socket(home: &Path) -> PathBuf {
 }
 
 /// Answers the agents of this window. Only this person can reach the folder that it is in.
-pub async fn serve(web: Web, socket: PathBuf) -> Result<()> {
+pub async fn serve(web: Web, desk: Desk, socket: PathBuf) -> Result<()> {
     /// Longer than anything an agent has to say.
     const MOST: u64 = 2 * 1024 * 1024;
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).with_context(|| format!("cannot listen at {}", socket.display()))?;
     loop {
         let (stream, _) = listener.accept().await?;
-        let web = web.clone();
+        let (web, desk) = (web.clone(), desk.clone());
         tokio::spawn(async move {
             let (read, mut write) = stream.into_split();
             let mut line = String::new();
@@ -790,6 +791,7 @@ pub async fn serve(web: Web, socket: PathBuf) -> Result<()> {
                 return;
             }
             let answer = match serde_json::from_str::<Wanted>(&line) {
+                Ok(wanted) if wanted.tool.starts_with(crate::operate::WAY) => desk.call(&wanted).await,
                 Ok(wanted) => web.call(&wanted).await,
                 Err(error) => Answer { text: format!("That was not understood: {error}"), failed: true, picture: None },
             };
@@ -1053,7 +1055,7 @@ mod tests {
         }
         let socket = socket(folder.path());
         assert!(!left.exists() && open.exists(), "only that of a window that is gone is taken away");
-        tokio::spawn(serve(web, socket.clone()));
+        tokio::spawn(serve(web, Desk::none(), socket.clone()));
         for _ in 0..50 {
             if socket.exists() {
                 break;
@@ -1078,7 +1080,7 @@ mod tests {
         let Some(t) = Try::new() else { return };
         let site = format!("http://localhost:{}", site().await);
         let socket = socket(t._folder.path());
-        tokio::spawn(serve(t.web.clone(), socket.clone()));
+        tokio::spawn(serve(t.web.clone(), Desk::none(), socket.clone()));
         let kinwire = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/kinwire");
         let server = json!({ "type": "stdio", "command": kinwire, "args": ["browser", socket, "t"] });
         let servers = json!({ "mcpServers": { crate::browse::NAME: server } }).to_string();

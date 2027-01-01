@@ -415,6 +415,9 @@ pub trait Talks: Send {
     }
 }
 
+/// Something an agent can use besides what it has: how that is called, the program, and what that is started with.
+pub type Server = (&'static str, String, [String; 3]);
+
 /// A worktree made for one conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Worktree {

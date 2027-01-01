@@ -270,6 +270,27 @@ fn the_window_looks_as_the_person_wants_it() {
     go(&mut window, &["hover:automations", "press:cmd-n", "type:Again", "press:enter", "wait:talk \"Again\""]);
 }
 
+fn an_app_is_used_only_with_leave_and_until_it_is_taken_back() {
+    let mut window = window();
+    let ask = r#"computer:use_app {"app":"Notes","why":"To write the plan"}"#;
+    go(&mut window, &["press:cmd-n", "type:Hide the lag", "press:enter", "wait:Needs you", "click:allow", "wait:14 passed"]);
+    // Off until the person turns it on.
+    go(&mut window, &[ask, "press:cmd-n"]);
+    has_not(&mut window, "Let it use Notes?");
+    go(&mut window, &["press:cmd-,", "click:search-settings", "type:computer use"]);
+    if window.step("hover:set-computer").is_err() {
+        // There is no way to do it on this system yet, and nothing offers it.
+        return;
+    }
+    go(&mut window, &["click:set-computer", "press:cmd-,", "type:Write it down", "press:enter", "wait:Needs you"]);
+    go(&mut window, &["click:allow", "wait:14 passed", "wait:runs: false", ask, "wait:Let it use Notes?"]);
+    assert!(window.step("hover:uses-computer").is_err());
+    go(&mut window, &["click:allow", "wait:asks: []", "hover:uses-computer", "click:stop-computer"]);
+    assert!(window.step("hover:uses-computer").is_err());
+    go(&mut window, &[ask, "wait:Let it use Notes?", "click:decline", "wait:asks: []"]);
+    assert!(window.step("hover:uses-computer").is_err());
+}
+
 fn a_terminal_runs_ends_and_starts_again() {
     let mut window = window();
     go(&mut window, &["click:t-tree", "click:talk-more", "click:Go on in a terminal"]);
@@ -1033,6 +1054,7 @@ fn main() {
         ("roles_and_computers_are_kept_as_a_preset", roles_and_computers_are_kept_as_a_preset),
         ("clusters_are_made_and_servers_added_to_a_session", clusters_are_made_and_servers_added_to_a_session),
         ("the_window_looks_as_the_person_wants_it", the_window_looks_as_the_person_wants_it),
+        ("an_app_is_used_only_with_leave_and_until_it_is_taken_back", an_app_is_used_only_with_leave_and_until_it_is_taken_back),
         ("a_terminal_runs_ends_and_starts_again", a_terminal_runs_ends_and_starts_again),
         ("what_was_begun_is_not_lost", what_was_begun_is_not_lost),
         ("quitting_asks_while_an_agent_works", quitting_asks_while_an_agent_works),

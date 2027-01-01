@@ -41,12 +41,14 @@ two-face = { version = "0.4", default-features = false, features = ["syntect-fan
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSImage", "NSResponder", "NSWorkspace"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError", "NSFileManager", "NSString", "NSURL"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSImage", "NSResponder", "NSRunningApplication", "NSWorkspace", "libc"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"], optional = true }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow"], optional = true }
 
 [features]
 # The window: `kinwire app`. Off by default, as it brings a lot that the command line does not need.
-gui = ["dep:alacritty_terminal", "dep:gpui-kit", "dep:jiff", "gpui-kit/syntect", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:portable-pty", "dep:syntect", "dep:two-face", "dep:usvg"]
+gui = ["dep:alacritty_terminal", "dep:gpui-kit", "dep:jiff", "gpui-kit/syntect", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:portable-pty", "dep:syntect", "dep:two-face", "dep:usvg"]
 # Draws that window with made-up content into pictures, for tests and for looking at it.
 gui-preview = ["gui", "gpui-kit/test-support", "dep:gpui_platform", "dep:image"]
 

@@ -629,7 +629,11 @@ impl Shell {
                     let button = parts::text_button("allow-session", "Allow for this session").icon(IconName::CheckCheck);
                     button.tooltip("It does not ask about this again here").on_click(press(Reply::Always, cx))
                 });
-                let yes = parts::primary_button("allow", "Allow once").icon(IconName::Check).tooltip("It asks the next time");
+                let (word, about) = match super::desk::asked_for(ask) {
+                    Some(_) => ("Allow", "Until you stop it, in this session"),
+                    None => ("Allow once", "It asks the next time"),
+                };
+                let yes = parts::primary_button("allow", word).icon(IconName::Check).tooltip(about);
                 let yes = yes.on_click(press(Reply::Yes, cx));
                 card.children(detail).child(foot("Or write what it should do instead").child(no).children(session).child(yes))
             }
@@ -804,7 +808,14 @@ impl Shell {
                 field.child(parts::muted(format!("{name} is opened in a terminal here.")).px_4().pt_4().pb_3())
             })
             .child(bar);
-        div().flex().flex_col().children(self.ask_card(cx)).children(waiting).children(self.offers(cx)).child(field)
+        div()
+            .flex()
+            .flex_col()
+            .children(self.ask_card(cx))
+            .children(self.desk_line(cx))
+            .children(waiting)
+            .children(self.offers(cx))
+            .child(field)
     }
 
     /// Commands and files that fit to what is being written.

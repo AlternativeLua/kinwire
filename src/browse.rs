@@ -7,7 +7,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
 
@@ -117,33 +117,38 @@ struct SizeInput {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct NothingInput {}
+pub(crate) struct NothingInput {}
 
 struct Browser {
     socket: PathBuf,
     talk: String,
 }
 
-impl Browser {
-    async fn hand_on(&self, tool: &str, with: impl Serialize) -> Result<Answer> {
-        let wanted = Wanted { talk: self.talk.clone(), tool: tool.into(), with: json!(with) };
-        let gone = "The window of Kinwire is closed, and the browser with it";
-        let mut stream = UnixStream::connect(&self.socket).await.context(gone)?;
-        stream.write_all(format!("{}\n", serde_json::to_string(&wanted)?).as_bytes()).await?;
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).await?;
-        serde_json::from_str(&line).context(gone)
-    }
+async fn sent(socket: &Path, talk: &str, tool: &str, with: impl Serialize) -> Result<Answer> {
+    let wanted = Wanted { talk: talk.into(), tool: tool.into(), with: json!(with) };
+    let gone = "The window of Kinwire is closed, and only works while it is open";
+    let mut stream = UnixStream::connect(socket).await.context(gone)?;
+    stream.write_all(format!("{}\n", serde_json::to_string(&wanted)?).as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await?;
+    serde_json::from_str(&line).context(gone)
+}
 
+/// Has the window do it, and passes on what comes of that.
+pub(crate) async fn hand_on(socket: &Path, talk: &str, tool: &str, with: impl Serialize) -> Result<CallToolResult, ErrorData> {
+    let answer = sent(socket, talk, tool, with).await;
+    let answer = answer.unwrap_or_else(|error| Answer { text: format!("{error:#}"), failed: true, picture: None });
+    let mut parts = Vec::new();
+    parts.extend(answer.picture.map(|data| ContentBlock::image(data, "image/png")));
+    if !answer.text.is_empty() || parts.is_empty() {
+        parts.push(ContentBlock::text(answer.text));
+    }
+    Ok(if answer.failed { CallToolResult::error(parts) } else { CallToolResult::success(parts) })
+}
+
+impl Browser {
     async fn ask(&self, tool: &str, with: impl Serialize) -> Result<CallToolResult, ErrorData> {
-        let answer = self.hand_on(tool, with).await;
-        let answer = answer.unwrap_or_else(|error| Answer { text: format!("{error:#}"), failed: true, picture: None });
-        let mut parts = Vec::new();
-        parts.extend(answer.picture.map(|data| ContentBlock::image(data, "image/png")));
-        if !answer.text.is_empty() || parts.is_empty() {
-            parts.push(ContentBlock::text(answer.text));
-        }
-        Ok(if answer.failed { CallToolResult::error(parts) } else { CallToolResult::success(parts) })
+        hand_on(&self.socket, &self.talk, tool, with).await
     }
 }
 
