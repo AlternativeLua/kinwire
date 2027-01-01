@@ -809,6 +809,57 @@ fn servers_and_plugins_are_looked_after_in_the_settings() {
     go(&mut window, &["click:install", "wait:Nothing is changed in a preview"]);
 }
 
+/// A page with a field and a button, as a small server gives it.
+fn a_site() -> u16 {
+    use std::io::{Read as _, Write as _};
+    const PAGE: &str = r#"<title>Fruit</title><style>body{margin:0;font:20px sans-serif}input,button{display:block;width:100%;height:100px}</style>
+        <input autofocus oninput="document.title = 'Typed ' + value"><button onclick="document.title = 'Pressed'">Order</button>"#;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n";
+            let _ = write!(stream, "{head}Content-Length: {}\r\n\r\n{PAGE}", PAGE.len());
+        }
+    });
+    port
+}
+
+fn a_browser_is_used_by_the_agent_and_the_person() {
+    if !kinwire::gui::has_browser() {
+        return println!("no browser here, so this is not tried");
+    }
+    let site = format!("http://localhost:{}/", a_site());
+    let mut window = window();
+    go(&mut window, &["press:cmd-n", "type:Please sign me in", "press:enter", "wait:runs: false"]);
+    // It opens by itself once the agent uses it.
+    go(&mut window, &[&format!("agent:open {{\"url\":\"{site}\"}}"), "wait:browser: \"Fruit\" at", "wait:drawn: true"]);
+    // The person clicks and types in the same page.
+    go(&mut window, &["in:web-page,40,40", "press:x", "wait:\"Typed x\"", "in:web-page,40,150", "wait:\"Pressed\""]);
+    go(&mut window, &["press:cmd-b"]);
+    has(&mut window, "browser: \n");
+    // Hidden by the person, it stays so while the agent goes on.
+    go(&mut window, &["agent:read {}"]);
+    has(&mut window, "browser: \n");
+    go(&mut window, &["click:browser", "wait:\"Pressed\" at", "click:changes"]);
+    has(&mut window, "browser: \n");
+    // By its address, which has to be one of the web.
+    go(&mut window, &["click:browser", "click:web-address", "press:cmd-a", "type:file:///etc/hosts", "press:enter"]);
+    go(&mut window, &["wait:Only addresses with http"]);
+    go(&mut window, &["click:web-address", "press:cmd-a", &format!("type:{site}"), "press:enter", "wait:\"Fruit\" at"]);
+    // Its page goes with the session.
+    go(&mut window, &["click:talk-more", "click:Delete…", "click:delete-it"]);
+    has(&mut window, "browser: \n");
+}
+
+fn the_browser_is_turned_off_and_forgets() {
+    let mut window = window();
+    go(&mut window, &["press:cmd-,", "click:set-browser", "click:clear-web"]);
+    has(&mut window, "front: forget the browser?");
+    go(&mut window, &["click:forget-web", "wait:The browser has forgotten everything"]);
+}
+
 fn main() {
     let tests: &[(&str, fn())] = &[
         ("everything_is_grey", everything_is_grey),
@@ -866,6 +917,8 @@ fn main() {
         ("a_key_is_asked_for_and_never_shown", a_key_is_asked_for_and_never_shown),
         ("a_pull_request_is_shown_and_handed_to_the_agent", a_pull_request_is_shown_and_handed_to_the_agent),
         ("a_project_comes_from_github", a_project_comes_from_github),
+        ("a_browser_is_used_by_the_agent_and_the_person", a_browser_is_used_by_the_agent_and_the_person),
+        ("the_browser_is_turned_off_and_forgets", the_browser_is_turned_off_and_forgets),
         ("servers_and_plugins_are_looked_after_in_the_settings", servers_and_plugins_are_looked_after_in_the_settings),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();

@@ -78,6 +78,8 @@ pub struct Look {
     pub details: bool,
     /// Whether sessions can be followed from the Claude app.
     pub remote: bool,
+    /// Whether agents may use the browser of this window.
+    pub browser: bool,
     /// What sessions may do here that another computer of the person began.
     pub help_mode: Mode,
     pub tells: Tells,
@@ -92,6 +94,7 @@ impl Default for Look {
             glass: true,
             details: true,
             remote: true,
+            browser: true,
             help_mode: Mode::default(),
             tells: Tells::default(),
         }

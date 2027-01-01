@@ -10,6 +10,8 @@ pub fn of_step(step: &Step) -> IconName {
     match step.verb.as_str() {
         "Ran" => IconName::Terminal,
         "Read" if step.what.contains("://") => IconName::Globe,
+        "Opened" | "Read the page" | "Clicked" | "Typed" | "Pressed" | "Scrolled" | "Looked at the page" | "Waited for"
+        | "Ran in the page" | "Read the console" | "Resized the page" | "Used the browser" => IconName::Globe,
         "Read" => IconName::FileText,
         "Edited" => IconName::Pencil,
         "Wrote" => IconName::FilePlus,

@@ -140,7 +140,7 @@ impl Shell {
             .children(mark)
             .tipped(format!("{}\n{}\n{}{old}", pull.title, pull.state_words(), pull.checks_words()))
             .on_click(cx.listener(|this, _, _, cx| {
-                let shown = this.chats.changes && this.chats.shows_pull;
+                let shown = !this.hide_web() && this.chats.changes && this.chats.shows_pull;
                 (this.chats.changes, this.chats.shows_pull) = (!shown, true);
                 this.look_at_pull(true, cx);
                 cx.notify();

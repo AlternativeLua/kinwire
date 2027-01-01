@@ -160,6 +160,9 @@ impl Shell {
         let colored = switch("set-colored", "Colours in terminals", look.colored, |l, on| l.colored = on, cx);
         let color = switch("set-color", "Colours", look.color, |l, on| l.color = on, cx);
         let remote = switch("set-remote", "Remote Control in chats", look.remote, |l, on| l.remote = on, cx);
+        let browser = switch("set-browser", "Browser for agents", look.browser, |l, on| l.browser = on, cx);
+        let clear = super::browser::clear_button(cx);
+        let browser = div().flex().items_center().gap_2().child(clear).child(browser).into_any_element();
         let details = switch("set-details", "Commands and thinking", look.details, |l, on| l.details = on, cx);
         let mut lines = vec![
             line("look-light", IconName::SunMoon, "Look", "", shade.into_any_element()),
@@ -176,6 +179,14 @@ impl Shell {
                 "Remote Control in chats",
                 "Claude sessions of this window also show up in the Claude app and on claude.ai, where you can go on with them.",
                 remote,
+            ),
+            line(
+                "look-browser",
+                IconName::Globe,
+                "Browser for agents",
+                "Agents can open and use pages in a browser beside their session. It is apart from your own, and needs Chrome, Chromium, \
+                 Edge or Brave on this computer.",
+                browser,
             ),
             line(
                 "look-color",

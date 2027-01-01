@@ -81,6 +81,10 @@ impl Claude {
             "AskUserQuestion" => ("Asked", input["questions"][0]["question"].as_str().unwrap_or_default().into()),
             "ExitPlanMode" => ("Made a plan", String::new()),
             // `mcp__server__tool`, also with the name of a plugin in it.
+            other if other.strip_prefix("mcp__").is_some_and(|rest| rest.starts_with(crate::browse::NAME)) => {
+                let (verb, what) = browsed(other.rsplit("__").next().unwrap_or_default(), input);
+                return (verb.into(), what);
+            }
             other => match other.strip_prefix("mcp__").and_then(|rest| rest.rsplit_once("__")) {
                 Some((server, tool)) => {
                     let server = server.rsplit('_').next().unwrap_or(server);
@@ -115,6 +119,18 @@ impl Claude {
             "Bash" => ("Run this command?".into(), what, Wants::Leave { always }),
             "Write" => ("Write this file?".into(), what, Wants::Leave { always }),
             "Edit" | "MultiEdit" | "NotebookEdit" => ("Change this file?".into(), what, Wants::Leave { always }),
+            _ if tool.starts_with("mcp__") && tool.contains(crate::browse::NAME) => {
+                let title = match tool.rsplit("__").next().unwrap_or_default() {
+                    "open" => "Open this page?",
+                    "click" => "Click this in the browser?",
+                    "type" => "Type this in the browser?",
+                    "press" => "Press this key in the browser?",
+                    "script" => "Run this in the page?",
+                    "read" | "picture" | "console" | "wait" => "Look at the page in the browser?",
+                    _ => "Use the browser?",
+                };
+                (title.into(), what, Wants::Leave { always })
+            }
             _ => {
                 let name = request["display_name"].as_str().unwrap_or(tool);
                 (format!("Use {name}?"), what, Wants::Leave { always })
@@ -137,6 +153,33 @@ impl Claude {
             })
             .collect();
         if hunks.is_empty() { Vec::new() } else { vec![Change { path, hunks }] }
+    }
+}
+
+/// What was done in the browser, in words.
+fn browsed(tool: &str, input: &Value) -> (&'static str, String) {
+    let get = |key: &str| input[key].as_str().unwrap_or_default().to_string();
+    let some = |key: &str| input[key].as_f64().map(|n| n.to_string());
+    match tool {
+        "open" => ("Opened", get("url")),
+        "read" => ("Read the page", String::new()),
+        "click" => {
+            let place = || Some(format!("at {}, {}", some("x")?, some("y")?));
+            let what =
+                Some(get("what")).filter(|w| !w.is_empty()).or_else(place).or_else(|| some("number").map(|n| format!("[{n}]")));
+            ("Clicked", what.unwrap_or_default())
+        }
+        "type" => ("Typed", get("text")),
+        "press" => ("Pressed", get("key")),
+        "scroll" => ("Scrolled", String::new()),
+        "picture" => ("Looked at the page", String::new()),
+        "wait" => ("Waited for", Some(get("text")).filter(|t| !t.is_empty()).unwrap_or_else(|| "the page".into())),
+        "script" => ("Ran in the page", get("code")),
+        "console" => ("Read the console", String::new()),
+        "size" => {
+            ("Resized the page", some("width").zip(some("height")).map_or("to fit".into(), |(w, h)| format!("to {w} by {h}")))
+        }
+        _ => ("Used the browser", String::new()),
     }
 }
 
@@ -464,6 +507,21 @@ mod tests {
         });
         let (news, _) = claude.heard(&json!({ "type": "result", "subtype": "success", "modelUsage": used }));
         assert_eq!(news[0], News::Spent(Spent { input: 16, cached: 100, output: 9, dollars: 0.75 }));
+    }
+
+    #[test]
+    fn what_it_does_in_the_browser_is_said_in_words() {
+        let claude = Claude::new("/work".into());
+        let words = |tool: &str, input: Value| claude.words(&format!("mcp__kinwire_browser__{tool}"), &input);
+        assert_eq!(words("open", json!({ "url": "http://localhost:3000" })), ("Opened".into(), "http://localhost:3000".into()));
+        assert_eq!(words("click", json!({ "number": 4, "what": "the Order button" })).1, "the Order button");
+        assert_eq!(
+            (words("click", json!({ "number": 4 })).1, words("click", json!({ "x": 5, "y": 6 })).1),
+            ("[4]".into(), "at 5, 6".into())
+        );
+        let asked = json!({ "tool_name": "mcp__kinwire_browser__open", "input": { "url": "https://example.com" } });
+        let ask = claude.asks(&json!("1"), &asked);
+        assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Open this page?", "https://example.com"));
     }
 
     #[test]

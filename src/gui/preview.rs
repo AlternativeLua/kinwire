@@ -489,6 +489,7 @@ pub struct Preview {
     pub window: AnyWindowHandle,
     shell: Entity<Shell>,
     shots: PathBuf,
+    web: crate::gui::web::Web,
     _folder: PathBuf,
     _tokio: tokio::runtime::Runtime,
 }
@@ -522,7 +523,9 @@ impl Preview {
         if !empty {
             earlier(&game).iter().try_for_each(|thread| store.save(thread))?;
         }
-        let mut chats = Chats::new(engine, store);
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        let web = crate::gui::web::Web::new(folder.join("browser"), true, tell);
+        let mut chats = Chats::new(engine, store, web.clone());
         let agent = |key: &str, stands| (crate::providers::parse(key).expect("it is known"), stands);
         chats.agents = Some(vec![
             agent("", Standing::Connected),
@@ -576,6 +579,7 @@ impl Preview {
             shell.update(cx, |shell, cx| {
                 window.focus(&shell.focus, cx);
                 shell.hear(heard, window, cx);
+                shell.hear_web(told, window, cx);
                 let mut data = sample();
                 data.rooms[0].1 = game.clone();
                 if empty {
@@ -600,7 +604,7 @@ impl Preview {
         let shots = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/shots");
         std::fs::create_dir_all(&shots)?;
         let shell = kept.context("the window did not open")?;
-        let mut preview = Self { cx, window: handle.into(), shell, shots, _folder: folder, _tokio: tokio };
+        let mut preview = Self { cx, window: handle.into(), shell, shots, web, _folder: folder, _tokio: tokio };
         preview.cx.update_window(preview.window, |_, window, _| window.activate_window())?;
         preview.settle()?;
         Ok(preview)
@@ -649,7 +653,7 @@ impl Preview {
     /// What is in front, what was said, and where the person is.
     pub fn state(&mut self) -> String {
         let shell = self.shell.clone();
-        self.cx.update(|cx| shell.read(cx).state())
+        self.cx.update(|cx| shell.read(cx).state(cx))
     }
 
     /// Every button that runs a command of an answer.
@@ -718,6 +722,18 @@ impl Preview {
             }
             "ids" => self.ids()?.iter().for_each(|line| println!("{line}")),
             "wait" => self.wait_for(&rest)?,
+            // As if the agent of the open session wanted something of the browser: a tool, and what it is given as JSON.
+            "agent" => {
+                let (tool, with) = rest.split_once(' ').unwrap_or((&rest, "{}"));
+                let talk = self.cx.update(|cx| match &shell.read(cx).place {
+                    super::Place::Talk(id) => id.clone(),
+                    _ => String::new(),
+                });
+                let wanted = crate::browse::Wanted { talk, tool: tool.into(), with: serde_json::from_str(with)? };
+                let web = self.web.clone();
+                let answer = self._tokio.block_on(async move { web.call(&wanted).await });
+                anyhow::ensure!(!answer.failed, "{}", answer.text);
+            }
             _ => self.cx.update_window(self.window, |_, window, cx| {
                 match verb {
                     "click" => {
@@ -779,6 +795,15 @@ impl Preview {
                     "lets-go" => {
                         let position = window.mouse_position();
                         window.dispatch_event(gpui_kit::PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+                    }
+                    // Somewhere inside of an element, counted from its corner.
+                    "in" => {
+                        let mut parts = rest.split(',');
+                        let id = parts.next().unwrap_or_default();
+                        let known = |e: &ElementSnapshot| e.path().last().is_some_and(|known| known.to_string() == id);
+                        let found = window.elements().into_iter().find(known).with_context(|| format!("there is no {id}"))?;
+                        let mut side = || parts.next().unwrap_or_default().parse::<f32>().map(px);
+                        click_at(found.bounds().origin + gpui_kit::point(side()?, side()?), window, cx);
                     }
                     "type" => window.input(&rest, cx),
                     // A picture as from the clipboard.
@@ -859,6 +884,8 @@ fn click_at(at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut gpui_kit::Window
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        let web = self.web.clone();
+        self._tokio.block_on(async move { web.end().await });
         let _ = std::fs::remove_dir_all(&self._folder);
     }
 }

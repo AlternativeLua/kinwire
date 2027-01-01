@@ -277,6 +277,12 @@ pub struct Chats {
     pub pulls: HashMap<PathBuf, super::github::Known>,
     /// Who is signed in to GitHub, once that was asked.
     pub github: Option<super::github::Signed>,
+    /// The browser, those pages of it that are drawn here, and for which sessions it is open.
+    pub web: super::web::Web,
+    pub screens: HashMap<String, (Entity<super::browser::Screen>, Subscription)>,
+    pub web_open: HashSet<String>,
+    /// Sessions whose agent has used it, so that it only opens by itself the first time.
+    pub seen_web: HashSet<String>,
     /// The servers and plugins of one login.
     pub tools: super::tools::Tools,
     /// Conversations whose terminal is open, and the terminals there are.
@@ -305,7 +311,7 @@ pub struct Chats {
 }
 
 impl Chats {
-    pub fn new(engine: Engine, store: Store) -> Self {
+    pub fn new(engine: Engine, store: Store, web: super::web::Web) -> Self {
         let last = store.last();
         let mut options = last.options;
         // Going on without ever being asked is something to choose each time.
@@ -333,6 +339,10 @@ impl Chats {
             shows_pull: false,
             pulls: HashMap::new(),
             github: None,
+            web,
+            screens: HashMap::new(),
+            web_open: HashSet::new(),
+            seen_web: HashSet::new(),
             tools: Default::default(),
             drawers: HashSet::new(),
             shells: HashMap::new(),
@@ -1158,6 +1168,7 @@ impl Shell {
         let (engine, path) = (self.chats.engine.clone(), self.path.clone());
         let Some(talk) = self.chats.talk(id) else { return };
         let model = self.using_model(&talk.thread.login, &talk.thread.options.model, &talk.using);
+        let browser = self.chats.web.is_on();
         let Some(talk) = self.chats.talk_mut(id) else { return };
         talk.run += 1;
         let (orders, received) = process::orders();
@@ -1198,7 +1209,7 @@ impl Shell {
                 }
             }
             let first = thread.session.is_none();
-            let prepared = tokio::task::spawn_blocking(move || prepare(&engine, &thread, &key, path.as_deref()));
+            let prepared = tokio::task::spawn_blocking(move || prepare(&engine, &thread, &key, path.as_deref(), browser));
             match prepared.await.unwrap_or_else(|_| Err(anyhow::anyhow!("The agent could not be started"))) {
                 Ok((command, talks, note)) => {
                     note.filter(|_| first).into_iter().for_each(|text| tell(News::Note { text, bad: false }));
@@ -1325,6 +1336,9 @@ impl Shell {
                 talk.orders = None;
             }
         }
+        if self.chats.talk(id).is_some_and(|t| t.thread.settled) {
+            self.close_web(id);
+        }
         self.save(id);
         cx.notify();
     }
@@ -1332,6 +1346,7 @@ impl Shell {
     pub(super) fn delete_talk(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.chats.talks.iter().position(|t| t.thread.id == id) else { return };
         let talk = self.chats.talks.remove(at);
+        self.close_web(id);
         self.chats.drawers.remove(id);
         self.chats.shells.remove(id);
         let sent = talk.thread.items.iter().filter_map(|i| if let Item::You { images, .. } = i { Some(images) } else { None });
@@ -1476,17 +1491,20 @@ pub(in crate::gui) fn with_own(path: std::ffi::OsString, own: Option<&Path>) -> 
 
 type Prepared = (std::process::Command, Box<dyn Talks>, Option<String>);
 
-fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> anyhow::Result<Prepared> {
+fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>, browser: bool) -> anyhow::Result<Prepared> {
     let login = providers::parse(key)?;
     let folder = thread.place().to_path_buf();
     anyhow::ensure!(folder.is_dir(), "The folder {} is not there any more", folder.display());
     let (mut command, note) = engine.command(&login)?;
     let session = thread.session.as_deref();
+    // The one that answers for this computer needs none.
+    let home = engine.home.as_ref().filter(|_| browser && !thread.contact);
+    let web = home.and_then(|home| Shell::web_tools(home.path(), &thread.id));
     let hint = super::run::hint(&std::env::var("SHELL").unwrap_or_else(|_| "sh".into()));
     let talks: Box<dyn Talks> = match login.provider.kind {
         _ if login.provider.id == "grok" => {
             command.args(grok::arguments(&thread.options));
-            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()))
+            Box::new(grok::Grok::new(folder.clone(), thread.options.clone(), thread.session.clone()).with_server(web))
         }
         Kind::Single => {
             command.args(antigravity::arguments(&thread.options, session));
@@ -1494,9 +1512,21 @@ fn prepare(engine: &Engine, thread: &Thread, key: &str, path: Option<&str>) -> a
         }
         Kind::Folder { .. } => {
             command.arg("app-server");
+            if let Some((program, args)) = web {
+                // Texts and lists are written the same there as in JSON.
+                let name = format!("mcp_servers.{}", crate::browse::NAME);
+                command.args(["-c", &format!("{name}.command={}", serde_json::json!(program))]);
+                command.args(["-c", &format!("{name}.args={}", serde_json::json!(args))]);
+            }
             Box::new(Codex::new(folder.clone(), thread.options.clone(), thread.session.clone()).told(hint))
         }
         _ => {
+            if let Some((program, args)) = web {
+                let server = serde_json::json!({ "type": "stdio", "command": program, "args": args });
+                let servers = serde_json::json!({ "mcpServers": { crate::browse::NAME: server } });
+                // First, as it takes everything up to the next one that begins with dashes.
+                command.args(["--mcp-config", &servers.to_string()]);
+            }
             command.args(claude::arguments(&thread.options, session)).args(["--append-system-prompt", &hint]);
             // As the agent names them, where the way to the project goes through a link.
             let talks = Claude::new(folder.canonicalize().unwrap_or_else(|_| folder.clone()));

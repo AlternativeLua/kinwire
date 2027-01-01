@@ -7,6 +7,7 @@
 mod agents;
 mod answers;
 mod api;
+mod browser;
 mod chat;
 mod chat_view;
 mod code;
@@ -45,6 +46,7 @@ mod team;
 mod terminal;
 mod theme;
 mod tools;
+mod web;
 
 use crate::home::Home;
 use crate::ipc::{self, Request};
@@ -79,7 +81,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 
 actions!(kinwire, [NewSession, CloseSession, Back, Quit, Hide, HideOthers, ShowAll, Minimize, Settings]);
-actions!(kinwire, [SuggestUp, SuggestDown, SuggestTake, SuggestAway, Drawer, Changes, Sidebar]);
+actions!(kinwire, [SuggestUp, SuggestDown, SuggestTake, SuggestAway, Drawer, Changes, Sidebar, Browser]);
 actions!(kinwire, [Overview, Usage, Split]);
 
 /// Goes to a conversation by its name.
@@ -308,6 +310,8 @@ enum Front {
     Server(tools::NewServer),
     Plugin(tools::NewPlugin),
     Drop(tools::Gone),
+    /// Whether the browser forgets everything.
+    ClearWeb,
     Team(team::Setup),
     /// Whether this agent may be set up, and what that means.
     SetUp(crate::providers::Login, Vec<String>),
@@ -615,6 +619,7 @@ impl Shell {
             runs |= this.open_talk().is_some_and(talk::Talk::runs);
             this.look_at_pull(false, cx);
         });
+        self.rest_webs();
         if runs {
             cx.notify();
         }
@@ -923,6 +928,7 @@ impl Shell {
         self.look = look;
         // For sessions that start from now on.
         self.chats.engine.remote = look.remote;
+        self.chats.web.set_on(look.browser);
         look.show(cx);
         self.on_each_side(Self::draw_again);
         if let Some(Err(error)) = self.link.as_ref().map(|l| look.save(&l.home)) {
@@ -1078,7 +1084,7 @@ impl Shell {
 
     /// For tests, in words.
     #[cfg(feature = "gui-preview")]
-    fn state(&self) -> String {
+    fn state(&self, cx: &App) -> String {
         let front = match &self.front {
             Some(Front::Close(id)) => format!("close {id}?"),
             Some(Front::Quit) => "quit?".into(),
@@ -1091,6 +1097,7 @@ impl Shell {
             Some(Front::Server(new)) => new.state(),
             Some(Front::Plugin(new)) => new.state(),
             Some(Front::Drop(gone)) => format!("remove {}?", gone.name()),
+            Some(Front::ClearWeb) => "forget the browser?".into(),
             Some(Front::Team(_)) => "team?".into(),
             Some(Front::Job(id)) => format!("job {id}"),
             Some(Front::SetUp(login, _)) => format!("set up {}?", login.key()),
@@ -1143,8 +1150,10 @@ impl Shell {
         let jobs = self.brain.data.iter().flat_map(|d| &d.jobs).map(|j| format!("{} to {}: {}", j.state, j.to, j.text));
         let jobs = jobs.collect::<Vec<_>>();
         let (offers, drawers) = (format!("offers: {offers:?}"), format!("drawers: {}", self.chats.drawers.len()));
+        let webs = self.chats.screens.iter().filter(|(id, _)| self.chats.web_open.contains(*id));
+        let webs = webs.map(|(_, (screen, _))| screen.read(cx).state()).collect::<Vec<_>>().join("; ");
         format!(
-            "{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
+            "browser: {webs}\n{offers}\n{drawers}\nnotices: {}\ntasks: {jobs:?}\nunread: {:?}\nbeside: {:?}\nnot committed: {left:?}\nplace: {place}\nfront: {front}\nsaid: {said:?}\ntalks: {talks}\nsessions: {}",
             self.notices.state(),
             self.unread_from(),
             self.beside.as_ref().map(|b| &b.place),
@@ -1347,6 +1356,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Split, window, cx| this.split(window, cx)))
             .on_action(cx.listener(|this, _: &search::Search, window, cx| this.search(window, cx)))
             .on_action(cx.listener(|this, _: &Drawer, window, cx| this.toggle_drawer(window, cx)))
+            .on_action(cx.listener(|this, _: &Browser, window, cx| this.toggle_web(window, cx)))
             .on_action(cx.listener(|this, _: &Changes, _, cx| {
                 if this.open_talk().is_some() {
                     this.toggle_changes(cx);
@@ -1400,6 +1410,12 @@ impl Render for Shell {
     }
 }
 
+/// Whether there is a browser on this computer that the window can use.
+#[cfg(feature = "gui-preview")]
+pub fn has_browser() -> bool {
+    web::chrome::find().is_some()
+}
+
 fn menus() -> Vec<Menu> {
     let pages = [MenuItem::action("Overview", Overview), MenuItem::action("Usage", Usage)];
     vec![
@@ -1427,6 +1443,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Search…", search::Search),
             MenuItem::action("Show or Hide Changes", Changes),
             MenuItem::action("Show or Hide Terminal", Drawer),
+            MenuItem::action("Show or Hide Browser", Browser),
             MenuItem::action("Show or Hide Sidebar", Sidebar),
             MenuItem::action("Open or Close Second Side", Split),
         ])),
@@ -1448,6 +1465,7 @@ fn init(look: Look, cx: &mut App) {
             KeyBinding::new("ctrl-shift-k", search::Search, bound),
             KeyBinding::new("ctrl-shift-j", Drawer, bound),
             KeyBinding::new("ctrl-shift-d", Changes, bound),
+            KeyBinding::new("ctrl-shift-b", Browser, bound),
             KeyBinding::new("ctrl-shift-q", Quit, bound),
             KeyBinding::new("ctrl-shift-w", CloseSession, bound),
         ]);
@@ -1458,6 +1476,7 @@ fn init(look: Look, cx: &mut App) {
         KeyBinding::new(held!("k"), search::Search, bound),
         KeyBinding::new(held!("j"), Drawer, bound),
         KeyBinding::new(held!("d"), Changes, bound),
+        KeyBinding::new(held!("b"), Browser, bound),
         KeyBinding::new(held!("\\"), Sidebar, bound),
         KeyBinding::new(held!("q"), Quit, bound),
         KeyBinding::new(held!(","), Settings, bound),
@@ -1483,6 +1502,7 @@ fn init(look: Look, cx: &mut App) {
     ]);
     search::bind_keys(cx);
     terminal::bind_keys(cx);
+    browser::bind_keys(cx);
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -1525,9 +1545,22 @@ pub async fn open(home: Home) -> Result<()> {
         remote: look.remote,
         stand_in: None,
     };
-    let chats = chat::Chats::new(engine, talk::store::Store::new(&home));
-    let window = move || show(link, chats, look, program, received, heard);
+    let (tell, told) = unbounded_channel();
+    let web = web::Web::new(home.path().join("browser"), false, tell);
+    web.set_on(look.browser);
+    tokio::spawn({
+        let (web, socket) = (web.clone(), web::socket(home.path()));
+        async move {
+            if let Err(error) = web::serve(web, socket).await {
+                tracing::warn!("agents cannot reach the browser: {error:#}");
+            }
+        }
+    });
+    let chats = chat::Chats::new(engine, talk::store::Store::new(&home), web.clone());
+    let window = move || show(link, chats, look, program, received, heard, told);
     at_length(window).await;
+    web.end().await;
+    let _ = std::fs::remove_file(web::socket(home.path()));
     let mut left = std::mem::take(&mut *finishing.lock().unwrap_or_else(|e| e.into_inner()));
     let _ = tokio::time::timeout(Duration::from_secs(15), async { while left.join_next().await.is_some() {} }).await;
     Ok(())
@@ -1547,6 +1580,7 @@ fn show(
     program: PathBuf,
     received: UnboundedReceiver<Event>,
     heard: UnboundedReceiver<chat::Heard>,
+    told: UnboundedReceiver<(String, web::Told)>,
 ) {
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         cx.set_app_identity("kinwire", "Kinwire");
@@ -1566,6 +1600,7 @@ fn show(
                 let mut shell = Shell::new(Some(link), chats, look, program, cx);
                 shell.listen(received, window, cx);
                 shell.hear(heard, window, cx);
+                shell.hear_web(told, window, cx);
                 window.focus(&shell.focus, cx);
                 shell.begin_here(window, cx);
                 shell

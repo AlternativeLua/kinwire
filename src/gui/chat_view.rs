@@ -32,6 +32,8 @@ use std::path::Path;
 /// The column of a conversation, which text and the place to write share.
 const COLUMN: f32 = 760.0;
 const PANEL: f32 = 420.0;
+/// From how much room on, a session and something beside it fit next to each other.
+pub(super) const ROOM: f32 = 860.0;
 /// How high the terminal below a conversation is.
 const DRAWER: f32 = 240.0;
 /// How many lines of output a step shows, however long it is.
@@ -107,8 +109,11 @@ impl Shell {
         let Some(talk) = self.open_talk() else { return div().into_any_element() };
         let t = &talk.thread;
         let changes = talk.changes(0..t.items.len());
-        let wide = self.wide(window).0 >= 860.0;
-        let panel = self.chats.changes;
+        let room = self.wide(window).0;
+        let wide = room >= ROOM;
+        let web = self.chats.web_open.contains(&t.id);
+        // There is place for one of them.
+        let panel = self.chats.changes && !web;
         let title = div()
             .flex()
             .items_center()
@@ -145,7 +150,7 @@ impl Shell {
                 Some(super::CONTEXT),
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)));
-        actions.extend([button.into_any_element(), terminal.into_any_element()]);
+        actions.extend([button.into_any_element(), self.web_button(&t.id, cx).into_any_element(), terminal.into_any_element()]);
         let more = parts::icon_button("talk-more", IconName::Ellipsis, "More");
         let more = more.dropdown_menu(move |menu, _, _| talk_menu(menu, &id, stands, has_session, remote.clone(), &this));
         actions.push(more.into_any_element());
@@ -224,7 +229,18 @@ impl Shell {
             .child(column(div().pb(px(if who.is_some() { 8.0 } else { 16.0 })).child(writing).children(who)))
             .child(shell);
         let body = div().flex().flex_1().min_h_0().w_full();
+        let screen = self.chats.screens.get(&t.id).filter(|_| web).map(|(screen, _)| screen.clone());
         let body = match (panel, wide) {
+            _ if let Some(screen) = screen => {
+                let place = div().id("web").flex().flex_none().flex_col().h_full().child(screen);
+                match wide {
+                    true => {
+                        let place = place.w(px((room * 0.5).floor())).border_l_1().border_color(theme::line());
+                        body.child(talking).child(place)
+                    }
+                    false => body.child(place.w_full()),
+                }
+            }
             (true, false) => body.child(self.changes_panel(&changes, true, cx)),
             _ => {
                 let inside = panel.then(|| self.changes_panel(&changes, false, cx));

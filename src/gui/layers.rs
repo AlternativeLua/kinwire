@@ -162,6 +162,13 @@ impl Shell {
                 let body = vec![self.plugin_dialog(new, cx).into_any_element()];
                 Card { title: "Find a plugin".into(), body, wide: 560.0 }
             }
+            Some(Front::ClearWeb) => {
+                let text = "Every sign-in, cookie and visited page of the browser in Kinwire goes, and its open pages are closed. Your \
+                            own browser is not touched.";
+                let yes = parts::primary_button("forget-web", "Forget everything").icon(IconName::Trash);
+                let yes = yes.on_click(cx.listener(|this, _, _, cx| this.forget_web(cx)));
+                self.sure("Forget everything in the browser?", text, yes, cx)
+            }
             Some(Front::Drop(gone)) => {
                 let (title, text, gone) = (format!("Remove {}?", gone.name()), self.drop_words(gone), gone.clone());
                 let yes = parts::primary_button("drop-it", "Remove").icon(IconName::Trash);

@@ -70,7 +70,8 @@ impl Shell {
     }
 
     pub(super) fn toggle_changes(&mut self, cx: &mut Context<Self>) {
-        self.chats.changes = !self.chats.changes;
+        // Where the browser stands, they are out of sight and come back in its place.
+        self.chats.changes = self.hide_web() || !self.chats.changes;
         if self.chats.changes {
             self.look_at_changes(cx);
         }

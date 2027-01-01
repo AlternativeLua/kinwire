@@ -1,3 +1,4 @@
+pub mod browse;
 pub mod claude;
 pub mod connect;
 pub mod credit;

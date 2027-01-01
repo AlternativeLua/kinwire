@@ -204,6 +204,9 @@ enum Cmd {
     Daemon,
     #[command(hide = true)]
     Mcp,
+    /// The browser of the window, for an agent in it.
+    #[command(hide = true)]
+    Browser { socket: std::path::PathBuf, talk: String },
     #[command(hide = true)]
     Statusline,
     #[command(hide = true)]
@@ -418,6 +421,7 @@ async fn run(command: Cmd) -> Result<()> {
             return ipc::serve(node, &home).await;
         }
         Cmd::Mcp => return mcp::serve(home).await,
+        Cmd::Browser { socket, talk } => return kinwire::browse::serve(socket, talk).await,
         #[cfg(feature = "gui")]
         Cmd::App => {
             // It has no terminal when it is opened from the desktop, so only this can be asked.
@@ -490,6 +494,6 @@ async fn run(command: Cmd) -> Result<()> {
         }
         #[cfg(feature = "gui")]
         Cmd::App => unreachable!(),
-        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Statusline | Cmd::Hook { .. } => unreachable!(),
+        Cmd::Stop | Cmd::Daemon | Cmd::Mcp | Cmd::Browser { .. } | Cmd::Statusline | Cmd::Hook { .. } => unreachable!(),
     }
 }
