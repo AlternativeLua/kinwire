@@ -116,8 +116,8 @@ mod chain {
     }
 
     pub fn get(name: &str, _: Option<&Path>) -> Result<String> {
-        let out = Command::new("secret-tool").args(["lookup", "service", "kinwire", "account", name]).stdin(Stdio::null());
-        let out = out.output().context(MISSING)?;
+        let args = ["lookup", "service", "kinwire", "account", name];
+        let out = Command::new("secret-tool").args(args).stdin(Stdio::null()).output().context(MISSING)?;
         let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
         ensure!(out.status.success() && !key.is_empty(), "it is not in the keyring");
         Ok(key)
